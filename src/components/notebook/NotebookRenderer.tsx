@@ -31,7 +31,7 @@ const DocumentationLinkDialog = React.lazy(() => import('./DocumentationLinkDial
 const DocumentationMarkdownDialog = React.lazy(() => import('./DocumentationMarkdownDialog').then(m => ({ default: m.DocumentationMarkdownDialog })));
 const HandwritingConversionDialog = React.lazy(() => import('./HandwritingConversionDialog').then(m => ({ default: m.HandwritingConversionDialog })));
 const HandwritingConversionBar = React.lazy(() => import('./HandwritingConversionBar').then(m => ({ default: m.HandwritingConversionBar })));
-import { type AudioNote, type TextObject, type Stroke, createEmptyDrawingData, type DrawingData, type NotebookMode } from './engine/drawingTypes';
+import { type HistoryCommand, type AudioNote, type TextObject, type Stroke, createEmptyDrawingData, type DrawingData, type NotebookMode } from './engine/drawingTypes';
 import { canvasRepository } from '@/repositories/CanvasRepository';
 import { generateId } from '@/lib/utils/id';
 import { htmlToTipTapJson } from './tiptapExtensions';
@@ -1444,6 +1444,9 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
     totalPages: currentSectionPages.length > 0 ? currentSectionPages.length : null,
     editor: activeEditor,
   };
+  const getSensiblePastePositionRef = useRef<(contentWidth?: number, contentHeight?: number) => { x: number; y: number }>(
+    () => ({ x: 48, y: 48 }),
+  );
   useEffect(() => registerActiveSurface({
     kind: 'notebook',
     get workspaceId() { return activeSurfaceMetaRef.current.workspaceId; },
@@ -1531,6 +1534,249 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
         textContent: text,
         summary: summaryParts.join(' · '),
         ...(imageSnapshot ?? {}),
+      };
+    },
+    applyNotebookEdit: async (req) => {
+      const meta = activeSurfaceMetaRef.current;
+      const targetPageId = meta.pageId;
+      if (!targetPageId || notebookEngine.getDrawingOwnership().pageId !== targetPageId) {
+        return { ok: false, summary: '', error: 'page_not_mounted' };
+      }
+      if (!notebookEngine.drawing.canEditActiveLayer()) {
+        return { ok: false, summary: '', error: 'active_layer_locked' };
+      }
+
+      const rawContent = Array.isArray((req.tiptapDoc as { content?: unknown[] })?.content)
+        ? structuredClone((req.tiptapDoc as { content: any[] }).content)
+        : [];
+      const incomingBlocks: any[] = rawContent.length > 0
+        ? rawContent
+        : req.plainText?.trim()
+          ? req.plainText.split(/\r?\n/).map(line => ({
+              type: 'paragraph',
+              content: line ? [{ type: 'text', text: line }] : [],
+            }))
+          : [];
+      if (incomingBlocks.length === 0) {
+        return { ok: false, summary: '', error: 'empty_edit_content' };
+      }
+
+      const props = notebookEngine.getProperties();
+      const allTexts = notebookEngine.texts.getTexts();
+      const docBody = allTexts.find(text => text.metadata?.documentRole === 'body');
+      const isDocMode = props.layoutMode === 'document' || Boolean(docBody);
+      const focusedText = notebookEngine.texts.getFocusedText();
+      const editableFreeform = allTexts.filter(
+        text => !text.metadata?.audioNoteId
+          && !text.metadata?.isVoiceNote
+          && !text.metadata?.documentDormantBody
+          && notebookEngine.texts.isEditable(text),
+      );
+      const existingTarget = isDocMode
+        ? docBody
+        : (focusedText && !focusedText.metadata?.audioNoteId && notebookEngine.texts.isEditable(focusedText)
+          ? focusedText
+          : editableFreeform[editableFreeform.length - 1]);
+
+      if (existingTarget && !notebookEngine.texts.isEditable(existingTarget)) {
+        return { ok: false, summary: '', error: 'target_text_locked' };
+      }
+
+      const isSingleEmptyParagraph = (blocks: any[]) =>
+        blocks.length === 1
+        && blocks[0]?.type === 'paragraph'
+        && (!Array.isArray(blocks[0].content) || blocks[0].content.length === 0);
+
+      const liveEditor = existingTarget ? notebookEngine.texts.getEditor(existingTarget.id) : undefined;
+      const beforeDoc = liveEditor && !liveEditor.isDestroyed
+        ? liveEditor.getJSON()
+        : existingTarget?.content;
+      const existingBlocks = Array.isArray((beforeDoc as { content?: unknown[] })?.content)
+        ? structuredClone((beforeDoc as { content: any[] }).content)
+        : [];
+      const baseBlocks = isSingleEmptyParagraph(existingBlocks) ? [] : existingBlocks;
+
+      const nextBlocks = req.mode === 'replace'
+        ? incomingBlocks
+        : req.mode === 'insert_callout'
+          ? [...baseBlocks, { type: 'callout', attrs: { icon: 'ℹ', tone: 'note' }, content: incomingBlocks }]
+          : [...baseBlocks, ...incomingBlocks];
+
+      let afterContent: Record<string, any> = { type: 'doc', content: nextBlocks };
+      try {
+        const schema = getNotebookSchema();
+        const validated = schema.nodeFromJSON(afterContent);
+        validated.check();
+        afterContent = validated.toJSON();
+      } catch {
+        return { ok: false, summary: '', error: 'invalid_tiptap_content' };
+      }
+
+      const allStrokes = notebookEngine.drawing.getStrokes();
+      const requestedStrokeIds = Array.isArray(req.strokeIds) ? new Set(req.strokeIds) : null;
+      const strokesToClear = req.clearInk
+        ? allStrokes.filter(
+            stroke => notebookEngine.layers.isEditable(stroke.layerId)
+              && (!requestedStrokeIds || requestedStrokeIds.has(stroke.id)),
+          )
+        : [];
+      const clearedIdSet = new Set(strokesToClear.map(stroke => stroke.id));
+      const originalStrokeOrder = strokesToClear.length > 0 ? structuredClone(allStrokes) : [];
+      const sourceStrokes = new Map(strokesToClear.map(stroke => [stroke.id, structuredClone(stroke)]));
+      const originalStrokeIds = new Set(originalStrokeOrder.map(stroke => stroke.id));
+
+      const prevDocBodyId = notebookEngine.texts.getDocumentBodyId();
+      const activeLayerId = notebookEngine.layers.getActiveLayerId();
+      const createdText: TextObject | null = existingTarget
+        ? null
+        : (() => {
+            if (isDocMode) {
+              return {
+                id: generateId('document'),
+                type: 'text',
+                x: 0,
+                y: 0,
+                width: 0,
+                height: 0,
+                content: structuredClone(afterContent),
+                createdAt: Date.now(),
+                layerId: activeLayerId,
+                metadata: { documentRole: 'body', richTextSchemaVersion: NOTEBOOK_RICH_TEXT_SCHEMA_VERSION },
+              };
+            }
+            const strokeBounds = strokesToClear.length > 0 ? getHandwritingBounds(strokesToClear) : null;
+            const boxWidth = strokeBounds
+              ? Math.max(320, Math.min(640, Math.ceil(strokeBounds.width + 40)))
+              : 420;
+            const pos = strokeBounds
+              ? { x: Math.max(20, Math.round(strokeBounds.x)), y: Math.max(20, Math.round(strokeBounds.y)) }
+              : getSensiblePastePositionRef.current(boxWidth, 140);
+            return {
+              id: generateId('txt'),
+              type: 'text',
+              x: pos.x,
+              y: pos.y,
+              width: boxWidth,
+              content: structuredClone(afterContent),
+              createdAt: Date.now(),
+              layerId: activeLayerId,
+              metadata: { richTextSchemaVersion: NOTEBOOK_RICH_TEXT_SCHEMA_VERSION },
+            };
+          })();
+
+      const targetId = existingTarget ? existingTarget.id : createdText!.id;
+      const beforeContentSnapshot = existingTarget ? structuredClone(beforeDoc) : null;
+      const beforeMetaSnapshot = existingTarget?.metadata ? structuredClone(existingTarget.metadata) : undefined;
+      const afterMetaSnapshot = existingTarget
+        ? { ...(beforeMetaSnapshot ?? {}), richTextSchemaVersion: NOTEBOOK_RICH_TEXT_SCHEMA_VERSION }
+        : undefined;
+
+      const syncAndPersist = (contentToSync?: any) => {
+        if (contentToSync !== undefined) {
+          const editor = notebookEngine.texts.getEditor(targetId);
+          if (editor && !editor.isDestroyed) {
+            editor.commands.setContent(contentToSync, { emitUpdate: false });
+          }
+        }
+        setTextObjects([...notebookEngine.texts.getTexts()]);
+        notebookEngine.drawing.redraw();
+        persistDrawingRef.current(
+          captureEngineOwnedDrawing(notebookEngine, meta.notebookId ?? undefined, targetPageId),
+        );
+      };
+
+      const command: HistoryCommand = {
+        description: req.description
+          || (req.clearInk
+            ? 'Convert handwriting to notes'
+            : req.mode === 'replace'
+              ? 'Replace notebook content'
+              : req.mode === 'insert_callout'
+                ? 'Insert callout'
+                : 'Append notebook content'),
+        execute: () => {
+          if (notebookEngine.getDrawingOwnership().pageId !== targetPageId) return;
+          if (clearedIdSet.size > 0) {
+            notebookEngine.drawing.setStrokes(
+              notebookEngine.drawing.getStrokes().filter(stroke => !clearedIdSet.has(stroke.id)),
+              undefined,
+              false,
+            );
+          }
+          if (createdText) {
+            if (!notebookEngine.texts.getTexts().some(text => text.id === createdText.id)) {
+              notebookEngine.texts.addText(structuredClone(createdText));
+            }
+            if (isDocMode) notebookEngine.texts.setDocumentBodyId(createdText.id);
+            syncAndPersist(createdText.content);
+          } else {
+            const liveTarget = notebookEngine.texts.getTexts().find(text => text.id === targetId);
+            if (liveTarget) {
+              const nextContent = structuredClone(afterContent);
+              liveTarget.content = nextContent;
+              liveTarget.metadata = afterMetaSnapshot ? structuredClone(afterMetaSnapshot) : undefined;
+              notebookEngine.texts.updateTextContent(targetId, nextContent);
+              syncAndPersist(nextContent);
+            } else {
+              syncAndPersist();
+            }
+          }
+        },
+        undo: () => {
+          if (notebookEngine.getDrawingOwnership().pageId !== targetPageId) return;
+          if (clearedIdSet.size > 0) {
+            const currentStrokes = notebookEngine.drawing.getStrokes().filter(stroke => !clearedIdSet.has(stroke.id));
+            const currentById = new Map(currentStrokes.map(stroke => [stroke.id, stroke]));
+            const restoredOriginalOrder = originalStrokeOrder.flatMap(original => {
+              const source = sourceStrokes.get(original.id);
+              if (source) return [structuredClone(source)];
+              const current = currentById.get(original.id);
+              return current ? [structuredClone(current)] : [];
+            });
+            const laterStrokes = currentStrokes
+              .filter(stroke => !originalStrokeIds.has(stroke.id))
+              .map(stroke => structuredClone(stroke));
+            notebookEngine.drawing.setStrokes([...restoredOriginalOrder, ...laterStrokes], undefined, false);
+          }
+          if (createdText) {
+            notebookEngine.texts.removeText(createdText.id);
+            if (isDocMode) notebookEngine.texts.setDocumentBodyId(prevDocBodyId);
+            notebookEngine.selection.clearSelection();
+            syncAndPersist();
+          } else {
+            const liveTarget = notebookEngine.texts.getTexts().find(text => text.id === targetId);
+            if (liveTarget && beforeContentSnapshot !== null) {
+              const prevContent = structuredClone(beforeContentSnapshot);
+              liveTarget.content = prevContent;
+              liveTarget.metadata = beforeMetaSnapshot ? structuredClone(beforeMetaSnapshot) : undefined;
+              notebookEngine.texts.updateTextContent(targetId, prevContent);
+              syncAndPersist(prevContent);
+            } else {
+              syncAndPersist();
+            }
+          }
+        },
+      };
+
+      notebookEngine.history.push(command);
+      let undone = false;
+      const summary = req.clearInk
+        ? `Converted ${strokesToClear.length} stroke${strokesToClear.length === 1 ? '' : 's'} into notes on ${meta.title || 'active page'}`
+        : `${req.mode === 'replace' ? 'Replaced' : req.mode === 'insert_callout' ? 'Inserted callout on' : 'Updated'} ${meta.title || 'active page'}`;
+
+      return {
+        ok: true,
+        summary,
+        undo: () => {
+          if (undone || notebookEngine.getDrawingOwnership().pageId !== targetPageId) return false;
+          undone = true;
+          if (notebookEngine.history.nextCommand('undo') === command) {
+            notebookEngine.history.undo();
+          } else {
+            command.undo();
+          }
+          return true;
+        },
       };
     },
   }), [notebookEngine]);
@@ -2562,6 +2808,7 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
 
     return { x, y };
   }, [focusedPageId, activePageId, paperDimensions, notebookEngine, logicalScrollBases]);
+  getSensiblePastePositionRef.current = getSensiblePastePosition;
 
   // Sticky notes use the existing text/selection/persistence pipeline. The
   // toolbar and slash menu intentionally communicate through a narrow DOM

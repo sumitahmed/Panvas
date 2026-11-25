@@ -10,7 +10,8 @@ import { usePdfDocument } from '@/hooks/usePdfDocument';
 import type { NotebookPage, PdfPageState, PdfPageRotation } from '@/types/notebook';
 import { NotebookEngine } from '@/components/notebook/engine/NotebookEngine';
 import type { ImageManager } from '@/components/notebook/engine/ImageManager';
-import { createEmptyDrawingData, type DrawingData, type ViewportState, type TextObject } from '@/components/notebook/engine/drawingTypes';
+import { createEmptyDrawingData, type DrawingData, type HistoryCommand, type Shape, type ViewportState, type TextObject } from '@/components/notebook/engine/drawingTypes';
+import { generateId } from '@/lib/utils/id';
 import { useWorkspaceStore } from '@/stores/workspaceStore';
 import { useLayoutStore } from '@/stores/layoutStore';
 import { notebookRepository } from '@/repositories/NotebookRepository';
@@ -44,7 +45,7 @@ import { useBookmarkStore } from '@/stores/bookmarkStore';
 import { toggleBookmarkWithHistory } from '@/services/bookmarks/bookmarkHistory';
 import { isEventOrSelectionInsideAi, registerActiveSurface } from '@/ai/activeSurfaceRegistry';
 import { downscaleCanvasToJpeg, truncateSurfaceText } from '@/ai/surfaceSnapshot';
-import { isLegacyStickyPlaceholderContent, isStickyNote } from '@/components/notebook/stickyNotes';
+import { createStickyNote, DEFAULT_STICKY_NOTE_COLOR, isLegacyStickyPlaceholderContent, isStickyNote } from '@/components/notebook/stickyNotes';
 
 function extractTipTapJsonText(node: unknown): string {
   if (!node || typeof node !== 'object') return '';
@@ -286,6 +287,156 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
         textContent: text,
         summary: summaryParts.join(' · '),
         ...(imageSnapshot ?? {}),
+      };
+    },
+    applyPdfAnnotation: async (req) => {
+      const meta = activeSurfaceMetaRef.current;
+      const mountedPage = currentPageRef.current;
+      if (!meta.pageId || req.pageNumber !== mountedPage) {
+        return { ok: false, summary: '', error: 'page_not_mounted' };
+      }
+      const pdfPageId = pdfAnnotationStorageId(meta.pageId, mountedPage);
+      if (notebookEngine.getDrawingOwnership().pageId !== pdfPageId) {
+        return { ok: false, summary: '', error: 'page_not_mounted' };
+      }
+      if (!notebookEngine.drawing.canEditActiveLayer()) {
+        return { ok: false, summary: '', error: 'active_layer_locked' };
+      }
+
+      const source = geometryRef.current.source;
+      const activeLayerId = notebookEngine.layers.getActiveLayerId();
+      const persistPdfScene = () => {
+        if (!meta.workspaceId || !meta.notebookId || !meta.pageId) return;
+        void pageAudioPersistence.saveDrawing(
+          { workspaceId: meta.workspaceId, notebookId: meta.notebookId, pageId: pdfPageId },
+          notebookEngine.getDrawingData(),
+          { pdfOwnerPageId: meta.pageId, pdfSourcePage: mountedPage },
+        );
+      };
+
+      const lines = (req.text || '').split(/\r?\n/);
+      const paragraphs = (lines.length > 0 ? lines : ['']).map(line => ({
+        type: 'paragraph',
+        content: line ? [{ type: 'text', text: line }] : [],
+      }));
+
+      let createdShape: Shape | null = null;
+      let createdText: TextObject | null = null;
+
+      if (req.kind === 'highlight') {
+        const width = Math.max(24, req.width ?? Math.min(260, Math.round(source.width * 0.4)));
+        const height = Math.max(12, req.height ?? 28);
+        const x = req.x ?? 48;
+        const y = req.y ?? 72;
+        const color = req.color || '#facc15';
+        createdShape = {
+          id: generateId('shape'),
+          type: 'shape',
+          shapeType: 'rectangle',
+          x,
+          y,
+          width,
+          height,
+          color,
+          strokeWidth: 1,
+          fill: color,
+          rotation: 0,
+          opacity: 0.35,
+          createdAt: Date.now(),
+          layerId: activeLayerId,
+          metadata: { pdfAnnotationKind: 'highlight', ...(req.text ? { noteText: req.text } : {}) },
+        };
+      } else if (req.kind === 'callout') {
+        const width = Math.max(160, req.width ?? 240);
+        const x = req.x ?? Math.max(24, Math.round(source.width - width - 32));
+        const y = req.y ?? 64;
+        createdText = {
+          id: generateId('txt'),
+          type: 'text',
+          x,
+          y,
+          width,
+          height: req.height ?? 120,
+          content: {
+            type: 'doc',
+            content: [{ type: 'callout', attrs: { icon: 'ℹ', tone: 'note' }, content: paragraphs }],
+          },
+          createdAt: Date.now(),
+          layerId: activeLayerId,
+          metadata: { richTextSchemaVersion: 3, pdfAnnotationKind: 'callout' },
+        };
+      } else {
+        const width = Math.max(160, req.width ?? 220);
+        const x = req.x ?? Math.max(24, Math.round(source.width - width - 32));
+        const y = req.y ?? 64;
+        const note = createStickyNote({
+          id: generateId('txt'),
+          x,
+          y,
+          color: req.color || DEFAULT_STICKY_NOTE_COLOR,
+        });
+        createdText = {
+          ...note,
+          width,
+          height: req.height ?? note.height,
+          layerId: activeLayerId,
+          content: { type: 'doc', content: paragraphs },
+          metadata: { ...note.metadata, pdfAnnotationKind: 'note' },
+        };
+      }
+
+      const command: HistoryCommand = {
+        description: req.kind === 'highlight'
+          ? `Highlight on PDF page ${mountedPage}`
+          : req.kind === 'callout'
+            ? `Add PDF callout on page ${mountedPage}`
+            : `Add PDF note on page ${mountedPage}`,
+        execute: () => {
+          if (notebookEngine.getDrawingOwnership().pageId !== pdfPageId) return;
+          if (createdShape) {
+            if (!notebookEngine.shapes.getShape(createdShape.id)) {
+              notebookEngine.shapes.addShape(structuredClone(createdShape));
+            }
+          } else if (createdText) {
+            if (!notebookEngine.texts.getTexts().some(t => t.id === createdText!.id)) {
+              notebookEngine.texts.addText(structuredClone(createdText));
+            }
+            setTextObjects([...notebookEngine.texts.getTexts()]);
+          }
+          notebookEngine.drawing.redraw();
+          persistPdfScene();
+        },
+        undo: () => {
+          if (notebookEngine.getDrawingOwnership().pageId !== pdfPageId) return;
+          if (createdShape) {
+            notebookEngine.shapes.removeShape(createdShape.id);
+          } else if (createdText) {
+            notebookEngine.texts.removeText(createdText.id);
+            setTextObjects([...notebookEngine.texts.getTexts()]);
+          }
+          notebookEngine.selection.clearSelection();
+          notebookEngine.drawing.redraw();
+          persistPdfScene();
+        },
+      };
+
+      notebookEngine.history.push(command);
+      let undone = false;
+      return {
+        ok: true,
+        summary: `Added ${req.kind} on ${meta.title || 'PDF'} p.${mountedPage}`,
+        undo: () => {
+          if (undone || currentPageRef.current !== mountedPage || notebookEngine.getDrawingOwnership().pageId !== pdfPageId) {
+            return false;
+          }
+          undone = true;
+          if (notebookEngine.history.nextCommand('undo') === command) {
+            notebookEngine.history.undo();
+          } else {
+            command.undo();
+          }
+          return true;
+        },
       };
     },
   }), [notebookEngine]);

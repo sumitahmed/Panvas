@@ -1,4 +1,8 @@
 import type {
+  ActiveCanvasElementsRequest,
+  ActiveNotebookEditRequest,
+  ActivePdfAnnotationRequest,
+  ActiveSurfaceEditResult,
   ActiveSurfaceHandle,
   ActiveSurfaceSnapshot,
   CaptureActiveSurfaceOptions,
@@ -69,3 +73,23 @@ export async function captureActiveSurfaceSnapshot(
     return null;
   }
 }
+
+async function runSurfaceMutation<T>(fn: ((h: ActiveSurfaceHandle) => Promise<ActiveSurfaceEditResult> | undefined)): Promise<ActiveSurfaceEditResult> {
+  const handle = getActiveSurface();
+  const promise = handle ? fn(handle) : undefined;
+  if (!promise) return { ok: false, summary: '', error: 'surface_unavailable' };
+  try {
+    return await promise;
+  } catch (err) {
+    return { ok: false, summary: '', error: err instanceof Error ? err.message : 'surface_error' };
+  }
+}
+
+export const applyActiveNotebookEdit = (req: ActiveNotebookEditRequest): Promise<ActiveSurfaceEditResult> =>
+  runSurfaceMutation((h) => h.applyNotebookEdit?.(req));
+
+export const applyActivePdfAnnotation = (req: ActivePdfAnnotationRequest): Promise<ActiveSurfaceEditResult> =>
+  runSurfaceMutation((h) => h.applyPdfAnnotation?.(req));
+
+export const applyActiveCanvasElements = (req: ActiveCanvasElementsRequest): Promise<ActiveSurfaceEditResult> =>
+  runSurfaceMutation((h) => h.applyCanvasElements?.(req));

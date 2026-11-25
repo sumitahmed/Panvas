@@ -13,6 +13,7 @@ import { WelcomeScreen as PanvasWelcomeScreen } from './WelcomeScreen';
 import { useAutosave } from '@/hooks/useAutosave';
 import { registerActiveSurface } from '@/ai/activeSurfaceRegistry';
 import { downscaleCanvasToJpeg, truncateSurfaceText } from '@/ai/surfaceSnapshot';
+import { generateId } from '@/lib/utils/id';
 import { UniversalDropRouter } from '@/services/drop/UniversalDropRouter';
 import { canvasRepository } from '@/repositories/CanvasRepository';
 import { useAuthStore } from '@/stores/authStore';
@@ -128,6 +129,7 @@ export function CanvasView() {
     existingElementIds: Set<string>;
   }>({ active: false, points: [], existingElementIds: new Set() });
   const documentBackgroundColorRef = useRef(PANVAS_CANVAS_DEFAULT_BACKGROUND);
+  const triggerAutosaveRef = useRef<((elements: any, appState: any, files: any) => void) | null>(null);
   const activeSurfaceMetaRef = useRef({
     workspaceId: activeWorkspaceId ?? null,
     canvasId: activeCanvasId ?? null,
@@ -230,6 +232,71 @@ export function CanvasView() {
           textContent: text,
           summary: `Canvas · ${elements.length} element${elements.length === 1 ? '' : 's'}${textLines.length > 0 ? ` · ${textLines.length} text` : ''}`,
           ...(imageSnapshot ?? {}),
+        };
+      },
+      applyCanvasElements: async (req) => {
+        const meta = activeSurfaceMetaRef.current;
+        const api = useCanvasStore.getState().excalidrawAPI as any;
+        if (!meta.canvasId || !api || typeof api.getSceneElements !== 'function' || typeof api.updateScene !== 'function') {
+          return { ok: false, summary: '', error: 'canvas_not_ready' };
+        }
+        const incoming = Array.isArray(req.elements) ? req.elements.filter((el) => el && typeof el === 'object') : [];
+        if (incoming.length === 0) {
+          return { ok: false, summary: '', error: 'no_elements' };
+        }
+
+        const targetCanvasId = meta.canvasId;
+        const currentElements = ((api.getSceneElements() ?? []) as any[]).filter((el) => el && !el.isDeleted);
+        const addedIds = new Set<string>();
+        const normalized = incoming.map((el) => {
+          const id = typeof el.id === 'string' && el.id.length > 0 ? el.id : generateId('el');
+          addedIds.add(id);
+          return {
+            version: 1,
+            versionNonce: Math.floor(Math.random() * 2_147_483_647),
+            seed: Math.floor(Math.random() * 2_147_483_647),
+            ...el,
+            id,
+            isDeleted: false,
+          };
+        });
+
+        const nextElements = [...currentElements, ...normalized];
+        api.updateScene({
+          elements: nextElements,
+          commitToHistory: true,
+        });
+        triggerAutosaveRef.current?.(
+          api.getSceneElements?.() ?? nextElements,
+          api.getAppState?.() ?? {},
+          api.getFiles?.() ?? {},
+        );
+
+        let undone = false;
+        return {
+          ok: true,
+          summary: req.description || `Added ${normalized.length} element${normalized.length === 1 ? '' : 's'} to ${meta.title || 'canvas'}`,
+          undo: () => {
+            if (undone) return false;
+            const liveApi = useCanvasStore.getState().excalidrawAPI as any;
+            if (activeSurfaceMetaRef.current.canvasId !== targetCanvasId || !liveApi?.getSceneElements || !liveApi?.updateScene) {
+              return false;
+            }
+            undone = true;
+            const remaining = ((liveApi.getSceneElements() ?? []) as any[]).filter(
+              (el) => el && !el.isDeleted && !addedIds.has(el.id),
+            );
+            liveApi.updateScene({
+              elements: remaining,
+              commitToHistory: true,
+            });
+            triggerAutosaveRef.current?.(
+              liveApi.getSceneElements?.() ?? remaining,
+              liveApi.getAppState?.() ?? {},
+              liveApi.getFiles?.() ?? {},
+            );
+            return true;
+          },
         };
       },
     });
@@ -460,6 +527,7 @@ export function CanvasView() {
   }, [activeWorkspaceId, excalidrawAPI, libraryRecords]);
 
   const { triggerAutosave, saveNow } = useAutosave(activeCanvasId, activeWorkspaceId);
+  triggerAutosaveRef.current = triggerAutosave;
 
   useEffect(() => {
     const updateFullscreen = () => setIsFullscreen(document.fullscreenElement === canvasContainerRef.current?.parentElement);

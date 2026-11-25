@@ -29,6 +29,39 @@ export interface CaptureActiveSurfaceOptions {
   maxTextChars?: number;
 }
 
+export interface ActiveSurfaceEditResult {
+  ok: boolean;
+  summary: string;
+  undo?: () => Promise<boolean> | boolean;
+  error?: string;
+}
+
+export interface ActiveNotebookEditRequest {
+  mode: 'append' | 'replace' | 'insert_callout';
+  /** Pre-parsed TipTap JSON doc (`{ type: 'doc', content: [...] }`) */
+  tiptapDoc: Record<string, unknown>;
+  plainText?: string;
+  clearInk?: boolean;
+  strokeIds?: string[];
+  description?: string;
+}
+
+export interface ActivePdfAnnotationRequest {
+  pageNumber: number;
+  kind: 'note' | 'callout' | 'highlight';
+  text: string;
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+  color?: string;
+}
+
+export interface ActiveCanvasElementsRequest {
+  elements: Record<string, unknown>[];
+  description?: string;
+}
+
 export interface ActiveSurfaceHandle {
   kind: ActiveSurfaceKind;
   workspaceId?: string | null;
@@ -43,6 +76,9 @@ export interface ActiveSurfaceHandle {
   captureSnapshot?: (
     options?: CaptureActiveSurfaceOptions,
   ) => Promise<ActiveSurfaceSnapshot | null>;
+  applyNotebookEdit?: (req: ActiveNotebookEditRequest) => Promise<ActiveSurfaceEditResult>;
+  applyPdfAnnotation?: (req: ActivePdfAnnotationRequest) => Promise<ActiveSurfaceEditResult>;
+  applyCanvasElements?: (req: ActiveCanvasElementsRequest) => Promise<ActiveSurfaceEditResult>;
 }
 
 export interface PanvasAiUiSnapshot {
