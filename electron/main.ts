@@ -181,8 +181,14 @@ if (!gotSingleInstanceLock) {
     focusExistingWindow(win);
   });
 
+  let mathOcrPromise: Promise<typeof import('./ipc/math-ocr-handlers.js')> | null = null;
+  const loadMathOcr = () => (mathOcrPromise ??= import('./ipc/math-ocr-handlers.js'));
+  let aiSidecarPromise: Promise<typeof import('./ipc/ai-sidecar.js')> | null = null;
+  const loadAiSidecar = () => (aiSidecarPromise ??= import('./ipc/ai-sidecar.js'));
+
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') {
+      if (aiSidecarPromise) void aiSidecarPromise.then((m) => m.shutdownAiSidecar());
       app.quit();
       win = null;
     }
@@ -196,7 +202,12 @@ if (!gotSingleInstanceLock) {
 
   const gracefulShutdown = new GracefulShutdownController({
     begin: () => writeQueue.beginShutdown(),
-    flush: () => writeQueue.flush(),
+    flush: async () => {
+      await Promise.all([
+        writeQueue.flush(),
+        aiSidecarPromise ? aiSidecarPromise.then((m) => m.shutdownAiSidecar()) : Promise.resolve(),
+      ]);
+    },
     quit: () => app.quit(),
     onFailure: (error) => console.error('[Shutdown] Pending writes did not flush cleanly.', error),
     timeoutMs: 15_000,
@@ -210,11 +221,9 @@ if (!gotSingleInstanceLock) {
     }
   });
 
-  let mathOcrPromise: Promise<typeof import('./ipc/math-ocr-handlers.js')> | null = null;
-  const loadMathOcr = () => (mathOcrPromise ??= import('./ipc/math-ocr-handlers.js'));
-
   app.on('before-quit', (event) => {
     if (mathOcrPromise) void mathOcrPromise.then(m => m.shutdownMathOcrWorker());
+    if (aiSidecarPromise) void aiSidecarPromise.then((m) => m.shutdownAiSidecar());
     gracefulShutdown.handleBeforeQuit(event);
   });
 
@@ -229,6 +238,7 @@ if (!gotSingleInstanceLock) {
     ipcMain.handle('mathOcr:recognizeImage', (e, png) => loadMathOcr().then(m => m.handleMathOcrRecognizeImage(e, png)));
     ipcMain.handle('mathOcr:cancel', (e) => loadMathOcr().then(m => m.handleMathOcrCancel(e)));
     ipcMain.handle('mathOcr:removeModel', (e) => loadMathOcr().then(m => m.handleMathOcrRemoveModel(e)));
+    ipcMain.handle('aiSidecar:getInfo', (e) => loadAiSidecar().then((m) => m.handleAiSidecarGetInfo(e)));
     initDiscordRpc({
       debugLogs: !app.isPackaged,
     });

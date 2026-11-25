@@ -167,4 +167,7 @@ contextBridge.exposeInMainWorld('panvas', {
       };
     },
   },
+  aiSidecar: {
+    getInfo: () => ipcRenderer.invoke('aiSidecar:getInfo'),
+  },
 });

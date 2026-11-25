@@ -12,6 +12,14 @@ type CloudDriveResult<T> =
   | { success: true; value: T }
   | { success: false; errorCode: import('@/services/cloudsync/errors').CloudErrorCode; diagnostic: import('@/services/cloudsync/types').SafeCloudDiagnostic };
 
+export interface PanvasAiSidecarInfo {
+  baseUrl: string;
+  token: string;
+  mode: 'local';
+  version: string;
+  source: 'electron-sidecar';
+}
+
 export interface PanvasDomainAPI {
   appInfo: () => Promise<{ version: string; platform: string; electron: string; chromium: string }>;
   clipboard: { writeText: (text: string) => Promise<void> };
@@ -202,6 +210,9 @@ export interface PanvasDomainAPI {
         file?: string;
       }) => void,
     ) => () => void;
+  };
+  aiSidecar?: {
+    getInfo: () => Promise<PanvasAiSidecarInfo | null>;
   };
 }
 
