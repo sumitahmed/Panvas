@@ -18,6 +18,7 @@ import { useIsMobileViewport } from '@/hooks/useIsMobileViewport';
 import { useIsCompactTouchViewport } from '@/hooks/useIsCompactTouchViewport';
 import { useMobileVisualViewport } from '@/hooks/useMobileVisualViewport';
 import { useHasTouchInput } from '@/hooks/useHasTouchInput';
+import { PanvasAiHost } from '@/ai/PanvasAiHost';
 
 interface AppShellProps {
   children: React.ReactNode;
@@ -144,6 +145,7 @@ export function AppShell({ children }: AppShellProps) {
         <div className="flex-1 min-w-0 min-h-0 relative overflow-hidden">
           {children}
         </div>
+        <PanvasAiHost hideAppChrome={hideAppChrome} />
       </div>
 
       {/* Status Bar. Phones and landscape touch sessions read documents

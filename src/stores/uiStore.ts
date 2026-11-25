@@ -96,6 +96,7 @@ interface UIState {
   // isFullscreen: boolean;
   // toggleFullscreen: () => void;
   isPropertiesPanelOpen: boolean;
+  setPropertiesPanelOpen: (open: boolean) => void;
   togglePropertiesPanel: () => void;
   // Wall-clock ms of the last explicit panel toggle. The notebook renderer
   // auto-closes the properties drawer when the notebook area gets too narrow
@@ -205,8 +206,12 @@ export const useUIStore = create<UIState>()(
   // New UI States
   // isFullscreen: false,
   // toggleFullscreen: () => set(s => ({ isFullscreen: !s.isFullscreen })),
-    isPropertiesPanelOpen: false,
+  isPropertiesPanelOpen: false,
   lastPropertiesPanelToggleAt: 0,
+  setPropertiesPanelOpen: (open) => set({
+    isPropertiesPanelOpen: open,
+    lastPropertiesPanelToggleAt: Date.now(),
+  }),
   togglePropertiesPanel: () => set(s => ({
     isPropertiesPanelOpen: !s.isPropertiesPanelOpen,
     lastPropertiesPanelToggleAt: Date.now(),

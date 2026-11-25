@@ -75,6 +75,7 @@ import { setDrawingGestureActive, markNavigationActivity, isDrawingRecentlyActiv
 import { resolveDocumentToolCursor } from './documentToolCursor';
 import { DocumentToolCursorOverlay } from './DocumentToolCursorOverlay';
 import { saveNotebookPosition, getNotebookPosition } from '@/lib/readingPosition';
+import { registerActiveSurface } from '@/ai/activeSurfaceRegistry';
 
 const MAX_RESIDENT_OFFSCREEN_ENGINES = 6;
 const MAX_RESIDENT_OFFSCREEN_VRAM_BYTES = 48 * 1024 * 1024;
@@ -1396,6 +1397,30 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
 
   // In-Memory Section Data Cache
   const focusedPage = notebookPages.find(item => item.id === focusedPageId) ?? page;
+
+  const activeSurfaceMetaRef = useRef({
+    workspaceId: workspace?.id ?? null,
+    notebookId: notebook?.id ?? null,
+    pageId: focusedPage?.id ?? null,
+    title: focusedPage?.title ?? null,
+    editor: activeEditor as Editor | null,
+  });
+  activeSurfaceMetaRef.current = {
+    workspaceId: workspace?.id ?? null,
+    notebookId: notebook?.id ?? null,
+    pageId: focusedPage?.id ?? null,
+    title: focusedPage?.title ?? null,
+    editor: activeEditor,
+  };
+  useEffect(() => registerActiveSurface({
+    kind: 'notebook',
+    get workspaceId() { return activeSurfaceMetaRef.current.workspaceId; },
+    get notebookId() { return activeSurfaceMetaRef.current.notebookId; },
+    get pageId() { return activeSurfaceMetaRef.current.pageId; },
+    get title() { return activeSurfaceMetaRef.current.title; },
+    getEngine: () => notebookEngine,
+    getEditor: () => activeSurfaceMetaRef.current.editor,
+  }), [notebookEngine]);
 
   // Keep focusedPageId in sync when activePageId changes
   useEffect(() => {

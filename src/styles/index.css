@@ -1627,3 +1627,18 @@
 .panvas-stylus-canvas-active canvas {
   cursor: none !important;
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes panvasAiTriggerWiggle {
+    0%, 86%, 100% { transform: rotate(0deg); }
+    89% { transform: rotate(-7deg); }
+    92% { transform: rotate(7deg); }
+    95% { transform: rotate(-4deg); }
+    98% { transform: rotate(2deg); }
+  }
+
+  .panvas-ai-trigger-icon {
+    transform-origin: center;
+    animation: panvasAiTriggerWiggle 6s ease-in-out infinite;
+  }
+}

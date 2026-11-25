@@ -1,4 +1,4 @@
-import { defineConfig, type Plugin } from 'vite';
+import { defineConfig, searchForWorkspaceRoot, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import electron from 'vite-plugin-electron/simple';
 import path from 'path';
@@ -8,6 +8,66 @@ import { applyDevelopmentBrowserCsp } from './src/config/browserCsp';
 
 dotenv.config();
 dotenv.config({ path: path.resolve(__dirname, '.env.local') });
+
+function normalizeFsPath(raw: string): string {
+  let clean = raw.split('?')[0].replaceAll('\\', '/');
+  if (clean.startsWith('/@fs/')) {
+    clean = clean.slice(5);
+    if (!/^[A-Za-z]:/.test(clean) && !clean.startsWith('/')) clean = '/' + clean;
+  }
+  return clean;
+}
+
+function findPanvasAiRoot(entryFile: string): string {
+  const moduleDir = path.dirname(entryFile);
+  let cursor = moduleDir;
+  for (let depth = 0; depth < 3; depth++) {
+    if (
+      existsSync(path.join(cursor, 'tsconfig.json')) ||
+      existsSync(path.join(cursor, 'package.json')) ||
+      existsSync(path.join(cursor, '.git'))
+    ) {
+      return cursor;
+    }
+    const parent = path.dirname(cursor);
+    if (parent === cursor) break;
+    cursor = parent;
+  }
+  return moduleDir;
+}
+
+function isPathInsideDir(targetPath: string, rootDir: string): boolean {
+  if (!targetPath || targetPath.startsWith('\0')) return false;
+  const cleanTarget = normalizeFsPath(targetPath);
+  const cleanRoot = normalizeFsPath(path.resolve(rootDir)).replace(/\/?$/, '/');
+  if (process.platform === 'win32') {
+    return cleanTarget.toLowerCase().startsWith(cleanRoot.toLowerCase());
+  }
+  return cleanTarget.startsWith(cleanRoot);
+}
+
+function resolvePanvasAiPackagesPlugin(aiRoot: string): Plugin {
+  const hostPkgPath = path.resolve(__dirname, 'package.json');
+  return {
+    name: 'panvas-ai-resolve-host-packages',
+    enforce: 'pre',
+    resolveId(source, importer, options) {
+      if (!importer || !isPathInsideDir(importer, aiRoot)) return null;
+      if (
+        source.startsWith('.') ||
+        source.startsWith('/') ||
+        source.startsWith('\\') ||
+        source.startsWith('\0') ||
+        source.startsWith('@/') ||
+        /^[A-Za-z]:/.test(source) ||
+        /^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(source)
+      ) {
+        return null;
+      }
+      return this.resolve(source, hostPkgPath, { ...options, skipSelf: true });
+    },
+  };
+}
 
 // Optional release verification journal, outside the packaged output. It records
 // actual rendered modules (including worker/main builds), without source code.
@@ -128,6 +188,12 @@ function cleanElectronRollupOptions() {
 }
 
 export default defineConfig(({ command, mode }) => {
+  const aiEnabled = process.env.VITE_ENABLE_PANVAS_AI !== 'false';
+  const rawAiPath = process.env.PANVAS_AI_MODULE_PATH?.trim() || '';
+  const resolvedAiEntry = aiEnabled && rawAiPath ? path.resolve(__dirname, rawAiPath, 'index.ts') : '';
+  const hasLinkedPanvasAi = Boolean(resolvedAiEntry && existsSync(resolvedAiEntry));
+  const panvasAiRoot = hasLinkedPanvasAi ? findPanvasAiRoot(resolvedAiEntry) : '';
+
   const isWebOnly =
     mode === 'web' ||
     mode === 'landing' ||
@@ -141,6 +207,7 @@ export default defineConfig(({ command, mode }) => {
   return {
     base: isWebOnly ? '/' : './',
     plugins: [
+      ...(hasLinkedPanvasAi ? [resolvePanvasAiPackagesPlugin(panvasAiRoot)] : []),
       react(),
       {
         name: 'panvas-browser-development-csp',
@@ -184,6 +251,9 @@ export default defineConfig(({ command, mode }) => {
     dedupe: ['react', 'react-dom'],
     alias: {
       '@': path.resolve(__dirname, './src'),
+      '@panvas/ai-runtime': hasLinkedPanvasAi
+        ? resolvedAiEntry
+        : path.resolve(__dirname, 'src/ai/noopExtension.ts'),
     },
   },
   worker: {
@@ -207,6 +277,13 @@ export default defineConfig(({ command, mode }) => {
     allowedHosts: [
     'core-temple-mails-poster.trycloudflare.com',
   ],
+    ...(hasLinkedPanvasAi
+      ? {
+          fs: {
+            allow: [searchForWorkspaceRoot(process.cwd()), panvasAiRoot],
+          },
+        }
+      : {}),
     watch: {
       ignored: ['**/src/Background Images/**'],
     },
@@ -223,6 +300,12 @@ export default defineConfig(({ command, mode }) => {
         // editor ownership instead of hoisting shared utilities into editor chunks.
         manualChunks(id) {
           if (/node_modules[/\\](react|react-dom|scheduler)[/\\]/.test(id)) return 'vendor-react';
+        },
+        chunkFileNames(chunkInfo) {
+          if (hasLinkedPanvasAi && chunkInfo.facadeModuleId && isPathInsideDir(chunkInfo.facadeModuleId, panvasAiRoot)) {
+            return 'assets/panvas-ai-[hash].js';
+          }
+          return 'assets/[name]-[hash].js';
         },
       },
     },

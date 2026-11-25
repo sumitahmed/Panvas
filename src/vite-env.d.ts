@@ -17,6 +17,7 @@ interface ImportMetaEnv {
   readonly VITE_ENABLE_CLOUD_SYNC?: string;
   readonly VITE_PANVAS_SYNC_V2?: string;
   readonly VITE_ENABLE_ANALYTICS?: string;
+  readonly VITE_ENABLE_PANVAS_AI?: string;
   readonly VITE_PANVAS_GOOGLE_WEB_CLIENT_ID?: string;
   readonly VITE_POSTHOG_KEY?: string;
   readonly VITE_POSTHOG_HOST?: string;

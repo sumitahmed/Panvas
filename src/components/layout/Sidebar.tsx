@@ -31,6 +31,7 @@ import { useDismissibleLayer } from '@/components/ui/useDismissibleLayer';
 import { navigateToLibraryView } from '@/services/library/libraryRouteState';
 import { focusWorkspaceTree, navigateWorkspaceTree } from '@/components/workspace/workspaceTreeKeyboard';
 import { validateEntityName } from '@/lib/entityName';
+import { PanvasAiTriggerButton } from '@/ai/PanvasAiTriggerButton';
 
 export function Sidebar() {
   const [, navigate] = useLocation();
@@ -321,7 +322,8 @@ export function Sidebar() {
 
       </div>
 
-      <div className="px-2.5 border-t border-panvas-border-subtle flex-shrink-0">
+      <div className="px-2.5 py-1 border-t border-panvas-border-subtle flex-shrink-0">
+        <PanvasAiTriggerButton />
         <button type="button" aria-label="Local storage details" title="Stored on this device. View storage location, usage and backup controls. Google Drive sync is optional."
           onClick={() => navigate('/app/settings/workspace')} className="flex h-8 w-full items-center gap-2 px-2 text-[11px] text-panvas-text-tertiary hover:text-panvas-text-primary focus-ring">
           <HardDrive size={14} aria-hidden="true" /><span>On this device</span><ChevronRight size={12} className="ml-auto" aria-hidden="true" />

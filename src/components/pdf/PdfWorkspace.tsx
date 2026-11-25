@@ -42,6 +42,7 @@ import { fullDarkSurfaceColor } from '@/lib/fullDarkView';
 import { savePdfPosition, getPdfPosition } from '@/lib/readingPosition';
 import { useBookmarkStore } from '@/stores/bookmarkStore';
 import { toggleBookmarkWithHistory } from '@/services/bookmarks/bookmarkHistory';
+import { registerActiveSurface } from '@/ai/activeSurfaceRegistry';
 
 const iconButtonClass = 'flex h-8 w-8 items-center justify-center rounded-md text-panvas-text-secondary transition-colors hover:bg-panvas-bg-hover hover:text-panvas-text-primary active:bg-panvas-bg-active focus-ring';
 interface PdfPageDescriptor {
@@ -99,6 +100,33 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
   const activeAnnotationId = page ? pdfAnnotationStorageId(page.id, currentPage) : null;
   const activeSceneReady = activeAnnotationId !== null && loadedAnnotationId === activeAnnotationId;
   const [activeEditor, setActiveEditor] = useState<Editor | null>(null);
+  const activeSurfaceMetaRef = useRef({
+    workspaceId: workspace?.id ?? null,
+    notebookId: notebook?.id ?? null,
+    pageId: page?.id ?? null,
+    title: page?.title ?? null,
+    editor: activeEditor as Editor | null,
+    totalPages: numPages > 0 ? numPages : null,
+  });
+  activeSurfaceMetaRef.current = {
+    workspaceId: workspace?.id ?? null,
+    notebookId: notebook?.id ?? null,
+    pageId: page?.id ?? null,
+    title: page?.title ?? null,
+    editor: activeEditor,
+    totalPages: numPages > 0 ? numPages : null,
+  };
+  useEffect(() => registerActiveSurface({
+    kind: 'pdf',
+    get workspaceId() { return activeSurfaceMetaRef.current.workspaceId; },
+    get notebookId() { return activeSurfaceMetaRef.current.notebookId; },
+    get pageId() { return activeSurfaceMetaRef.current.pageId; },
+    get title() { return activeSurfaceMetaRef.current.title; },
+    getEngine: () => notebookEngine,
+    getEditor: () => activeSurfaceMetaRef.current.editor,
+    getPageNumber: () => currentPageRef.current,
+    getTotalPages: () => activeSurfaceMetaRef.current.totalPages,
+  }), [notebookEngine]);
   const [noteSpace, setNoteSpace] = useState<PageNoteSpace>(() => resolvePageNoteSpace({}));
   const [sourcePaperDimensions, setSourcePaperDimensions] = useState({ width: 794, height: 1123 });
   const [dimensionsSourceId, setDimensionsSourceId] = useState<string | undefined>();
