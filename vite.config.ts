@@ -187,8 +187,33 @@ function cleanElectronRollupOptions() {
   };
 }
 
+const LINKED_AI_CONNECT_SOURCES = ['https:', 'http://localhost:*', 'http://127.0.0.1:*'] as const;
+
+/**
+ * Linked Panvas AI builds need browser `connect-src` access for user-configured
+ * cloud, LAN, and loopback model providers while keeping checked-in OSS HTML strict.
+ */
+function applyLinkedPanvasAiConnectSrcCsp(html: string): string {
+  let matched = false;
+  const updated = html.replace(
+    /(<meta\b[^>]*http-equiv=["']Content-Security-Policy["'][^>]*\bconnect-src\s+)([^;"]+)/i,
+    (_match, prefix: string, existingSources: string) => {
+      matched = true;
+      const existingTokens = new Set(existingSources.trim().split(/\s+/));
+      const extraTokens = LINKED_AI_CONNECT_SOURCES.filter((token) => !existingTokens.has(token));
+      return extraTokens.length > 0
+        ? `${prefix}${existingSources.trimEnd()} ${extraTokens.join(' ')}`
+        : `${prefix}${existingSources}`;
+    },
+  );
+  if (!matched) {
+    throw new Error('Panvas CSP connect-src directive is missing.');
+  }
+  return updated;
+}
+
 export default defineConfig(({ command, mode }) => {
-  const aiEnabled = process.env.VITE_ENABLE_PANVAS_AI !== 'false';
+  const aiEnabled = process.env.VITE_ENABLE_PANVAS_AI === 'true';
   const rawAiPath = process.env.PANVAS_AI_MODULE_PATH?.trim() || '';
   const resolvedAiEntry = aiEnabled && rawAiPath ? path.resolve(__dirname, rawAiPath, 'index.ts') : '';
   const hasLinkedPanvasAi = Boolean(resolvedAiEntry && existsSync(resolvedAiEntry));
@@ -211,7 +236,10 @@ export default defineConfig(({ command, mode }) => {
       react(),
       {
         name: 'panvas-browser-development-csp',
-        transformIndexHtml: html => applyDevelopmentBrowserCsp(html, command === 'serve'),
+        transformIndexHtml: (html) => {
+          const transformed = applyDevelopmentBrowserCsp(html, command === 'serve');
+          return hasLinkedPanvasAi ? applyLinkedPanvasAiConnectSrcCsp(transformed) : transformed;
+        },
       },
       localExcalidrawAssets(),
       pruneUnreferencedWorkerAssets(),

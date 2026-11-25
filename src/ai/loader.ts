@@ -25,7 +25,7 @@ export function subscribePanvasAiLoader(listener: () => void): () => void {
 
 export function loadPanvasAiExtension(): Promise<PanvasAiExtension> {
   if (loadedExtension) return Promise.resolve(loadedExtension);
-  if (import.meta.env.VITE_ENABLE_PANVAS_AI === 'false') {
+  if (import.meta.env.VITE_ENABLE_PANVAS_AI !== 'true') {
     loadedExtension = noopExtension;
     return Promise.resolve(noopExtension);
   }

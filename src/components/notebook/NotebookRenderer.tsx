@@ -396,7 +396,9 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
     pagePropertiesCacheRef.current = {};
     sectionDataOrderRef.current = [];
     sectionDataRevisionRef.current = {};
-    prevResolvedSectionPropsRef.current.clear();
+    // Do not clear prevResolvedSectionPropsRef.current in place: it aliases the
+    // memoized Map returned by resolvedSectionProperties, so .clear() wipes a
+    // live Map across StrictMode remounts and section switches.
   }, [workspace?.id, notebook?.id, activeNotebookSectionId, notebookEngine]);
 
   // The focused page owns the live engine. Keep its identity available while
@@ -834,10 +836,11 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
         next.set(sectionPage.id, resolved);
       }
     }
-    if (allEqual) return prev;
-    prevResolvedSectionPropsRef.current = next;
-    return next;
+    return allEqual ? prev : next;
   }, [currentSectionPages, notebook, sectionDataRevision]);
+  useLayoutEffect(() => {
+    prevResolvedSectionPropsRef.current = resolvedSectionProperties;
+  }, [resolvedSectionProperties]);
 
   const [logicalScrollBases, setLogicalScrollBases] = useState<Record<string, number>>({});
   const rebaseLogicalScroll = useCallback((pageId: string, base: number, delta: number) => {
@@ -850,12 +853,15 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
     container.scrollTop = scrollTop - delta * notebookEngine.viewport.getState().scale;
   }, [notebookEngine]);
   const layoutConfig = useMemo(() => resolveNotebookPageLayout(
-    currentSectionPages.map(sectionPage => ({
-      id: sectionPage.id,
-      properties: resolvedSectionProperties.get(sectionPage.id)!.pageSize === 'Infinite' || resolvedSectionProperties.get(sectionPage.id)!.layoutMode === 'document'
-        ? { ...resolvedSectionProperties.get(sectionPage.id)!, layoutExtent: Math.min(LOGICAL_SCROLL_WINDOW, resolvedSectionProperties.get(sectionPage.id)!.layoutExtent ?? 1123) }
-        : resolvedSectionProperties.get(sectionPage.id)!,
-    })),
+    currentSectionPages.map(sectionPage => {
+      const props = resolvedSectionProperties.get(sectionPage.id) ?? pageProperties;
+      return {
+        id: sectionPage.id,
+        properties: props.pageSize === 'Infinite' || props.layoutMode === 'document'
+          ? { ...props, layoutExtent: Math.min(LOGICAL_SCROLL_WINDOW, props.layoutExtent ?? 1123) }
+          : props,
+      };
+    }),
     spreadMode,
   ), [currentSectionPages, resolvedSectionProperties, spreadMode]);
   layoutTotalRef.current = { width: layoutConfig.totalWidth, height: layoutConfig.totalHeight };
@@ -1722,8 +1728,12 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
   // Sync focused page data with notebookEngine
   useEffect(() => {
     if (!focusedPageId || !workspace || !notebook) return;
-    let cancelled = false;
     const requestedPageId = focusedPageId;
+    const pageMetadata = currentSectionPageById.get(requestedPageId);
+    // Switching notebooks or sections can briefly leave focusedPageId on the
+    // outgoing page until the incoming section cache loads and activates.
+    if (!pageMetadata || pageMetadata.notebookId !== notebook.id) return;
+    let cancelled = false;
     // handleActivatePage binds cached data synchronously before React commits
     // focusedPageId. Re-applying that pre-edit cache from this passive effect can
     // erase a stroke made immediately after a fast scroll/focus transfer.
@@ -1742,7 +1752,6 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
       notebookRepository.loadDrawingData(workspace.id, notebook.id, requestedPageId).then(loaded => {
         if (cancelled) return;
         const raw = (loaded || createEmptyDrawingData()) as DrawingData;
-        const pageMetadata = notebookPages.find(item => item.id === requestedPageId);
         const d = { ...raw, properties: resolvePageProperties(notebook, pageMetadata, raw.properties) };
         updateSectionDataCache(prev => prev[requestedPageId] ? prev : { ...prev, [requestedPageId]: d });
         if (!mayApplyPageLoadToEngine(
@@ -1752,10 +1761,12 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
           focusedPageLoadGenerationRef.current,
         )) return;
         handleActivatePageRef.current(requestedPageId);
+      }).catch((error) => {
+        if (!cancelled) console.warn('[NotebookRenderer] failed to load focused page data:', error);
       });
     }
     return () => { cancelled = true; };
-  }, [focusedPageId, workspace?.id, notebook?.id, notebookEngine, notebookPages, updateSectionDataCache]);
+  }, [focusedPageId, workspace?.id, notebook?.id, notebookEngine, currentSectionPageById, updateSectionDataCache]);
 
   // Safe Autosave: debounced write strictly on user drawing actions
   useEffect(() => {
@@ -3944,7 +3955,7 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
                     <NotebookPageView
                       key={pos.id}
                       page={pageItem}
-                      logicalBase={resolvedSectionProperties.get(pos.id)!.pageSize === 'Infinite' || resolvedSectionProperties.get(pos.id)!.layoutMode === 'document' ? logicalScrollBases[pos.id] ?? 0 : 0}
+                      logicalBase={resolvedSectionProperties.get(pos.id)?.pageSize === 'Infinite' || resolvedSectionProperties.get(pos.id)?.layoutMode === 'document' ? logicalScrollBases[pos.id] ?? 0 : 0}
                       onLogicalRebase={getLogicalRebaseHandler(pos.id)}
                       onImageManagerReady={registerPageImages}
                       data={renderData}

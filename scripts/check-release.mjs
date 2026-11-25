@@ -11,6 +11,7 @@ const webOnly = process.argv.includes('--web');
 // support chunks. There is no duplicate/accidental chunk to remove without
 // refactoring UI routes, so 1.8 MB is the narrow release budget for this build.
 const APPLICATION_SUPPORT_GZIP_BUDGET = 1_800_000;
+const PANVAS_AI_GZIP_BUDGET = 220_000;
 
 async function filesBelow(directory) {
   const entries = await readdir(directory, { withFileTypes: true });
@@ -18,6 +19,14 @@ async function filesBelow(directory) {
     ? filesBelow(path.join(directory, entry.name))
     : Promise.resolve([path.join(directory, entry.name)])));
   return nested.flat();
+}
+
+async function sumGzipBytes(files) {
+  let total = 0;
+  for (const file of files) {
+    total += gzipSync(await readFile(file)).byteLength;
+  }
+  return total;
 }
 
 const rendererFiles = await filesBelow(dist);
@@ -35,21 +44,29 @@ const javascript = rendererFiles.filter(file => file.endsWith('.js'));
 // Excalidraw and are not Panvas application chunks, so keep them visible in
 // the report without charging them against the application bundle budgets.
 const appJavascript = rendererFiles.filter(file => file.endsWith('.js') && !file.includes('excalidraw-assets'));
-let vendorAssetGzipBytes = 0;
-for (const file of javascript.filter(file => file.includes('excalidraw-assets'))) {
-  vendorAssetGzipBytes += gzipSync(await readFile(file)).byteLength;
-}
-let appGzipBytes = 0;
-for (const file of appJavascript) appGzipBytes += gzipSync(await readFile(file)).byteLength;
+const isPanvasAiChunk = file => path.basename(file).startsWith('panvas-ai-');
+const panvasAiJavascript = appJavascript.filter(isPanvasAiChunk);
+const coreAppJavascript = appJavascript.filter(file => !isPanvasAiChunk(file));
+
+const vendorAssetGzipBytes = await sumGzipBytes(javascript.filter(file => file.includes('excalidraw-assets')));
+const coreAppGzipBytes = await sumGzipBytes(coreAppJavascript);
+const panvasAiGzipBytes = await sumGzipBytes(panvasAiJavascript);
+const appGzipBytes = coreAppGzipBytes + panvasAiGzipBytes;
 const totalRendererGzipBytes = appGzipBytes + vendorAssetGzipBytes;
-const mainEntry = javascript.find(file => path.basename(file).startsWith('bootstrap-'))
-  ?? javascript.find(file => path.basename(file).startsWith('index-'));
+const mainEntry = coreAppJavascript.find(file => path.basename(file).startsWith('bootstrap-'))
+  ?? coreAppJavascript.find(file => path.basename(file).startsWith('index-'));
 assert.ok(mainEntry, 'hashed renderer entry exists');
 const mainEntryGzipBytes = gzipSync(await readFile(mainEntry)).byteLength;
-const supportGzipBytes = appGzipBytes - mainEntryGzipBytes;
+const coreSupportGzipBytes = coreAppGzipBytes - mainEntryGzipBytes;
 assert.ok(mainEntryGzipBytes <= 1_500_000, `main renderer gzip budget exceeded: ${mainEntryGzipBytes} bytes`);
-assert.ok(supportGzipBytes <= APPLICATION_SUPPORT_GZIP_BUDGET, `renderer support JavaScript gzip budget exceeded: ${supportGzipBytes} bytes`);
-assert.ok(appGzipBytes <= 3_000_000, `total Panvas application JavaScript gzip budget exceeded: ${appGzipBytes} bytes`);
+assert.ok(coreSupportGzipBytes <= APPLICATION_SUPPORT_GZIP_BUDGET, `renderer support JavaScript gzip budget exceeded: ${coreSupportGzipBytes} bytes`);
+assert.ok(coreAppGzipBytes <= 3_000_000, `total Panvas core application JavaScript gzip budget exceeded: ${coreAppGzipBytes} bytes`);
+if (process.env.VITE_ENABLE_PANVAS_AI === 'false') {
+  assert.equal(panvasAiJavascript.length, 0, 'OSS-only build must contain zero panvas-ai chunks');
+}
+if (panvasAiJavascript.length > 0) {
+  assert.ok(panvasAiGzipBytes <= PANVAS_AI_GZIP_BUDGET, `Panvas AI JavaScript gzip budget exceeded: ${panvasAiGzipBytes} bytes`);
+}
 
 let packagedMainBytes = null;
 let largestElectronChunkBytes = null;
@@ -70,7 +87,10 @@ for (const forbidden of ['PANVAS_KNOWLEDGE_VAULT', 'OBSIDIAN_API_KEY', 'MCP_ENDP
 console.log(JSON.stringify({
   rendererFiles: rendererFiles.length,
   mainEntryGzipBytes,
-  supportGzipBytes,
+  supportGzipBytes: coreSupportGzipBytes,
+  coreSupportGzipBytes,
+  panvasAiGzipBytes,
+  coreApplicationJavaScriptGzipBytes: coreAppGzipBytes,
   totalApplicationJavaScriptGzipBytes: appGzipBytes,
   totalRendererJavaScriptGzipBytes: totalRendererGzipBytes,
   excalidrawAssetJavaScriptGzipBytes: vendorAssetGzipBytes,

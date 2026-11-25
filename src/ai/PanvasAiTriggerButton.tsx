@@ -41,6 +41,6 @@ function PanvasAiTriggerButtonInner() {
 }
 
 export function PanvasAiTriggerButton() {
-  if (import.meta.env.VITE_ENABLE_PANVAS_AI === 'false') return null;
+  if (import.meta.env.VITE_ENABLE_PANVAS_AI !== 'true') return null;
   return <PanvasAiTriggerButtonInner />;
 }
