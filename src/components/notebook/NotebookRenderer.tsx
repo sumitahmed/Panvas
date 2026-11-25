@@ -44,7 +44,7 @@ import { useIsCompactTouchViewport } from '@/hooks/useIsCompactTouchViewport';
 import { useHasTouchInput } from '@/hooks/useHasTouchInput';
 import { capturePageGeometryAnchor, derivePagePropertyOverrides, getNotebookPageDefaults, hasAuthoritativePageAppearance, resolveNotebookPageLayout, resolvePageDimensions, resolvePageGeometryScrollDelta, resolvePageProperties, resolvePageRenderProperties, resolvePageSourceViewportFrame, resolveBasePageDimensions, type PageGeometryAnchor } from '@/lib/pageProperties';
 import type { NotebookPropertyBatchSnapshot, PagePropertySet } from '@/types/notebook';
-import { createStickyNote, STICKY_NOTE_MIN_HEIGHT, STICKY_NOTE_WIDTH } from './stickyNotes';
+import { createStickyNote, isLegacyStickyPlaceholderContent, isStickyNote, STICKY_NOTE_MIN_HEIGHT, STICKY_NOTE_WIDTH } from './stickyNotes';
 import { getHandwritingBounds, type HandwritingToolPreferences } from '@/services/beautification/handwritingBeautification';
 import type { ReviewedHandwritingLine } from '@/services/recognition/bulkConversion';
 import { getEligibleSelectedHandwritingStrokes } from '@/services/recognition/bulkConversion';
@@ -75,7 +75,20 @@ import { setDrawingGestureActive, markNavigationActivity, isDrawingRecentlyActiv
 import { resolveDocumentToolCursor } from './documentToolCursor';
 import { DocumentToolCursorOverlay } from './DocumentToolCursorOverlay';
 import { saveNotebookPosition, getNotebookPosition } from '@/lib/readingPosition';
-import { registerActiveSurface } from '@/ai/activeSurfaceRegistry';
+import { isEventOrSelectionInsideAi, registerActiveSurface } from '@/ai/activeSurfaceRegistry';
+import { compositeContainerCanvasesToJpeg, truncateSurfaceText } from '@/ai/surfaceSnapshot';
+
+function extractTipTapJsonText(node: unknown): string {
+  if (!node || typeof node !== 'object') return '';
+  const n = node as { type?: unknown; text?: unknown; content?: unknown[] };
+  if (n.type === 'hardBreak') return '\n';
+  if (typeof n.text === 'string') return n.text;
+  if (!Array.isArray(n.content) || n.content.length === 0) return '';
+  const hasInline = n.content.some(
+    (c) => c && typeof c === 'object' && (typeof (c as { text?: unknown }).text === 'string' || (c as { type?: unknown }).type === 'hardBreak'),
+  );
+  return n.content.map(extractTipTapJsonText).filter(Boolean).join(hasInline ? '' : '\n');
+}
 
 const MAX_RESIDENT_OFFSCREEN_ENGINES = 6;
 const MAX_RESIDENT_OFFSCREEN_VRAM_BYTES = 48 * 1024 * 1024;
@@ -1100,6 +1113,7 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.code !== 'Space' || e.repeat) return;
+      if (isEventOrSelectionInsideAi(e.target)) return;
       const target = e.target;
       if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || (target as HTMLElement)?.isContentEditable) return;
       if (overriddenFrom !== null) return;
@@ -1403,19 +1417,31 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
 
   // In-Memory Section Data Cache
   const focusedPage = notebookPages.find(item => item.id === focusedPageId) ?? page;
+  const focusedSectionTitle = notebookSections.find(s => s.id === focusedPage?.sectionId)?.name ?? null;
+  const focusedPageIdx = currentSectionPages.findIndex(p => p.id === focusedPage?.id);
 
   const activeSurfaceMetaRef = useRef({
     workspaceId: workspace?.id ?? null,
     notebookId: notebook?.id ?? null,
+    sectionId: focusedPage?.sectionId ?? null,
     pageId: focusedPage?.id ?? null,
     title: focusedPage?.title ?? null,
+    notebookTitle: notebook?.name ?? null,
+    sectionTitle: focusedSectionTitle,
+    pageNumber: focusedPageIdx >= 0 ? focusedPageIdx + 1 : null,
+    totalPages: currentSectionPages.length > 0 ? currentSectionPages.length : null,
     editor: activeEditor as Editor | null,
   });
   activeSurfaceMetaRef.current = {
     workspaceId: workspace?.id ?? null,
     notebookId: notebook?.id ?? null,
+    sectionId: focusedPage?.sectionId ?? null,
     pageId: focusedPage?.id ?? null,
     title: focusedPage?.title ?? null,
+    notebookTitle: notebook?.name ?? null,
+    sectionTitle: focusedSectionTitle,
+    pageNumber: focusedPageIdx >= 0 ? focusedPageIdx + 1 : null,
+    totalPages: currentSectionPages.length > 0 ? currentSectionPages.length : null,
     editor: activeEditor,
   };
   useEffect(() => registerActiveSurface({
@@ -1426,6 +1452,87 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
     get title() { return activeSurfaceMetaRef.current.title; },
     getEngine: () => notebookEngine,
     getEditor: () => activeSurfaceMetaRef.current.editor,
+    getPageNumber: () => activeSurfaceMetaRef.current.pageNumber,
+    getTotalPages: () => activeSurfaceMetaRef.current.totalPages,
+    captureSnapshot: async (options) => {
+      const meta = activeSurfaceMetaRef.current;
+      if (!meta.pageId) return null;
+      const drawingData = notebookEngine.getDrawingData();
+      const objects = drawingData.objects ?? [];
+      const parts: string[] = [
+        `[Notebook: ${meta.notebookTitle || 'Untitled'} · Section: ${meta.sectionTitle || 'Default'} · Page: ${meta.title || 'Untitled'}${meta.pageNumber && meta.totalPages ? ` (${meta.pageNumber}/${meta.totalPages})` : ''}]`,
+      ];
+
+      const templateFields = drawingData.properties?.templateFields;
+      if (templateFields) {
+        const fieldLines = Object.entries(templateFields)
+          .map(([key, raw]) => {
+            const clean = typeof raw === 'string' ? raw.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() : '';
+            return clean ? `${key}: ${clean}` : '';
+          })
+          .filter(Boolean);
+        if (fieldLines.length > 0) parts.push(`[Template fields]\n${fieldLines.join('\n')}`);
+      }
+
+      const textObjs = objects.filter((o): o is TextObject => o.type === 'text');
+      const extractedTextBlocks: string[] = [];
+      for (const obj of textObjs) {
+        if (isLegacyStickyPlaceholderContent(obj.content)) continue;
+        const txt = extractTipTapJsonText(obj.content).trim();
+        if (!txt) continue;
+        extractedTextBlocks.push(txt);
+        parts.push(isStickyNote(obj) ? `[Sticky note]\n${txt}` : txt);
+      }
+
+      const editorText = meta.editor && !meta.editor.isDestroyed ? meta.editor.getText().trim() : '';
+      if (editorText) {
+        const norm = (s: string) => s.replace(/\s+/g, ' ').trim();
+        const normEditor = norm(editorText);
+        if (!extractedTextBlocks.some(block => norm(block) === normEditor)) {
+          parts.push(`[Active editor]\n${editorText}`);
+        }
+      }
+
+      if (drawingData.audioNotes && drawingData.audioNotes.length > 0) {
+        parts.push(`[Audio notes: ${drawingData.audioNotes.map(n => n.title || n.fileName).join(', ')}]`);
+      }
+
+      const strokeCount = drawingData.version === 1 ? (drawingData.strokes?.length ?? 0) : objects.filter(o => o.type === 'stroke').length;
+      const shapeCount = drawingData.version === 1 ? (drawingData.shapes?.length ?? 0) : objects.filter(o => o.type === 'shape').length;
+      const imageCount = objects.filter(o => o.type === 'image').length;
+      const summaryParts = ['Notebook page'];
+      if (strokeCount > 0) summaryParts.push(`${strokeCount} stroke${strokeCount === 1 ? '' : 's'}`);
+      if (shapeCount > 0) summaryParts.push(`${shapeCount} shape${shapeCount === 1 ? '' : 's'}`);
+      if (imageCount > 0) summaryParts.push(`${imageCount} image${imageCount === 1 ? '' : 's'}`);
+      if (textObjs.length > 0) summaryParts.push(`${textObjs.length} text block${textObjs.length === 1 ? '' : 's'}`);
+
+      let imageSnapshot: ReturnType<typeof compositeContainerCanvasesToJpeg> = null;
+      if (options?.includeImage !== false) {
+        const escapedId = meta.pageId.replace(/"/g, '\\"');
+        const pageEl = containerRef.current?.querySelector(`[id="page-${escapedId}"]`)
+          ?? containerRef.current?.querySelector(`[data-page-id="${escapedId}"]`);
+        if (pageEl instanceof HTMLElement) {
+          imageSnapshot = compositeContainerCanvasesToJpeg(pageEl, {
+            maxEdgePx: options?.maxImageEdgePx ?? 1536,
+          });
+        }
+      }
+
+      const { text } = truncateSurfaceText(parts.join('\n\n'), options?.maxTextChars ?? 24000);
+      return {
+        kind: 'notebook',
+        label: meta.title || 'Notebook page',
+        workspaceId: meta.workspaceId,
+        notebookId: meta.notebookId,
+        sectionId: meta.sectionId,
+        pageId: meta.pageId,
+        pageNumber: meta.pageNumber,
+        totalPages: meta.totalPages,
+        textContent: text,
+        summary: summaryParts.join(' · '),
+        ...(imageSnapshot ?? {}),
+      };
+    },
   }), [notebookEngine]);
 
   // Keep focusedPageId in sync when activePageId changes
@@ -3362,6 +3469,7 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
   // Global Keyboard Shortcuts (Consolidated)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (isEventOrSelectionInsideAi(e.target)) return;
       const isTextEditing = (
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLTextAreaElement ||

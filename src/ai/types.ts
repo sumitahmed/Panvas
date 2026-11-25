@@ -5,6 +5,30 @@ export type PanvasAiPermissionMode = 'read_only' | 'ask_before_edit' | 'turbo';
 export type PanvasAiLayoutMode = 'docked' | 'floating';
 export type ActiveSurfaceKind = 'notebook' | 'pdf' | 'canvas';
 
+export interface ActiveSurfaceSnapshot {
+  kind: ActiveSurfaceKind;
+  label: string;
+  workspaceId?: string | null;
+  notebookId?: string | null;
+  sectionId?: string | null;
+  pageId?: string | null;
+  canvasId?: string | null;
+  pageNumber?: number | null;
+  totalPages?: number | null;
+  textContent: string;
+  imageBase64?: string;
+  imageMimeType?: 'image/jpeg' | 'image/png' | 'image/webp';
+  imageWidth?: number;
+  imageHeight?: number;
+  summary?: string;
+}
+
+export interface CaptureActiveSurfaceOptions {
+  includeImage?: boolean;
+  maxImageEdgePx?: number;
+  maxTextChars?: number;
+}
+
 export interface ActiveSurfaceHandle {
   kind: ActiveSurfaceKind;
   workspaceId?: string | null;
@@ -16,6 +40,9 @@ export interface ActiveSurfaceHandle {
   getEditor?: () => unknown | null;
   getPageNumber?: () => number | null;
   getTotalPages?: () => number | null;
+  captureSnapshot?: (
+    options?: CaptureActiveSurfaceOptions,
+  ) => Promise<ActiveSurfaceSnapshot | null>;
 }
 
 export interface PanvasAiUiSnapshot {

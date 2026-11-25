@@ -11,6 +11,8 @@ import { CanvasToolbar } from './CanvasToolbar';
 import { CanvasLibraryDrawer } from './CanvasLibraryDrawer';
 import { WelcomeScreen as PanvasWelcomeScreen } from './WelcomeScreen';
 import { useAutosave } from '@/hooks/useAutosave';
+import { registerActiveSurface } from '@/ai/activeSurfaceRegistry';
+import { downscaleCanvasToJpeg, truncateSurfaceText } from '@/ai/surfaceSnapshot';
 import { UniversalDropRouter } from '@/services/drop/UniversalDropRouter';
 import { canvasRepository } from '@/repositories/CanvasRepository';
 import { useAuthStore } from '@/stores/authStore';
@@ -72,6 +74,7 @@ const EXCALIDRAW_UI_OPTIONS = {
 
 export function CanvasView() {
   const { activeCanvasId, activeWorkspaceId } = useWorkspaceStore();
+  const activeCanvasTitle = useWorkspaceStore((state) => state.canvasFiles.find((item) => item.id === activeCanvasId)?.name ?? null);
   const {
     currentData,
     loadCanvasData,
@@ -125,6 +128,112 @@ export function CanvasView() {
     existingElementIds: Set<string>;
   }>({ active: false, points: [], existingElementIds: new Set() });
   const documentBackgroundColorRef = useRef(PANVAS_CANVAS_DEFAULT_BACKGROUND);
+  const activeSurfaceMetaRef = useRef({
+    workspaceId: activeWorkspaceId ?? null,
+    canvasId: activeCanvasId ?? null,
+    title: activeCanvasTitle,
+  });
+  activeSurfaceMetaRef.current = {
+    workspaceId: activeWorkspaceId ?? null,
+    canvasId: activeCanvasId ?? null,
+    title: activeCanvasTitle,
+  };
+
+  useEffect(() => {
+    if (!activeCanvasId) return;
+    return registerActiveSurface({
+      kind: 'canvas',
+      get workspaceId() { return activeSurfaceMetaRef.current.workspaceId; },
+      get canvasId() { return activeSurfaceMetaRef.current.canvasId; },
+      get title() { return activeSurfaceMetaRef.current.title; },
+      getEngine: () => useCanvasStore.getState().excalidrawAPI,
+      captureSnapshot: async (options) => {
+        const meta = activeSurfaceMetaRef.current;
+        const api = useCanvasStore.getState().excalidrawAPI as any;
+        if (!meta.canvasId || !api) return null;
+
+        const elements = ((api.getSceneElements?.() ?? []) as any[]).filter((el) => el && !el.isDeleted);
+        const byId = new Map<string, any>();
+        for (const el of elements) {
+          if (el.id) byId.set(el.id, el);
+        }
+
+        const frames: string[] = [];
+        const textLines: string[] = [];
+        const typeCounts = new Map<string, number>();
+
+        for (const el of elements) {
+          const kind = String(el.type || 'element');
+          typeCounts.set(kind, (typeCounts.get(kind) ?? 0) + 1);
+          if ((kind === 'frame' || kind === 'magicframe') && typeof el.name === 'string' && el.name.trim()) {
+            frames.push(el.name.trim());
+          } else if (kind === 'text') {
+            const rawText = typeof el.text === 'string' && el.text.trim() ? el.text : (typeof el.originalText === 'string' ? el.originalText : '');
+            const clean = rawText.trim();
+            if (!clean) continue;
+            const container = el.containerId ? byId.get(el.containerId) : null;
+            textLines.push(container?.type ? `[${container.type} label] ${clean}` : clean);
+          }
+        }
+
+        const parts: string[] = [
+          `[Canvas: ${meta.title || 'Untitled Canvas'} · ${elements.length} element${elements.length === 1 ? '' : 's'}]`,
+        ];
+        if (frames.length > 0) parts.push(`[Frames]\n${frames.join('\n')}`);
+        if (textLines.length > 0) parts.push(`[Text & labels]\n${textLines.join('\n')}`);
+        if (typeCounts.size > 0) {
+          const breakdown = [...typeCounts.entries()].map(([k, n]) => `${n} ${k}`).join(', ');
+          parts.push(`[Elements: ${breakdown}]`);
+        }
+
+        let imageSnapshot: ReturnType<typeof downscaleCanvasToJpeg> = null;
+        if (options?.includeImage !== false && ExcalidrawModule && elements.length > 0) {
+          try {
+            const appState = api.getAppState?.() ?? {};
+            const files = api.getFiles?.() ?? {};
+            const maxEdge = options?.maxImageEdgePx ?? 1536;
+            const bg = documentBackgroundColorRef.current || appState.viewBackgroundColor || '#ffffff';
+            if (typeof ExcalidrawModule.exportToCanvas === 'function') {
+              const exported: HTMLCanvasElement = await ExcalidrawModule.exportToCanvas({
+                elements,
+                appState: { ...appState, exportBackground: true, viewBackgroundColor: bg },
+                files,
+                maxWidthOrHeight: maxEdge,
+              });
+              imageSnapshot = downscaleCanvasToJpeg(exported, maxEdge, 0.85, bg);
+            } else if (typeof ExcalidrawModule.exportToBlob === 'function') {
+              const blob: Blob = await ExcalidrawModule.exportToBlob({
+                elements,
+                appState: { ...appState, exportBackground: true, viewBackgroundColor: bg },
+                files,
+                mimeType: 'image/png',
+              });
+              const bitmap = await createImageBitmap(blob);
+              const tmp = document.createElement('canvas');
+              tmp.width = bitmap.width;
+              tmp.height = bitmap.height;
+              tmp.getContext('2d')?.drawImage(bitmap, 0, 0);
+              bitmap.close();
+              imageSnapshot = downscaleCanvasToJpeg(tmp, maxEdge, 0.85, bg);
+            }
+          } catch {
+            // Keep text outline even if canvas export fails.
+          }
+        }
+
+        const { text } = truncateSurfaceText(parts.join('\n\n'), options?.maxTextChars ?? 24000);
+        return {
+          kind: 'canvas',
+          label: meta.title || 'Canvas',
+          workspaceId: meta.workspaceId,
+          canvasId: meta.canvasId,
+          textContent: text,
+          summary: `Canvas · ${elements.length} element${elements.length === 1 ? '' : 's'}${textLines.length > 0 ? ` · ${textLines.length} text` : ''}`,
+          ...(imageSnapshot ?? {}),
+        };
+      },
+    });
+  }, [activeCanvasId]);
 
   useEffect(() => {
     documentBackgroundColorRef.current = resolveCanvasDocumentBackground(currentData?.appState ?? {});

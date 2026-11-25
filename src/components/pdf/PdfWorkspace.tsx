@@ -42,7 +42,21 @@ import { fullDarkSurfaceColor } from '@/lib/fullDarkView';
 import { savePdfPosition, getPdfPosition } from '@/lib/readingPosition';
 import { useBookmarkStore } from '@/stores/bookmarkStore';
 import { toggleBookmarkWithHistory } from '@/services/bookmarks/bookmarkHistory';
-import { registerActiveSurface } from '@/ai/activeSurfaceRegistry';
+import { isEventOrSelectionInsideAi, registerActiveSurface } from '@/ai/activeSurfaceRegistry';
+import { downscaleCanvasToJpeg, truncateSurfaceText } from '@/ai/surfaceSnapshot';
+import { isLegacyStickyPlaceholderContent, isStickyNote } from '@/components/notebook/stickyNotes';
+
+function extractTipTapJsonText(node: unknown): string {
+  if (!node || typeof node !== 'object') return '';
+  const n = node as { type?: unknown; text?: unknown; content?: unknown[] };
+  if (n.type === 'hardBreak') return '\n';
+  if (typeof n.text === 'string') return n.text;
+  if (!Array.isArray(n.content) || n.content.length === 0) return '';
+  const hasInline = n.content.some(
+    (c) => c && typeof c === 'object' && (typeof (c as { text?: unknown }).text === 'string' || (c as { type?: unknown }).type === 'hardBreak'),
+  );
+  return n.content.map(extractTipTapJsonText).filter(Boolean).join(hasInline ? '' : '\n');
+}
 
 const iconButtonClass = 'flex h-8 w-8 items-center justify-center rounded-md text-panvas-text-secondary transition-colors hover:bg-panvas-bg-hover hover:text-panvas-text-primary active:bg-panvas-bg-active focus-ring';
 interface PdfPageDescriptor {
@@ -72,6 +86,8 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
   const hydratingScene = useRef(false);
   
   const { pdfDocument, numPages, isLoading, error } = usePdfDocument(page?.pdfDataId);
+  const pdfDocRef = useRef(pdfDocument);
+  pdfDocRef.current = pdfDocument;
   const { workspaces, notebooks, loadWorkspaceContents, setActivePage } = useWorkspaceStore();
   const { notebookModeLevel, setNotebookModeLevel, workspaceViewMode, setWorkspaceViewMode, paneLayout } = useLayoutStore();
   const useToolDock = isPhone || compactTouchViewport;
@@ -103,6 +119,7 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
   const activeSurfaceMetaRef = useRef({
     workspaceId: workspace?.id ?? null,
     notebookId: notebook?.id ?? null,
+    sectionId: page?.sectionId ?? null,
     pageId: page?.id ?? null,
     title: page?.title ?? null,
     editor: activeEditor as Editor | null,
@@ -111,6 +128,7 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
   activeSurfaceMetaRef.current = {
     workspaceId: workspace?.id ?? null,
     notebookId: notebook?.id ?? null,
+    sectionId: page?.sectionId ?? null,
     pageId: page?.id ?? null,
     title: page?.title ?? null,
     editor: activeEditor,
@@ -126,6 +144,150 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
     getEditor: () => activeSurfaceMetaRef.current.editor,
     getPageNumber: () => currentPageRef.current,
     getTotalPages: () => activeSurfaceMetaRef.current.totalPages,
+    captureSnapshot: async (options) => {
+      const meta = activeSurfaceMetaRef.current;
+      const pageNum = currentPageRef.current;
+      const pdfDoc = pdfDocRef.current;
+      if (!meta.pageId) return null;
+
+      const parts: string[] = [
+        `[PDF: ${meta.title || 'Document'} · Page ${pageNum}${meta.totalPages ? `/${meta.totalPages}` : ''}]`,
+      ];
+
+      let pdfPage: Awaited<ReturnType<NonNullable<typeof pdfDoc>['getPage']>> | null = null;
+      if (pdfDoc) {
+        try {
+          pdfPage = await pdfDoc.getPage(pageNum);
+          const tc = await pdfPage.getTextContent();
+          let pdfText = '';
+          for (const item of tc.items as Array<{ str?: string; hasEOL?: boolean }>) {
+            if (typeof item.str === 'string') {
+              pdfText += item.str;
+              pdfText += item.hasEOL ? '\n' : ' ';
+            }
+          }
+          const cleaned = pdfText.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+          if (cleaned) parts.push(`[PDF text]\n${cleaned}`);
+        } catch {
+          // Proceed with annotation/metadata context if PDF text extraction fails.
+        }
+      }
+
+      const drawingData = notebookEngine.getDrawingData();
+      const objects = drawingData.objects ?? [];
+      const textObjs = objects.filter((o): o is TextObject => o.type === 'text');
+      const extractedNotes: string[] = [];
+      for (const obj of textObjs) {
+        if (isLegacyStickyPlaceholderContent(obj.content)) continue;
+        const txt = extractTipTapJsonText(obj.content).trim();
+        if (!txt) continue;
+        extractedNotes.push(txt);
+        parts.push(isStickyNote(obj) ? `[Sticky note]\n${txt}` : `[Annotation note]\n${txt}`);
+      }
+      const editorText = meta.editor && !meta.editor.isDestroyed ? meta.editor.getText().trim() : '';
+      if (editorText) {
+        const norm = (s: string) => s.replace(/\s+/g, ' ').trim();
+        if (!extractedNotes.some(note => norm(note) === norm(editorText))) {
+          parts.push(`[Active annotation editor]\n${editorText}`);
+        }
+      }
+
+      const strokeCount = drawingData.version === 1 ? (drawingData.strokes?.length ?? 0) : objects.filter(o => o.type === 'stroke').length;
+      const shapeCount = drawingData.version === 1 ? (drawingData.shapes?.length ?? 0) : objects.filter(o => o.type === 'shape').length;
+      const imageCount = objects.filter(o => o.type === 'image').length;
+      const summaryParts = [`PDF page ${pageNum}${meta.totalPages ? `/${meta.totalPages}` : ''}`];
+      const annCount = strokeCount + shapeCount + imageCount + textObjs.length;
+      if (annCount > 0) summaryParts.push(`${annCount} annotation${annCount === 1 ? '' : 's'}`);
+
+      let imageSnapshot: ReturnType<typeof downscaleCanvasToJpeg> = null;
+      if (options?.includeImage !== false && pdfPage) {
+        try {
+          const maxEdge = options?.maxImageEdgePx ?? 1536;
+          const rotation = rotationRef.current;
+          const geom = geometryRef.current;
+          const unscaled = pdfPage.getViewport({ scale: 1, rotation });
+          const visualW = geom.visual.width || unscaled.width;
+          const visualH = geom.visual.height || unscaled.height;
+          const scale = Math.max(0.1, Math.min(3, maxEdge / Math.max(visualW, visualH)));
+          const outW = Math.max(1, Math.round(visualW * scale));
+          const outH = Math.max(1, Math.round(visualH * scale));
+
+          const outCanvas = document.createElement('canvas');
+          outCanvas.width = outW;
+          outCanvas.height = outH;
+          const outCtx = outCanvas.getContext('2d');
+          if (outCtx) {
+            outCtx.fillStyle = '#ffffff';
+            outCtx.fillRect(0, 0, outW, outH);
+
+            const pdfCanvas = document.createElement('canvas');
+            const pdfViewport = pdfPage.getViewport({ scale, rotation });
+            pdfCanvas.width = Math.max(1, Math.round(pdfViewport.width));
+            pdfCanvas.height = Math.max(1, Math.round(pdfViewport.height));
+            const pdfCtx = pdfCanvas.getContext('2d');
+            if (pdfCtx) {
+              await pdfPage.render({ canvasContext: pdfCtx, viewport: pdfViewport }).promise;
+              outCtx.drawImage(
+                pdfCanvas,
+                geom.pdf.x * scale,
+                geom.pdf.y * scale,
+                (geom.pdf.width || unscaled.width) * scale,
+                (geom.pdf.height || unscaled.height) * scale,
+              );
+            }
+
+            const pageEl = pageElementRefs.current.get(pageNum);
+            if (pageEl) {
+              const pageRect = pageEl.getBoundingClientRect();
+              if (pageRect.width > 0 && pageRect.height > 0) {
+                for (const c of pageEl.querySelectorAll('canvas')) {
+                  if (c.hasAttribute('data-pdf-raster') || !c.width || !c.height) continue;
+                  const st = getComputedStyle(c);
+                  const r = c.getBoundingClientRect();
+                  if (st.display === 'none' || st.visibility !== 'visible' || +(st.opacity || 1) <= 0 || r.width <= 0 || r.height <= 0) continue;
+                  try {
+                    outCtx.drawImage(
+                      c,
+                      ((r.left - pageRect.left) / pageRect.width) * outW,
+                      ((r.top - pageRect.top) / pageRect.height) * outH,
+                      (r.width / pageRect.width) * outW,
+                      (r.height / pageRect.height) * outH,
+                    );
+                  } catch {
+                    // Ignore unreadable annotation canvas.
+                  }
+                }
+              }
+            } else if (canvasRef.current && canvasRef.current.width > 0 && canvasRef.current.height > 0) {
+              try {
+                outCtx.drawImage(canvasRef.current, 0, 0, outW, outH);
+              } catch {
+                // Ignore unreadable annotation canvas.
+              }
+            }
+
+            imageSnapshot = downscaleCanvasToJpeg(outCanvas, maxEdge);
+          }
+        } catch {
+          // Keep text snapshot even if offscreen PDF render fails.
+        }
+      }
+
+      const { text } = truncateSurfaceText(parts.join('\n\n'), options?.maxTextChars ?? 24000);
+      return {
+        kind: 'pdf',
+        label: meta.title || 'PDF document',
+        workspaceId: meta.workspaceId,
+        notebookId: meta.notebookId,
+        sectionId: meta.sectionId,
+        pageId: meta.pageId,
+        pageNumber: pageNum,
+        totalPages: meta.totalPages,
+        textContent: text,
+        summary: summaryParts.join(' · '),
+        ...(imageSnapshot ?? {}),
+      };
+    },
   }), [notebookEngine]);
   const [noteSpace, setNoteSpace] = useState<PageNoteSpace>(() => resolvePageNoteSpace({}));
   const [sourcePaperDimensions, setSourcePaperDimensions] = useState({ width: 794, height: 1123 });
@@ -149,6 +311,10 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
   const currentSource = pageDescriptors[currentPage]?.source ?? sourcePaperDimensions;
   const currentNoteSpace = activeSceneReady ? noteSpace : pageDescriptors[currentPage]?.noteSpace ?? noteSpace;
   const primaryGeometry = useMemo(() => pdfSurroundingGeometry(currentSource, currentRotation, currentNoteSpace), [currentSource, currentRotation, currentNoteSpace]);
+  const rotationRef = useRef(currentRotation);
+  rotationRef.current = currentRotation;
+  const geometryRef = useRef(primaryGeometry);
+  geometryRef.current = primaryGeometry;
   const paperDimensions = primaryGeometry.visual;
   useEffect(() => notebookEngine.onPropertiesChange(props => {
     if (hydratingScene.current) return;
@@ -574,6 +740,7 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
   // Global Keyboard Shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (isEventOrSelectionInsideAi(e.target)) return;
       if (
         e.target instanceof HTMLInputElement || 
         e.target instanceof HTMLTextAreaElement ||

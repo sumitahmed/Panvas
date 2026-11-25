@@ -1,4 +1,8 @@
-import type { ActiveSurfaceHandle } from './types';
+import type {
+  ActiveSurfaceHandle,
+  ActiveSurfaceSnapshot,
+  CaptureActiveSurfaceOptions,
+} from './types';
 
 export const aiTriggerRef: { current: HTMLButtonElement | null } = { current: null };
 
@@ -35,4 +39,33 @@ export function subscribeActiveSurface(listener: () => void): () => void {
   return () => {
     listeners.delete(listener);
   };
+}
+
+const PANVAS_AI_ROOT_SELECTOR = '[data-panvas-ai-root], .panvas-ai-root';
+
+function isNodeInsidePanvasAi(node: Node | null | undefined): boolean {
+  const el = node instanceof Element ? node : node?.parentElement;
+  return Boolean(el?.closest(PANVAS_AI_ROOT_SELECTOR));
+}
+
+export function isEventOrSelectionInsideAi(target: EventTarget | null): boolean {
+  if (target instanceof Node && isNodeInsidePanvasAi(target)) return true;
+  if (typeof window === 'undefined') return false;
+  const sel = window.getSelection();
+  return Boolean(
+    sel
+      && !sel.isCollapsed
+      && sel.toString().length > 0
+      && (isNodeInsidePanvasAi(sel.anchorNode) || isNodeInsidePanvasAi(sel.focusNode)),
+  );
+}
+
+export async function captureActiveSurfaceSnapshot(
+  options?: CaptureActiveSurfaceOptions,
+): Promise<ActiveSurfaceSnapshot | null> {
+  try {
+    return (await getActiveSurface()?.captureSnapshot?.(options)) ?? null;
+  } catch {
+    return null;
+  }
 }
