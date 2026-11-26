@@ -126,9 +126,9 @@ export function NotebookPageUtilities({ engine, workspaceId, notebookId, ownerId
 
   return (
     <div ref={compactMenuRef} className="relative">
-      <button type="button" onClick={() => setIsOpen(value => !value)} className="panvas-page-utilities panvas-icon-control h-11 w-11 rounded-xl focus-ring" title="Page utilities" aria-label="Page utilities" aria-expanded={isOpen}><MoreHorizontal size={17} /></button>
-      <OverlayManager isOpen={isOpen} onClose={() => setIsOpen(false)} anchorRef={compactMenuRef} placement="bottom-start">
-        <div role="menu" aria-label="Page utilities" className="panvas-utility-menu panvas-floating-surface flex flex-wrap items-center p-1.5 shadow-xl rounded-xl border border-panvas-border-subtle">{controls}</div>
+      <button type="button" onClick={() => setIsOpen(value => !value)} className="panvas-page-utilities panvas-icon-control h-10 w-10 max-[599px]:h-11 max-[599px]:w-11 rounded-xl focus-ring active:scale-[0.97]" title="Page utilities" aria-label="Page utilities" aria-expanded={isOpen}><MoreHorizontal size={17} /></button>
+      <OverlayManager isOpen={isOpen} onClose={() => setIsOpen(false)} anchorRef={compactMenuRef} placement="bottom-end">
+        <div role="menu" aria-label="Page utilities" className="panvas-utility-menu panvas-floating-surface w-max flex items-center gap-1 p-1.5 shadow-xl rounded-xl border border-panvas-border-strong max-[599px]:grid max-[599px]:grid-cols-3 max-[599px]:place-items-center max-[599px]:gap-1.5 max-[599px]:p-2 max-[599px]:w-max max-[599px]:max-w-[calc(100vw-1rem)]">{controls}</div>
       </OverlayManager>
     </div>
   );

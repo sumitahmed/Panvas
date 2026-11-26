@@ -586,7 +586,7 @@ export class DrawingEngine {
     );
   }
 
-  private configureBaseCanvas(canvas: HTMLCanvasElement, cssWidth: number, cssHeight: number): CanvasRenderingContext2D {
+  private configureBaseCanvas(canvas: HTMLCanvasElement, cssWidth: number, cssHeight: number): CanvasRenderingContext2D | null {
     if (this.useLayerPresentationOnly) {
       if (canvas.width !== 1 || canvas.height !== 1) {
         canvas.width = 1;
@@ -596,7 +596,7 @@ export class DrawingEngine {
       const cssHeightStr = `${cssHeight}px`;
       if (canvas.style.width !== cssWidthStr) canvas.style.width = cssWidthStr;
       if (canvas.style.height !== cssHeightStr) canvas.style.height = cssHeightStr;
-      return canvas.getContext('2d')!;
+      return canvas.getContext('2d');
     }
     return this.viewport.configureCanvas(canvas, cssWidth, cssHeight, this._scaleMultiplier);
   }
@@ -618,7 +618,8 @@ export class DrawingEngine {
   }
 
   registerLayerCanvas(id: string, canvas: HTMLCanvasElement): () => void {
-    const ctx = canvas.getContext('2d')!;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return () => {};
     this.layerCanvases.set(id, ctx);
     return () => {
       if (this.layerCanvases.get(id) === ctx) {
@@ -650,6 +651,7 @@ export class DrawingEngine {
       return;
     }
     const ctx = this.viewport.configureCanvas(canvas, width, height, scale, maxPixels);
+    if (!ctx) return;
     this.layerCanvases.set(id, ctx);
     const source = this.pendingSurfaceSource?.layerCanvases.get(id);
     const sourceOrigin = this.pendingSurfaceSource?.viewport.getRenderWindowOrigin();
@@ -757,11 +759,13 @@ export class DrawingEngine {
     // can replace the engine scene before React commits the next page shell;
     // leaving these pixels alive would expose the outgoing scene for one
     // compositor frame on the incoming page.
-    if (this.ctx && this.canvas) {
-      this.ctx.save();
-      this.ctx.setTransform(1, 0, 0, 1, 0, 0);
-      this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
-      this.ctx.restore();
+    if (this.canvas) {
+      if (this.ctx) {
+        this.ctx.save();
+        this.ctx.setTransform(1, 0, 0, 1, 0, 0);
+        this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+        this.ctx.restore();
+      }
       if (zeroSurfaces) {
         this.canvas.width = 0;
         this.canvas.height = 0;
@@ -776,6 +780,9 @@ export class DrawingEngine {
         context.canvas.width = 0;
         context.canvas.height = 0;
       }
+    }
+    if (zeroSurfaces) {
+      this.setOverviewCanvas(null, 0, 0);
     }
     this.layerCanvases.clear();
     this.canvas = null;
@@ -2068,7 +2075,8 @@ export class DrawingEngine {
         if (this.pencilSurface.width !== ctx.canvas.width) this.pencilSurface.width = ctx.canvas.width;
         if (this.pencilSurface.height !== ctx.canvas.height) this.pencilSurface.height = ctx.canvas.height;
         {
-          const pencil = this.pencilSurface.getContext('2d')!;
+          const pencil = this.pencilSurface.getContext('2d');
+          if (!pencil) break;
           pencil.resetTransform();
           pencil.clearRect(0, 0, pencil.canvas.width, pencil.canvas.height);
           pencil.save();

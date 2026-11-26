@@ -3,6 +3,7 @@
 // ============================================
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useCanvasStore } from '@/stores/canvasStore';
 import { useWorkspaceStore } from '@/stores/workspaceStore';
 import { useUIStore } from '@/stores/uiStore';
@@ -74,7 +75,10 @@ const EXCALIDRAW_UI_OPTIONS = {
 };
 
 export function CanvasView() {
-  const { activeCanvasId, activeWorkspaceId } = useWorkspaceStore();
+  const { activeCanvasId, activeWorkspaceId } = useWorkspaceStore(useShallow(s => ({
+    activeCanvasId: s.activeCanvasId,
+    activeWorkspaceId: s.activeWorkspaceId,
+  })));
   const activeCanvasTitle = useWorkspaceStore((state) => state.canvasFiles.find((item) => item.id === activeCanvasId)?.name ?? null);
   const {
     currentData,
@@ -84,7 +88,15 @@ export function CanvasView() {
     customBlocks,
     addBlock,
     updateBlock,
-  } = useCanvasStore();
+  } = useCanvasStore(useShallow(s => ({
+    currentData: s.currentData,
+    loadCanvasData: s.loadCanvasData,
+    setExcalidrawAPI: s.setExcalidrawAPI,
+    excalidrawAPI: s.excalidrawAPI,
+    customBlocks: s.customBlocks,
+    addBlock: s.addBlock,
+    updateBlock: s.updateBlock,
+  })));
 
   // NOTE: the `() =>` wrappers are load-bearing, not stylistic. `useState(fn)` treats a
   // function argument as a LAZY INITIALIZER and calls it during render. `MainMenu` is a
@@ -212,11 +224,16 @@ export function CanvasView() {
               });
               const bitmap = await createImageBitmap(blob);
               const tmp = document.createElement('canvas');
-              tmp.width = bitmap.width;
-              tmp.height = bitmap.height;
-              tmp.getContext('2d')?.drawImage(bitmap, 0, 0);
-              bitmap.close();
-              imageSnapshot = downscaleCanvasToJpeg(tmp, maxEdge, 0.85, bg);
+              try {
+                tmp.width = bitmap.width;
+                tmp.height = bitmap.height;
+                tmp.getContext('2d')?.drawImage(bitmap, 0, 0);
+                imageSnapshot = downscaleCanvasToJpeg(tmp, maxEdge, 0.85, bg);
+              } finally {
+                bitmap.close();
+                tmp.width = 0;
+                tmp.height = 0;
+              }
             }
           } catch {
             // Keep text outline even if canvas export fails.

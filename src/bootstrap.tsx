@@ -74,15 +74,15 @@ export function mountPanvas(): void {
     if (import.meta.env.DEV || location.hostname === 'localhost' || location.hostname === '127.0.0.1') {
       void navigator.serviceWorker.getRegistrations().then(registrations => {
         for (const registration of registrations) {
-          void registration.unregister();
+          void registration.unregister().catch(() => {});
         }
-      });
+      }).catch(() => {});
       if ('caches' in window) {
         void caches.keys().then(keys => {
           for (const key of keys) {
-            void caches.delete(key);
+            void caches.delete(key).catch(() => {});
           }
-        });
+        }).catch(() => {});
       }
     } else if (location.protocol === 'https:') {
       const registerOfflineShell = () => {

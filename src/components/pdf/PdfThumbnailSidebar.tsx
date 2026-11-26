@@ -21,10 +21,28 @@ interface PdfThumbnailSidebarProps {
   onMovePage?: (from: number, to: number) => void;
 }
 
+function isPdfCancellationError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const name = String((err as { name?: unknown }).name ?? '');
+  if (name === 'RenderingCancelledException' || name === 'AbortException' || name === 'PromiseCancelledException') {
+    return true;
+  }
+  const message = String((err as { message?: unknown }).message ?? '');
+  return /cancel|destroy|abort/i.test(message);
+}
+
 export function PdfThumbnailSidebar({ pdfDocument, numPages, currentPage, onPageChange, isSidebarOpen, setIsSidebarOpen, engine, documentId, pageOrder, rotations = {}, onRotatePage, onExtractPage, onMovePage }: PdfThumbnailSidebarProps) { 
   const [activeTab, setActiveTab] = useState<'Thumbnails' | 'Outline'>('Thumbnails'); 
   const [outline, setOutline] = useState<any[] | null>(null);
   const thumbnailRefs = useRef(new Map<number, HTMLDivElement>());
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const [visiblePages, setVisiblePages] = useState<Set<number>>(() => {
+    const initial = new Set<number>();
+    for (let p = Math.max(1, currentPage - 3); p <= Math.min(numPages, currentPage + 5); p += 1) {
+      initial.add(p);
+    }
+    return initial;
+  });
 
   useEffect(() => {
     if (activeTab !== 'Thumbnails') return;
@@ -32,16 +50,55 @@ export function PdfThumbnailSidebar({ pdfDocument, numPages, currentPage, onPage
   }, [activeTab, currentPage]);
 
   useEffect(() => {
+    if (activeTab !== 'Thumbnails') return;
+    const root = scrollContainerRef.current;
+    if (!root || typeof IntersectionObserver === 'undefined') return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        setVisiblePages(prev => {
+          let changed = false;
+          const next = new Set(prev);
+          for (const entry of entries) {
+            const pageAttr = (entry.target as HTMLElement).dataset.thumbnailPage;
+            const pageNum = pageAttr ? Number(pageAttr) : NaN;
+            if (!Number.isFinite(pageNum)) continue;
+            if (entry.isIntersecting) {
+              if (!next.has(pageNum)) {
+                next.add(pageNum);
+                changed = true;
+              }
+            } else if (next.has(pageNum)) {
+              next.delete(pageNum);
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      },
+      { root, rootMargin: '200px 0px' },
+    );
+
+    for (const el of thumbnailRefs.current.values()) {
+      observer.observe(el);
+    }
+    return () => observer.disconnect();
+  }, [activeTab, numPages, pageOrder]);
+
+  useEffect(() => {
+    let mounted = true;
     if (pdfDocument) {
       pdfDocument.getOutline().then(data => {
-        setOutline(data || []);
+        if (mounted) setOutline(data || []);
       }).catch(err => {
+        if (!mounted || isPdfCancellationError(err)) return;
         console.error('Failed to get outline', err);
         setOutline([]);
       });
     } else {
       setOutline(null);
     }
+    return () => { mounted = false; };
   }, [pdfDocument]);
 
   const handleOutlineClick = async (dest: any) => {
@@ -56,7 +113,9 @@ export function PdfThumbnailSidebar({ pdfDocument, numPages, currentPage, onPage
         onPageChange(pageIndex + 1);
       }
     } catch (err) {
-      console.error('Failed to navigate to outline destination', err);
+      if (!isPdfCancellationError(err)) {
+        console.error('Failed to navigate to outline destination', err);
+      }
     }
   };
   
@@ -82,12 +141,18 @@ export function PdfThumbnailSidebar({ pdfDocument, numPages, currentPage, onPage
         <MiniButton label="Grid thumbnails"><Grid2X2 size={13} /></MiniButton>
       </div>
       {activeTab === 'Thumbnails' ? (
-        <div className="space-y-3 px-4 pb-4 overflow-y-auto flex-1">
+        <div ref={scrollContainerRef} className="space-y-3 px-4 pb-4 overflow-y-auto flex-1">
           {(pageOrder?.length === numPages ? pageOrder : Array.from({ length: numPages }, (_, index) => index + 1)).map((pageNum, index, order) => {
+            const isVisible = visiblePages.has(pageNum) || pageNum === currentPage;
             return (
-              <div ref={element => { if (element) thumbnailRefs.current.set(pageNum, element); else thumbnailRefs.current.delete(pageNum); }} key={pageNum} className={`group rounded-lg p-1.5 transition-colors ${currentPage === pageNum ? 'bg-panvas-bg-active' : 'hover:bg-panvas-bg-hover'}`}>
+              <div
+                ref={element => { if (element) thumbnailRefs.current.set(pageNum, element); else thumbnailRefs.current.delete(pageNum); }}
+                key={pageNum}
+                data-thumbnail-page={pageNum}
+                className={`group rounded-lg p-1.5 transition-colors ${currentPage === pageNum ? 'bg-panvas-bg-active' : 'hover:bg-panvas-bg-hover'}`}
+              >
                 <button type="button" onClick={() => onPageChange(pageNum)} aria-pressed={currentPage === pageNum} className="w-full text-left focus-ring rounded-md relative">
-                  <Thumbnail page={pageNum} pdfDocument={pdfDocument} rotation={rotations[pageNum] ?? 0} documentId={documentId} />
+                  <Thumbnail page={pageNum} pdfDocument={pdfDocument} rotation={rotations[pageNum] ?? 0} documentId={documentId} isVisible={isVisible} />
                   <span className={`mt-1.5 block text-center text-2xs ${currentPage === pageNum ? 'font-medium text-panvas-text-primary' : 'text-panvas-text-tertiary'}`}>Page {index + 1}</span>
                 </button>
                 {(onRotatePage || onExtractPage || onMovePage) && <div className="mt-1 flex items-center justify-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
@@ -143,20 +208,32 @@ function OutlineTree({ items, level, onNavigate }: { items: any[]; level: number
 function Tab({ label, active, onClick }: { label: string; active: boolean; onClick: () => void }) { return <button type="button" onClick={onClick} className={`h-8 border-b-2 px-1.5 text-2xs transition-colors focus-ring ${active ? 'border-panvas-text-primary text-panvas-text-primary' : 'border-transparent text-panvas-text-tertiary hover:text-panvas-text-secondary'}`}>{label}</button>; }
 function MiniButton({ label, children, onClick, disabled }: { label: string; children: React.ReactNode; onClick?: () => void; disabled?: boolean }) { return <button type="button" title={label} aria-label={label} disabled={disabled} onClick={onClick} className="flex h-6 w-6 items-center justify-center rounded text-panvas-text-tertiary hover:bg-panvas-bg-hover hover:text-panvas-text-primary focus-ring disabled:opacity-35">{children}</button>; }
 
-export function Thumbnail({ page, pdfDocument, rotation, documentId }: { page: number; pdfDocument: PDFDocumentProxy | null; rotation: number; documentId?: string }) { 
+export function Thumbnail({ page, pdfDocument, rotation, documentId, isVisible = true }: { page: number; pdfDocument: PDFDocumentProxy | null; rotation: number; documentId?: string; isVisible?: boolean }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const isBookmarked = useBookmarkStore((s) => documentId ? s.isBookmarked(documentId, page) : false);
 
   useEffect(() => {
     let isMounted = true;
     let renderTask: any = null;
+    let loadedPage: import('pdfjs-dist').PDFPageProxy | null = null;
 
-    if (!pdfDocument) return;
+    if (!pdfDocument || !isVisible) {
+      const canvas = canvasRef.current;
+      if (canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+      return;
+    }
 
     const renderThumbnail = async () => {
       try {
         const pdfPage = await pdfDocument.getPage(page);
-        if (!isMounted) return;
+        loadedPage = pdfPage;
+        if (!isMounted) {
+          try { pdfPage.cleanup(); } catch { /* ignore */ }
+          return;
+        }
 
         // Render at a small fixed scale for thumbnail (width roughly ~150px)
         const unscaledViewport = pdfPage.getViewport({ scale: 1.0, rotation });
@@ -169,9 +246,9 @@ export function Thumbnail({ page, pdfDocument, rotation, documentId }: { page: n
         const context = canvas.getContext('2d');
         if (!context) return;
 
-        const outputScale = window.devicePixelRatio || 1;
-        canvas.width = Math.floor(viewport.width * outputScale);
-        canvas.height = Math.floor(viewport.height * outputScale);
+        const outputScale = Math.min(window.devicePixelRatio || 1, 1.5);
+        canvas.width = Math.max(1, Math.floor(viewport.width * outputScale));
+        canvas.height = Math.max(1, Math.floor(viewport.height * outputScale));
         canvas.style.width = Math.floor(viewport.width) + 'px';
         canvas.style.height = Math.floor(viewport.height) + 'px';
 
@@ -185,21 +262,27 @@ export function Thumbnail({ page, pdfDocument, rotation, documentId }: { page: n
         
         await renderTask.promise;
       } catch (err: any) {
-        if (isMounted && err.name !== 'RenderingCancelledException') {
+        if (isMounted && !isPdfCancellationError(err)) {
           console.error('[Thumbnail] Render error:', err);
         }
       }
     };
 
-    renderThumbnail();
+    void renderThumbnail();
 
     return () => {
       isMounted = false;
       if (renderTask) {
-        renderTask.cancel();
+        try { renderTask.cancel(); } catch { /* ignore */ }
+      }
+      try { loadedPage?.cleanup?.(); } catch { /* ignore */ }
+      const canvas = canvasRef.current;
+      if (canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
       }
     };
-  }, [pdfDocument, page, rotation]);
+  }, [pdfDocument, page, rotation, isVisible]);
 
   return (
     <div className="relative overflow-hidden rounded-md border border-panvas-border-subtle bg-white shadow-sm flex items-center justify-center min-h-[200px]">

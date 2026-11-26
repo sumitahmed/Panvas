@@ -217,12 +217,17 @@ test('vercel.json specifies Cross-Origin-Opener-Policy same-origin-allow-popups'
   assert.equal(coopHeader.value, 'same-origin-allow-popups');
 });
 
-test('index.html includes Google Identity Services script tag', async () => {
+test('Google Identity Services is lazy-loaded via preloadGis() instead of an eager index.html script tag', async () => {
   const html = await fs.readFile('index.html', 'utf8');
-  assert.match(
+  assert.match(html, /script-src[^"]*https:\/\/accounts\.google\.com\/gsi\/client/);
+  assert.doesNotMatch(
     html,
-    /<script\s+src="https:\/\/accounts\.google\.com\/gsi\/client"\s+async\s+defer><\/script>/,
+    /<script\s+src="https:\/\/accounts\.google\.com\/gsi\/client"[^>]*><\/script>/,
   );
+
+  const authSource = await fs.readFile('src/services/cloudsync/browserGoogleAuth.ts', 'utf8');
+  assert.match(authSource, /const GIS_SRC = 'https:\/\/accounts\.google\.com\/gsi\/client'/);
+  assert.match(authSource, /export function preloadGis\(/);
 });
 
 test('presentCloudError returns actionable message for popup_failed_to_open', () => {

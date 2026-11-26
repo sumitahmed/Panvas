@@ -85,8 +85,8 @@ test('phone toolbar chrome is visually compact while keeping reachable touch tar
   assert.match(toolbar, /max-\[599px\]:gap-0\.5/);
   assert.match(toolbar, /px-3 py-2 max-\[599px\]:px-1\.5 max-\[599px\]:py-1/);
   assert.match(toolbar, /max-\[599px\]:h-4 max-\[599px\]:mx-0\.5/);
-  // Pen/Pencil/H→Text contextual strips: 36px tall, tighter padding.
-  assert.match(toolbar, /h-10 shrink-0 items-center gap-1 px-2 max-\[599px\]:h-9 max-\[599px\]:gap-0\.5 max-\[599px\]:px-1\.5/);
+  // Pen/Pencil/H→Text contextual strips: min-h-9/min-h-10 with padding so active swatch rings never clip.
+  assert.match(toolbar, /min-h-10 shrink-0 items-center gap-1 py-1 px-2 max-\[599px\]:min-h-9 max-\[599px\]:gap-0\.5 max-\[599px\]:py-1 max-\[599px\]:px-1\.5/);
   assert.match(toolbar, /panvas-floating-surface flex min-h-9 max-w-full flex-wrap items-center gap-0\.5 px-1\.5/);
   // Colors, palette, and thickness stay reachable on phones.
   assert.match(toolbar, /recentColors\.slice\(0, 5\)/);
@@ -142,4 +142,44 @@ test('notebook and PDF surfaces promote a second finger to the shared viewport g
     assert.match(source, /cancelActivePointerInteraction/);
   }
   assert.match(input, /cancelActivePointerInteraction\(\): void/);
+});
+
+test('swatches stay crisp 1:1 circles across overflow sheets and tablet presets remain visible', async () => {
+  const [styles, toolbar, renderer, pdf, navigator, utilities, overlayManager] = await Promise.all([
+    read('../src/styles/index.css'),
+    read('../src/components/notebook/NotebookFloatingToolbar.tsx'),
+    read('../src/components/notebook/NotebookRenderer.tsx'),
+    read('../src/components/pdf/PdfWorkspace.tsx'),
+    read('../src/components/notebook/NotebookNavigator.tsx'),
+    read('../src/components/notebook/NotebookPageUtilities.tsx'),
+    read('../src/components/ui/OverlayManager.tsx'),
+  ]);
+
+  assert.doesNotMatch(styles, /\.panvas-notebook-chrome\s+\.panvas-writing-preset-host\s*\{\s*display:\s*none;/);
+  assert.match(styles, /\.panvas-toolbar-swatch,\s*\.panvas-color-swatch\s*\{[\s\S]*aspect-ratio:\s*1 \/ 1;/);
+  assert.match(styles, /\.panvas-mobile-sheet button:not\(\.panvas-toolbar-swatch\):not\(\.panvas-color-swatch\)/);
+  assert.match(styles, /\.panvas-notebook-workspace:has\(> \.panvas-notebook-chrome--two-tier\):has\(> \.panvas-properties-panel\)\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\)\s*auto;/);
+  assert.match(styles, /\.panvas-local-mode-prompt[\s\S]*--panvas-tool-dock-height/);
+  assert.match(toolbar, /aspect-square/);
+  assert.match(toolbar, /max-h-\[min\(34rem,calc\(100dvh-6rem\)\)\] overflow-y-auto/);
+  assert.match(toolbar, /showToolChip=\{usePhoneToolOrder && activeTool !== 'pen'\}/);
+  assert.match(toolbar, /panvas-tablet-dock-toolbar/);
+  assert.match(toolbar, /asSheet=\{viewportTier === 'phone'\}/);
+  assert.match(styles, /\.panvas-mobile-tool-dock\s+\.panvas-tablet-dock-toolbar\.panvas-toolbar-surface/);
+  assert.match(navigator, /shrink min-w-0 max-w-full overflow-hidden/);
+  assert.match(navigator, /max-w-\[96px\] lg:max-w-\[128px\] xl:max-w-\[150px\]/);
+  assert.match(renderer, /panvas-notebook-chrome--two-tier/);
+  assert.match(renderer, /compact=\{containerSize\.width <= 1280\}/);
+  for (const surface of [renderer, pdf]) {
+    assert.match(surface, /panvas-mobile-document-header/);
+    assert.match(surface, /aria-label="Document mode"/);
+    assert.match(surface, /aria-label="Read mode"/);
+    assert.match(surface, /aria-label="Edit mode"/);
+  }
+  assert.match(renderer, /resolveNotebookResidencyLimits/);
+  assert.match(renderer, /contain:\s*'layout style'/);
+  assert.doesNotMatch(utilities, /<OverlayManager[^>]*\basSheet\b/);
+  assert.match(overlayManager, /addEventListener\('pointerdown'/);
+  assert.match(overlayManager, /panvas-sheet-header/);
+  assert.match(overlayManager, /data-overlay-mode=\{shouldUseSheet \? 'sheet' : 'popover'\}/);
 });

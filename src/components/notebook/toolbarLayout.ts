@@ -3,35 +3,57 @@
 // ============================================
 // Pure width-to-groups mapping for NotebookFloatingToolbar, kept free of React
 // so the breakpoints can be unit-tested (tests/toolbar-layout.test.ts).
-// Responsive layout contracts are covered by tests/toolbar-layout.test.ts.
 //
-// Direct writing ends with Select and Hand. Pencil and utilities use More.
+// Locked Desktop & Tablet chronology:
+//   1. history: [Undo, Redo]
+//   2. core: [Pen, Eraser, Hand, Select, Text]
+//   3. secondary writing tools: Highlighter, Marker, Pencil, Handwriting-to-Text
+//   4. trailing utilities (More): Image/Sticky, Shapes, Ruler, Laser, Gestures, Format
+//
+// Phone (< 640px) keeps core first in the bottom dock:
+//   Pen, Eraser, Hand, Select, Text, Undo, Redo, More
 
 export type ToolbarGroupId =
-  | 'history'    // undo / redo
-  | 'handwriting' // real-time handwriting to editable text
-  | 'primary'    // pen, highlighter, marker, eraser, text
-  | 'select'
-  | 'hand'
+  | 'history'     // undo / redo
+  | 'core'        // pen, eraser, hand, select, text
+  | 'highlighter'
+  | 'marker'
   | 'pencil'
-  | 'image'
-  | 'shapes'     // rectangle, ellipse, arrow, line
+  | 'handwriting' // real-time handwriting to editable text
+  | 'image'       // image + sticky note
+  | 'shapes'      // rectangle, ellipse, arrow, line
   | 'ruler'
   | 'laser'
   | 'gestures'
-  | 'format';    // text formatting menu
+  | 'format';     // text formatting menu
 
-/** 'active-tool' only exists in compact mode: a single button showing the
- *  currently active tool, so the active tool never disappears from view. */
+/** 'active-tool' only exists below 448px when history + core cannot both fit:
+ *  shows the currently active tool so narrow Electron splits stay functional. */
 export type CompactGroupId = 'active-tool';
 
 export const TOOLBAR_GROUP_ORDER: readonly ToolbarGroupId[] = [
   'history',
-  'handwriting',
-  'primary',
-  'select',
-  'hand',
+  'core',
+  'highlighter',
+  'marker',
   'pencil',
+  'handwriting',
+  'image',
+  'shapes',
+  'ruler',
+  'laser',
+  'gestures',
+  'format',
+] as const;
+
+/** Overflow menu group ordering for the Phone dock (core is already on the dock). */
+export const MOBILE_DOCK_GROUP_ORDER: readonly ToolbarGroupId[] = [
+  'core',
+  'history',
+  'highlighter',
+  'marker',
+  'pencil',
+  'handwriting',
   'image',
   'shapes',
   'ruler',
@@ -44,14 +66,14 @@ export const TOOLBAR_GROUP_ORDER: readonly ToolbarGroupId[] = [
 // 40px with 4px gaps, so single-tool groups are 40 + ~14 separator = 54.
 // Rounded up so the fit check never underestimates a group.
 export const TOOLBAR_GROUP_WIDTHS: Record<ToolbarGroupId | CompactGroupId, number> = {
-  history: 98,   // 2 x 40px buttons + gap + separator
-  handwriting: 54,
-  primary: 232,  // 5 x 40px buttons + gaps + separator
-  select: 54,
-  hand: 54,
+  core: 232,       // 5 x 40px buttons + gaps + separator
+  history: 98,     // 2 x 40px buttons + gap + separator
+  highlighter: 54,
+  marker: 54,
   pencil: 54,
-  image: 98,   // image + sticky note buttons + separator
-  shapes: 54,    // one Shapes-family button + separator
+  handwriting: 54,
+  image: 98,       // image + sticky note buttons + separator
+  shapes: 54,      // one Shapes-family button + separator
   ruler: 54,
   laser: 54,
   gestures: 54,
@@ -67,14 +89,10 @@ const OVERFLOW_BUTTON_WIDTH = 48;
 
 export const TOOLBAR_COMPACT_BREAKPOINT = 560;
 export const TOOLBAR_MEDIUM_BREAKPOINT = 720;
-// The image group now also contains the direct Sticky Note action. Keep a
-// little extra full-width reserve so that pair cannot clip at the old 960px
-// boundary; narrower windows use the existing More menu path.
 export const TOOLBAR_FULL_BREAKPOINT = 1160;
+export const TOOLBAR_CORE_COLLAPSE_FLOOR = 448;
 
-// Below this the compact set (history + active-tool + More) cannot physically
-// fit, so the bar degrades once more: the active tool stays visible and every
-// other control — undo/redo included — lives behind the More button. With
+// Below 448px the Undo/Redo + core 5-tool row degrades to active-tool + More. With
 // Electron's 680px window minimum and the 280px sidebar, the toolbar cell is
 // never smaller than ~195px, which this tier still fits.
 export const TOOLBAR_MINIMAL_CELL_WIDTH =
@@ -85,23 +103,22 @@ export interface ToolbarLayout {
   visible: readonly (ToolbarGroupId | CompactGroupId)[];
   /** Groups reachable only through the overflow ("More Tools") menu. */
   overflow: readonly ToolbarGroupId[];
-  /** Minimum-viable layout for narrow widths (< 560px). */
+  /** Minimal degraded layout (< 448px) where core collapses to active-tool. */
   compact: boolean;
 }
 
-export type MobileQuickTool = 'history' | 'pen' | 'select' | 'hand' | 'eraser' | 'text';
+export type MobileQuickTool = 'pen' | 'eraser' | 'hand' | 'select' | 'text' | 'history';
 
-/** Eight 44px touch controls fit the 360px dock. Below that, keep navigation
- * and writing direct and move lower-priority controls to the existing More. */
+const MOBILE_CORE_TOOLS: readonly MobileQuickTool[] = ['pen', 'eraser', 'hand', 'select', 'text'];
+const MOBILE_CORE_WITH_HISTORY: readonly MobileQuickTool[] = ['pen', 'eraser', 'hand', 'select', 'text', 'history'];
+
+/**
+ * Eight 44px touch controls (Pen, Eraser, Hand, Select, Text, Undo, Redo, More)
+ * fit the 352px+ mobile dock (375px iPhone SE has 367px dock inner width).
+ * Below 352px, Undo/Redo move to More while all 5 core tools remain direct.
+ */
 export function resolveMobileQuickTools(width: number | null): readonly MobileQuickTool[] {
-  const candidates: MobileQuickTool[][] = [
-    ['history', 'pen', 'select', 'hand', 'eraser', 'text'],
-    ['history', 'pen', 'select', 'hand', 'eraser'],
-    ['pen', 'select', 'hand', 'eraser'],
-    ['pen', 'hand', 'eraser'],
-    ['pen', 'hand'],
-  ];
-  return candidates.find(tools => (tools.length + (tools.includes('history') ? 1 : 0) + 1) * 44 <= (width ?? 360)) ?? candidates[candidates.length - 1];
+  return (width ?? 375) >= 352 ? MOBILE_CORE_WITH_HISTORY : MOBILE_CORE_TOOLS;
 }
 
 /** Keep a most-recent-first, case-insensitive color history for one tool. */
@@ -114,30 +131,57 @@ export function recordRecentColor(
   return [selectedColor, ...colors.filter(color => color.toLowerCase() !== normalized)].slice(0, limit);
 }
 
+const INLINE_PRESET_TOOLS = new Set(['pen', 'marker', 'highlighter', 'pencil']);
+
+/**
+ * Color and thickness presets stay directly reachable across all 4 viewport
+ * tiers whenever a configurable drawing tool is active (outside H->Text).
+ */
+export function shouldShowInlineWritingPresets(
+  activeTool: string,
+  handwritingToTextEnabled: boolean,
+): boolean {
+  return !handwritingToTextEnabled && INLINE_PRESET_TOOLS.has(activeTool);
+}
+
 /**
  * Resolve the fullscreen notebook tool-only layout.
  *
- * Fullscreen deliberately has a smaller contract than the normal notebook
- * header: history, the complete writing group, and Select are the controls
- * users should reach without opening a utility cluster. Secondary drawing
- * actions remain available from More.  Unlike the normal responsive layout,
- * this resolver never replaces the writing group with an active-tool button
- * while there is enough room for the group itself.
+ * Keeps core [Pen, Eraser, Hand, Select, Text] visible whenever containerWidth >= 320
+ * (or unknown), then fits history, highlighter, marker, pencil, and handwriting
+ * in strict chronology. Trailing utility groups remain in More.
  */
-export function resolveFullscreenToolbarLayout(containerWidth: number | null, activeToolGroupId?: ToolbarGroupId): ToolbarLayout {
-  const full: ToolbarGroupId[] = ['history', 'handwriting', 'primary', 'select', 'hand'];
+export function resolveFullscreenToolbarLayout(
+  containerWidth: number | null,
+  activeToolGroupId?: ToolbarGroupId,
+): ToolbarLayout {
+  const full: ToolbarGroupId[] = ['history', 'core', 'highlighter', 'marker', 'pencil', 'handwriting'];
   const finish = (visible: (ToolbarGroupId | CompactGroupId)[], compact: boolean): ToolbarLayout => ({
     visible,
-    overflow: TOOLBAR_GROUP_ORDER.filter(group => !visible.includes(group)
-      && !(visible.includes('active-tool') && group === activeToolGroupId && group !== 'primary')),
+    overflow: TOOLBAR_GROUP_ORDER.filter(
+      group => !visible.includes(group)
+        && !(visible.includes('active-tool') && group === activeToolGroupId && group !== 'core'),
+    ),
     compact,
   });
+
   if (containerWidth === null) return finish(full, false);
-  const canFit = (groups: readonly ToolbarGroupId[]) => CHROME_WIDTH + OVERFLOW_BUTTON_WIDTH
+
+  const canFit = (groups: readonly ToolbarGroupId[]) =>
+    CHROME_WIDTH + OVERFLOW_BUTTON_WIDTH
     + groups.reduce((sum, group) => sum + TOOLBAR_GROUP_WIDTHS[group], 0) <= containerWidth;
-  for (const candidate of [full, full.slice(0, 4), full.slice(0, 3), full.slice(1), full.slice(1, 4), full.slice(1, 3)]) {
-    if (canFit(candidate)) return finish(candidate, containerWidth < TOOLBAR_COMPACT_BREAKPOINT);
+
+  for (let len = full.length; len >= 2; len--) {
+    const candidate = full.slice(0, len);
+    if (canFit(candidate)) return finish(candidate, false);
   }
+
+  const withHistory = CHROME_WIDTH + OVERFLOW_BUTTON_WIDTH
+    + TOOLBAR_GROUP_WIDTHS['active-tool'] + TOOLBAR_GROUP_WIDTHS.history;
+  if (containerWidth >= withHistory) {
+    return finish(['history', 'active-tool'], true);
+  }
+
   return finish(['active-tool'], true);
 }
 
@@ -145,25 +189,44 @@ export function resolveFullscreenToolbarLayout(containerWidth: number | null, ac
  * Resolve the deterministic toolbar layout for the width actually available to
  * the toolbar container.
  *
- * Wide bars show history, H2T, the five writing controls, Select and Hand.
- * Pencil and utilities remain in More. Measured fit moves trailing groups
- * into More; compact bars retain one active tool and reachable alternatives.
+ * Fits `history` (`Undo`, `Redo`) and `core` (`Pen`, `Eraser`, `Hand`, `Select`,
+ * `Text`) first, then `highlighter`, `marker`, `pencil`, and `handwriting` in
+ * strict chronology. Never drops `history` or `core` into More while
+ * `containerWidth >= 448`.
  */
-export function resolveToolbarLayout(containerWidth: number | null, activeToolGroupId?: ToolbarGroupId): ToolbarLayout {
-  const primaryEnd = TOOLBAR_GROUP_ORDER.indexOf('hand');
+export function resolveToolbarLayout(
+  containerWidth: number | null,
+  activeToolGroupId?: ToolbarGroupId,
+): ToolbarLayout {
+  const ceiling = TOOLBAR_GROUP_ORDER.indexOf('handwriting');
   if (containerWidth === null) {
     return {
-      visible: TOOLBAR_GROUP_ORDER.slice(0, primaryEnd + 1),
-      overflow: TOOLBAR_GROUP_ORDER.slice(primaryEnd + 1),
+      visible: TOOLBAR_GROUP_ORDER.slice(0, ceiling + 1),
+      overflow: TOOLBAR_GROUP_ORDER.slice(ceiling + 1),
       compact: false,
     };
   }
 
-  const compact = containerWidth < TOOLBAR_COMPACT_BREAKPOINT;
-
-  // Stable primary ceiling: secondary controls never displace the requested
-  // Handwriting-to-Text -> writing tools -> Select -> Hand -> More sequence.
-  const ceiling = primaryEnd;
+  if (containerWidth < TOOLBAR_CORE_COLLAPSE_FLOOR) {
+    const withHistory = CHROME_WIDTH + OVERFLOW_BUTTON_WIDTH
+      + TOOLBAR_GROUP_WIDTHS['active-tool'] + TOOLBAR_GROUP_WIDTHS.history;
+    if (containerWidth >= withHistory) {
+      return {
+        visible: ['history', 'active-tool'],
+        overflow: TOOLBAR_GROUP_ORDER.filter(
+          group => group !== 'history' && (group !== activeToolGroupId || group === 'core'),
+        ),
+        compact: true,
+      };
+    }
+    return {
+      visible: ['active-tool'],
+      overflow: TOOLBAR_GROUP_ORDER.filter(
+        group => group !== activeToolGroupId || group === 'core',
+      ),
+      compact: true,
+    };
+  }
 
   // Measured-fit ceiling: last group index that fits in the container.
   let used = CHROME_WIDTH + OVERFLOW_BUTTON_WIDTH;
@@ -177,41 +240,7 @@ export function resolveToolbarLayout(containerWidth: number | null, activeToolGr
     used += TOOLBAR_GROUP_WIDTHS[group];
   }
 
-  if (compact) {
-    const base = CHROME_WIDTH + OVERFLOW_BUTTON_WIDTH
-      + TOOLBAR_GROUP_WIDTHS.history + TOOLBAR_GROUP_WIDTHS.handwriting + TOOLBAR_GROUP_WIDTHS['active-tool'];
-
-    // Degradation ladder inside compact mode:
-    //   >= base: history + active-tool (+ select when it fits)
-    //   <  base: active-tool alone; everything else — undo/redo included —
-    //            lives behind the More button. With Electron's 680px window
-    //            minimum and the 280px sidebar, the toolbar cell is never
-    //            smaller than ~195px, which this tier still fits.
-    if (containerWidth < base) {
-      const handwritingAndActive = CHROME_WIDTH + OVERFLOW_BUTTON_WIDTH
-        + TOOLBAR_GROUP_WIDTHS.handwriting + TOOLBAR_GROUP_WIDTHS['active-tool'];
-      if (containerWidth >= handwritingAndActive) {
-        return {
-          visible: ['handwriting', 'active-tool'],
-          overflow: TOOLBAR_GROUP_ORDER.filter(group => group !== 'handwriting' && (group !== activeToolGroupId || group === 'primary')),
-          compact: true,
-        };
-      }
-      return {
-        visible: ['active-tool'],
-        overflow: TOOLBAR_GROUP_ORDER.filter(group => (group !== activeToolGroupId || group === 'primary')),
-        compact: true,
-      };
-    }
-    const withSelect = base + TOOLBAR_GROUP_WIDTHS.select <= containerWidth;
-    const visible: (ToolbarGroupId | CompactGroupId)[] = ['history', 'handwriting', 'active-tool'];
-    if (withSelect && activeToolGroupId !== 'select') visible.push('select');
-    if (base + TOOLBAR_GROUP_WIDTHS.select + TOOLBAR_GROUP_WIDTHS.hand <= containerWidth && activeToolGroupId !== 'hand') visible.push('hand');
-    const overflow = TOOLBAR_GROUP_ORDER.filter(group => !visible.includes(group) && (group !== activeToolGroupId || group === 'primary'));
-    return { visible, overflow, compact: true };
-  }
-
-  const lastVisible = Math.max(0, Math.min(ceiling, fit));
+  const lastVisible = Math.max(1, Math.min(ceiling, fit));
   const visible: (ToolbarGroupId | CompactGroupId)[] = [...TOOLBAR_GROUP_ORDER.slice(0, lastVisible + 1)];
 
   return {

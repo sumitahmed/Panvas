@@ -32,6 +32,35 @@ import { startHandwritingTrace, finishHandwritingTrace, type HandwritingTrace } 
 import { NavigationGestureLifecycle } from './NavigationGestureLifecycle.ts';
 import { setSelectionGestureActive } from '../../../services/cloudsync/drawingActivity.ts';
 
+export function safeSetPointerCapture(
+  el: Pick<Element, 'isConnected' | 'setPointerCapture'> | null | undefined,
+  pointerId: number,
+): boolean {
+  if (!el || el.isConnected === false || typeof el.setPointerCapture !== 'function') return false;
+  try {
+    el.setPointerCapture(pointerId);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function safeReleasePointerCapture(
+  el: (Pick<Element, 'isConnected' | 'releasePointerCapture'> & { hasPointerCapture?: (id: number) => boolean }) | null | undefined,
+  pointerId: number,
+): boolean {
+  if (!el || el.isConnected === false || typeof el.releasePointerCapture !== 'function') return false;
+  try {
+    if (typeof el.hasPointerCapture === 'function' && !el.hasPointerCapture(pointerId)) {
+      return false;
+    }
+    el.releasePointerCapture(pointerId);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export type DrawingChangeListener = (reason?: 'document-text') => void;
 export type DrawingGestureListener = (active: boolean) => void;
 export type InkStrokeLifecycleEvent =
@@ -692,7 +721,7 @@ export class InputManager {
       // Finish before releasing capture: lostpointercapture may dispatch synchronously.
       if (e.type === 'pointerup') this.eraserGesture.enqueue(this.getCanvasPoint(e));
       this.flushPendingErasing(e.type);
-      try { this.canvas?.releasePointerCapture(e.pointerId); } catch { /* Already released. */ }
+      safeReleasePointerCapture(this.canvas, e.pointerId);
       return;
     }
     if (this.rulerDragMode) {
@@ -703,13 +732,7 @@ export class InputManager {
       this.finishLaser(e);
       return;
     }
-    if (this.canvas) {
-      try {
-        this.canvas.releasePointerCapture(e.pointerId);
-      } catch (err) {
-        // Ignore DOMException if capture is already lost
-      }
-    }
+    safeReleasePointerCapture(this.canvas, e.pointerId);
 
     if (this.strokeModeAtStart === 'draw' && this.isDrawing) {
       this.finishDrawing(e);
@@ -781,7 +804,7 @@ export class InputManager {
   // ---- Transient Ruler Interaction ----
 
   private startRulerInteraction(e: PointerEvent, point: StrokePoint, mode: Exclude<RulerHit, null>): void {
-    if (this.canvas) this.canvas.setPointerCapture(e.pointerId);
+    safeSetPointerCapture(this.canvas, e.pointerId);
     this.rulerDragMode = mode;
     this.rulerPointerStart = { x: point.x, y: point.y };
     const state = this.rulerManager.getState();
@@ -818,13 +841,7 @@ export class InputManager {
     this.continueRulerInteraction(e);
     this.rulerDragMode = null;
     this.clearCachedCanvasRect();
-    if (this.canvas) {
-      try {
-        this.canvas.releasePointerCapture(e.pointerId);
-      } catch {
-        // Pointer capture may already have ended after cancellation.
-      }
-    }
+    safeReleasePointerCapture(this.canvas, e.pointerId);
     this.drawingEngine.redraw();
   }
 
@@ -872,11 +889,7 @@ export class InputManager {
   // ---- Selection ----
 
   private startSelection(e: PointerEvent): void {
-    if (this.canvas) {
-      try {
-        this.canvas.setPointerCapture(e.pointerId);
-      } catch {}
-    }
+    safeSetPointerCapture(this.canvas, e.pointerId);
     this.isDrawing = true;
     this.strokeModeAtStart = 'select';
     const point = this.getCanvasPoint(e);
@@ -1109,11 +1122,7 @@ export class InputManager {
     if (!this.canvas) return;
     this.releasePanNavigation = this.navigationGestures.begin();
     this.panPointerId = e.pointerId;
-    try {
-      this.canvas.setPointerCapture(e.pointerId);
-    } catch (err) {
-      // Ignore DOMException if the pointer is already gone
-    }
+    safeSetPointerCapture(this.canvas, e.pointerId);
     this.isPanning = true;
     this.strokeModeAtStart = 'hand';
     this.panStartX = e.clientX;
@@ -1159,7 +1168,7 @@ export class InputManager {
     this.strokeModeAtStart = null;
     this.panScrollTarget = null;
     if (pointerId !== null) {
-      try { this.canvas?.releasePointerCapture(pointerId); } catch { /* Capture already lost. */ }
+      safeReleasePointerCapture(this.canvas, pointerId);
     }
     releaseNavigation?.();
   }
@@ -1167,7 +1176,7 @@ export class InputManager {
   // ---- Drawing ----
 
   private startLaser(e: PointerEvent): void {
-    if (this.canvas) this.canvas.setPointerCapture(e.pointerId);
+    safeSetPointerCapture(this.canvas, e.pointerId);
     this.laserPointerActive = true;
     this.strokeStartPerfMs = performance.now();
     this.laserManager.startStroke();
@@ -1183,13 +1192,7 @@ export class InputManager {
     this.continueLaser(e);
     this.laserPointerActive = false;
     this.clearCachedCanvasRect();
-    if (this.canvas) {
-      try {
-        this.canvas.releasePointerCapture(e.pointerId);
-      } catch {
-        // Pointer capture may already have ended after cancellation.
-      }
-    }
+    safeReleasePointerCapture(this.canvas, e.pointerId);
   }
 
   private getCanvasPoint(e: Pick<PointerEvent, 'clientX' | 'clientY' | 'pointerType' | 'pressure'>): StrokePoint {
@@ -1239,11 +1242,7 @@ export class InputManager {
     this.gate0InkGesture = gate0Profiler.start('ink-gesture', { pointerType: e.pointerType });
     this.gate0LastPointerDispatch = null;
     if (this.canvas) {
-      try {
-        this.canvas.setPointerCapture(e.pointerId);
-      } catch {
-        // Pointer capture can fail in synthetic tests or if pointer was already lost
-      }
+      safeSetPointerCapture(this.canvas, e.pointerId);
       if (!this.cachedCanvasRect) this.cacheCanvasRectForGesture();
     }
     this.isDrawing = true;
@@ -2191,11 +2190,7 @@ export class InputManager {
   private startErasing(e: PointerEvent): void {
     this.gate0EraserGesture = gate0Profiler.start('eraser-gesture', { pointerType: e.pointerType });
     this.gate0LastPointerDispatch = null;
-    if (this.canvas) {
-      try {
-        this.canvas.setPointerCapture(e.pointerId);
-      } catch {}
-    }
+    safeSetPointerCapture(this.canvas, e.pointerId);
     this.isDrawing = true;
     this.strokeModeAtStart = 'erase';
 
@@ -2252,11 +2247,7 @@ export class InputManager {
   private activeShapeId: string | null = null;
 
   private startShape(e: PointerEvent): void {
-    if (this.canvas) {
-      try {
-        this.canvas.setPointerCapture(e.pointerId);
-      } catch {}
-    }
+    safeSetPointerCapture(this.canvas, e.pointerId);
     this.isDrawing = true;
     this.strokeModeAtStart = 'shape';
     this.shapeStartPoint = this.getCanvasPoint(e);

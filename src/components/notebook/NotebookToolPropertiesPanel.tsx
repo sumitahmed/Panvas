@@ -3,6 +3,7 @@
 // ============================================
 
 import React, { Suspense, lazy, useState, useRef, useEffect } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import type { ViewportManager } from './engine/ViewportManager';
 import {
   type PageOrientationOption,
@@ -89,9 +90,15 @@ export const NotebookToolPropertiesPanel: React.FC<NotebookToolPropertiesPanelPr
   onRestorePropertiesBatch,
   onZoom,
 }) => {
-  const { activeWorkspaceId, activeNotebookId, notebookPages } = useWorkspaceStore();
-  const { showToast, theme, togglePropertiesPanel } = useUIStore();
-  const isDark = theme === 'dark';
+  const { activeWorkspaceId, activeNotebookId, notebookPages } = useWorkspaceStore(useShallow(state => ({
+    activeWorkspaceId: state.activeWorkspaceId,
+    activeNotebookId: state.activeNotebookId,
+    notebookPages: state.notebookPages,
+  })));
+  const { showToast, togglePropertiesPanel } = useUIStore(useShallow(state => ({
+    showToast: state.showToast,
+    togglePropertiesPanel: state.togglePropertiesPanel,
+  })));
 
   const [recentColors, setRecentColors] = useState<string[]>([]);
   const [isGalleryOpen, setIsGalleryOpen] = useState(false);
@@ -304,7 +311,7 @@ export const NotebookToolPropertiesPanel: React.FC<NotebookToolPropertiesPanelPr
                 <button
                   key={item.color}
                   onClick={() => handleColorSelect(item.color)}
-                  className={`h-6 w-6 rounded-full border transition-transform hover:scale-110 focus-ring ${
+                  className={`panvas-color-swatch h-9 w-9 shrink-0 aspect-square rounded-full border transition-transform hover:scale-105 active:scale-95 focus-ring ${
                     properties.paperColor.toLowerCase() === item.color.toLowerCase()
                       ? 'ring-2 ring-panvas-text-primary ring-offset-2 ring-offset-panvas-bg-primary border-transparent'
                       : 'border-panvas-border-default'
@@ -314,8 +321,8 @@ export const NotebookToolPropertiesPanel: React.FC<NotebookToolPropertiesPanelPr
                   aria-label={`Select paper color ${item.label}`}
                 />
               ))}
-              <label className="relative flex h-6 w-6 cursor-pointer items-center justify-center rounded-full border border-panvas-border-default bg-panvas-bg-secondary transition-transform hover:scale-110 hover:bg-panvas-bg-hover focus-ring" title="Custom color picker">
-                <Palette size={12} className="text-panvas-text-secondary" />
+              <label className="relative flex h-9 w-9 shrink-0 aspect-square cursor-pointer items-center justify-center rounded-full border border-panvas-border-default bg-panvas-bg-secondary transition-transform hover:scale-105 hover:bg-panvas-bg-hover focus-ring" title="Custom color picker">
+                <Palette size={14} className="text-panvas-text-secondary" />
                 <input
                   type="color"
                   value={properties.paperColor}
@@ -334,7 +341,7 @@ export const NotebookToolPropertiesPanel: React.FC<NotebookToolPropertiesPanelPr
                   <button
                     key={`recent-${color}`}
                     onClick={() => handleColorSelect(color)}
-                    className={`h-5 w-5 rounded-full border transition-transform hover:scale-110 focus-ring ${
+                    className={`panvas-color-swatch h-9 w-9 shrink-0 aspect-square rounded-full border transition-transform hover:scale-105 active:scale-95 focus-ring ${
                       properties.paperColor.toLowerCase() === color.toLowerCase()
                         ? 'ring-2 ring-panvas-text-primary ring-offset-1 ring-offset-panvas-bg-primary border-transparent'
                         : 'border-panvas-border-default'
@@ -421,7 +428,7 @@ export const NotebookToolPropertiesPanel: React.FC<NotebookToolPropertiesPanelPr
                       aria-label={swatch.label}
                       aria-checked={selectedLineColor.toLowerCase() === swatch.color.toLowerCase()}
                       onClick={() => { handleUpdate({ ruleLineColor: swatch.color }); setIsLineColorOpen(false); }}
-                      className={`grid h-8 w-8 place-items-center rounded-full border transition-transform hover:scale-105 focus-ring ${selectedLineColor.toLowerCase() === swatch.color.toLowerCase() ? 'border-panvas-text-primary ring-2 ring-panvas-accent-blue ring-offset-1 ring-offset-panvas-bg-elevated' : 'border-panvas-border-default'}`}
+                      className={`panvas-color-swatch grid h-9 w-9 shrink-0 aspect-square place-items-center rounded-full border transition-transform hover:scale-105 active:scale-95 focus-ring ${selectedLineColor.toLowerCase() === swatch.color.toLowerCase() ? 'border-panvas-text-primary ring-2 ring-panvas-accent-blue ring-offset-1 ring-offset-panvas-bg-elevated' : 'border-panvas-border-default'}`}
                       style={{ backgroundColor: swatch.color }}
                     >
                       {selectedLineColor.toLowerCase() === swatch.color.toLowerCase() && <span className="h-1.5 w-1.5 rounded-full bg-white shadow" />}

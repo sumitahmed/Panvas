@@ -5,7 +5,7 @@ export type ImageLoadPriority = 'visible' | 'prefetch';
 
 const NUMERIC_TIERS: readonly (128 | 256 | 512 | 1024 | 2048)[] = [128, 256, 512, 1024, 2048];
 const DESKTOP_BUDGET_BYTES = 192 * 1024 * 1024;
-const MOBILE_BUDGET_BYTES = 96 * 1024 * 1024;
+const MOBILE_BUDGET_BYTES = 48 * 1024 * 1024;
 const DEFAULT_MAX_CONCURRENT = 4;
 
 export interface ImageAssetRecord {
@@ -906,6 +906,17 @@ export class ImageAssetCache {
       this.deleteMip(entry, tier);
     }
     entry.blob = undefined;
+  }
+
+  /** Release all cached entries and close every owned ImageBitmap. */
+  dispose(): void {
+    for (const fileId of [...this.entries.keys()]) {
+      this.evictFile(fileId);
+    }
+    this.scopePins.clear();
+    this.promotionCallbacks.clear();
+    this.queue.length = 0;
+    this.totalBytes = 0;
   }
 
   private evictIfNeeded(): void {

@@ -21,7 +21,7 @@ import { NotebookPageUtilities } from './NotebookPageUtilities';
 import { resolveNotebookNavigationDelta, shouldNotebookHandleNavigationKey } from './notebookNavigation';
 import { NotebookPageView } from './NotebookPageView';
 import { LOGICAL_SCROLL_WINDOW } from './logicalScrollWindow';
-import { residentPageIds, reuseResidentPageIds, dominantPageId } from './pageVisualWindow';
+import { residentPageIds, reuseResidentPageIds, dominantPageId, resolveNotebookResidencyLimits } from './pageVisualWindow';
 import { NotebookContextMenu, type ContextMenuState } from './NotebookContextMenu';
 import type { Editor } from '@tiptap/react';
 import { notebookRepository } from '@/repositories/NotebookRepository';
@@ -49,7 +49,7 @@ import { getHandwritingBounds, type HandwritingToolPreferences } from '@/service
 import type { ReviewedHandwritingLine } from '@/services/recognition/bulkConversion';
 import { getEligibleSelectedHandwritingStrokes } from '@/services/recognition/bulkConversion';
 import { getHandwritingRecognitionProvider } from '@/services/recognition';
-import { PanelTopOpen, PanelRight, Plus } from 'lucide-react';
+import { BookOpen, PanelTopOpen, PanelRight, Pencil, Plus } from 'lucide-react';
 import { pageAudioPersistence } from '@/services/audio/pageAudioPersistenceInstance';
 import { drawingSnapshotJson, rememberDrawingSnapshotJson } from '@/services/storage/drawingSnapshotJson';
 import { changeVoiceNote, type VoiceState } from '@/services/audio/voiceNoteCommands';
@@ -89,10 +89,6 @@ function extractTipTapJsonText(node: unknown): string {
   );
   return n.content.map(extractTipTapJsonText).filter(Boolean).join(hasInline ? '' : '\n');
 }
-
-const MAX_RESIDENT_OFFSCREEN_ENGINES = 6;
-const MAX_RESIDENT_OFFSCREEN_VRAM_BYTES = 48 * 1024 * 1024;
-const MAX_SECTION_DATA_CACHE_ENTRIES = 24;
 
 function arePagePropertiesShallowEqual(a: PagePropertySet | undefined, b: PagePropertySet | undefined): boolean {
   if (a === b) return true;
@@ -194,6 +190,19 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
   const page = notebookPages.find(item => item.id === activePageId);
   const notebook = page ? notebooks.find(item => item.id === page.notebookId) : undefined;
   const workspace = notebook ? workspaces.find(item => item.id === notebook.workspaceId) : undefined;
+  const isMobileViewport = useIsMobileViewport();
+  const hasTouchInput = useHasTouchInput();
+  const isCompactWorkspace = useIsMobileViewport(1023);
+  const compactTouchViewport = useIsCompactTouchViewport();
+  const residencyLimits = useMemo(
+    () => resolveNotebookResidencyLimits({
+      isCompactViewport: isMobileViewport || isCompactWorkspace,
+      hasTouchInput,
+    }),
+    [isMobileViewport, isCompactWorkspace, hasTouchInput],
+  );
+  const residencyLimitsRef = useRef(residencyLimits);
+  residencyLimitsRef.current = residencyLimits;
 
   // Engine setup
   const notebookEngine = useMemo(() => new NotebookEngine(), []);
@@ -248,7 +257,8 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
       }
     }
     sectionDataOrderRef.current = order.filter(id => candidate[id] !== undefined);
-    if (keys.length <= MAX_SECTION_DATA_CACHE_ENTRIES) {
+    const maxCacheEntries = residencyLimitsRef.current.maxSectionCacheEntries;
+    if (keys.length <= maxCacheEntries) {
       return candidate;
     }
 
@@ -265,7 +275,7 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
     const remainingOrder: string[] = [];
     let count = keys.length;
     for (const id of sectionDataOrderRef.current) {
-      if (count > MAX_SECTION_DATA_CACHE_ENTRIES && !protectedIds.has(id) && trimmed[id] !== undefined) {
+      if (count > maxCacheEntries && !protectedIds.has(id) && trimmed[id] !== undefined) {
         const evicted = trimmed[id];
         if (evicted?.properties) {
           pagePropertiesCacheRef.current[id] = evicted.properties;
@@ -365,9 +375,15 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
         }
       }
 
+      const {
+        maxOffscreenEngines,
+        maxOffscreenVramBytes,
+        maxTotalEngines,
+      } = residencyLimitsRef.current;
+
       for (const [id, engine] of entries) {
-        if (offscreenCount <= MAX_RESIDENT_OFFSCREEN_ENGINES
-          && offscreenBytes <= MAX_RESIDENT_OFFSCREEN_VRAM_BYTES
+        if (offscreenCount <= maxOffscreenEngines
+          && offscreenBytes <= maxOffscreenVramBytes
           && totalSamples <= 1_000_000) {
           break;
         }
@@ -381,9 +397,9 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
         }
       }
 
-      if (residentDrawingEnginesRef.current.size > 12 || totalSamples > 1_000_000) {
+      if (residentDrawingEnginesRef.current.size > maxTotalEngines || totalSamples > 1_000_000) {
         for (const [id, engine] of [...residentDrawingEnginesRef.current.entries()]) {
-          if (residentDrawingEnginesRef.current.size <= 12 && totalSamples <= 1_000_000) break;
+          if (residentDrawingEnginesRef.current.size <= maxTotalEngines && totalSamples <= 1_000_000) break;
           if (id === pageId || id === focusedPageIdRef.current) continue;
           totalSamples -= sampleCount(id, engine);
           residentDrawingEnginesRef.current.delete(id);
@@ -494,14 +510,18 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
   const conversionRequestGenRef = useRef(0);
   const [activeEditor, setActiveEditor] = useState<Editor | null>(null);
   const [, setLayerRevision] = useState(0);
-  const { isPropertiesPanelOpen } = useUIStore(useShallow(state => ({ isPropertiesPanelOpen: state.isPropertiesPanelOpen })));
-  const { notebookModeLevel, setNotebookModeLevel, workspaceViewMode, setWorkspaceViewMode, isToolbarCollapsed, setToolbarCollapsed } = useLayoutStore(useShallow(state => ({
+  const { isPropertiesPanelOpen, isSidebarOpen } = useUIStore(useShallow(state => ({
+    isPropertiesPanelOpen: state.isPropertiesPanelOpen,
+    isSidebarOpen: state.isSidebarOpen,
+  })));
+  const { notebookModeLevel, setNotebookModeLevel, workspaceViewMode, setWorkspaceViewMode, isToolbarCollapsed, setToolbarCollapsed, isNotebookPaneVisible } = useLayoutStore(useShallow(state => ({
     notebookModeLevel: state.notebookModeLevel,
     setNotebookModeLevel: state.setNotebookModeLevel,
     workspaceViewMode: state.workspaceViewMode,
     setWorkspaceViewMode: state.setWorkspaceViewMode,
     isToolbarCollapsed: state.isToolbarCollapsed,
     setToolbarCollapsed: state.setToolbarCollapsed,
+    isNotebookPaneVisible: state.isNotebookPaneVisible,
   })));
   const setActivePage = useWorkspaceStore(s => s.setActivePage);
   useEffect(() => installNotebookReferenceNavigation(
@@ -727,37 +747,60 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
-    const observer = new ResizeObserver(entries => {
-      if (entries[0]) {
-        const nextWidth = entries[0].contentRect.width;
-        const nextHeight = entries[0].contentRect.height;
-        if (zoomGestureActiveRef.current || navigationGesturesRef.current.active) {
-          pendingContainerSizeRef.current = { width: nextWidth, height: nextHeight };
-          return;
-        }
-        pendingContainerSizeRef.current = null;
-        setContainerSize(prev =>
-          prev.width === nextWidth && prev.height === nextHeight
-            ? prev
-            : { width: nextWidth, height: nextHeight },
-        );
+    let rafId = 0;
+    let pendingWidth = 0;
+    let pendingHeight = 0;
+    const flush = () => {
+      rafId = 0;
+      if (zoomGestureActiveRef.current || navigationGesturesRef.current.active) {
+        pendingContainerSizeRef.current = { width: pendingWidth, height: pendingHeight };
+        return;
       }
+      pendingContainerSizeRef.current = null;
+      setContainerSize(prev =>
+        Math.abs(prev.width - pendingWidth) < 0.5 && Math.abs(prev.height - pendingHeight) < 0.5
+          ? prev
+          : { width: pendingWidth, height: pendingHeight },
+      );
+    };
+    const observer = new ResizeObserver(entries => {
+      const entry = entries[0];
+      if (!entry) return;
+      pendingWidth = entry.contentRect.width;
+      pendingHeight = entry.contentRect.height;
+      if (rafId === 0) rafId = requestAnimationFrame(flush);
     });
     observer.observe(container);
-    return () => observer.disconnect();
+    return () => {
+      if (rafId !== 0) cancelAnimationFrame(rafId);
+      observer.disconnect();
+    };
   }, []);
 
   useLayoutEffect(() => {
     const host = fullscreenToolbarHostRef.current;
     if (!host || notebookModeLevel !== 2 || isToolbarCollapsed) return;
+    let rafId = 0;
+    let pendingWidth = host.getBoundingClientRect().width;
     const updateWidth = (width: number) => setFullscreenToolbarHostWidth(previous =>
       Math.abs((previous ?? -1) - width) < 0.5 ? previous : width);
-    updateWidth(host.getBoundingClientRect().width);
+    updateWidth(pendingWidth);
     const observer = new ResizeObserver(entries => {
-      if (entries[0]) updateWidth(entries[0].contentRect.width);
+      const entry = entries[0];
+      if (!entry) return;
+      pendingWidth = entry.contentRect.width;
+      if (rafId === 0) {
+        rafId = requestAnimationFrame(() => {
+          rafId = 0;
+          updateWidth(pendingWidth);
+        });
+      }
     });
     observer.observe(host);
-    return () => observer.disconnect();
+    return () => {
+      if (rafId !== 0) cancelAnimationFrame(rafId);
+      observer.disconnect();
+    };
   }, [isToolbarCollapsed, notebookModeLevel]);
 
   // Below this notebook width the pinned chrome cannot hold the properties
@@ -768,15 +811,12 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
   // left alone until the window is resized again. On phones the panel is a
   // viewport-level bottom sheet that never reserves chrome width, so the
   // auto-close protection does not apply there.
-  const isMobileViewport = useIsMobileViewport();
   isMobileViewportRef.current = isMobileViewport;
-  const hasTouchInput = useHasTouchInput();
-  const isCompactWorkspace = useIsMobileViewport(1023);
-  const compactTouchViewport = useIsCompactTouchViewport();
   // Landscape phones and small touch tablets read on the mobile dock instead
   // of the desktop floating chrome.
-  const useMobileDock = (isMobileViewport || compactTouchViewport) && workspaceViewMode === 'edit';
-  const dockFitViewport = isMobileViewport || compactTouchViewport;
+  const useCompactDocumentChrome = isMobileViewport || compactTouchViewport;
+  const useMobileDock = useCompactDocumentChrome && workspaceViewMode === 'edit';
+  const dockFitViewport = useCompactDocumentChrome;
   // Quick-tap tracking on the document scroller, used to reveal the auto-hidden mobile dock.
   const dockTapRef = useRef<{ pointerId: number; x: number; y: number; time: number } | null>(null);
   const PROPERTIES_DRAWER_AUTOCLOSE_WIDTH = 680;
@@ -1987,7 +2027,7 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
 
     async function preloadSection() {
       const pages = currentSectionPages;
-      if (pages.length <= MAX_SECTION_DATA_CACHE_ENTRIES) {
+      if (pages.length <= residencyLimitsRef.current.maxSectionCacheEntries) {
         const entries = await Promise.all(
           pages.map(async (p) => {
             const d = await notebookRepository.loadDrawingData(workspace!.id, notebook!.id, p.id);
@@ -4111,7 +4151,11 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
   // is viewport-based (matching the max-[599px] styles) rather than pane
   // width, so narrow desktop split panes keep the desktop/tablet contract.
   const reservedPropertiesWidth = isPropertiesPanelOpen && workspaceViewMode !== 'present' && !isMobileViewport ? 288 : 0;
-  const isConstrainedHeader = containerSize.width > 0 && containerSize.width - reservedPropertiesWidth < 560;
+  const effectiveHeaderWidth = containerSize.width > 0 ? containerSize.width - reservedPropertiesWidth : 0;
+  const isConstrainedHeader = effectiveHeaderWidth > 0 && effectiveHeaderWidth < 560;
+  const hasInlineNavigator = notebookModeLevel === 0 ? !isSidebarOpen : isNotebookPaneVisible;
+  const useTwoTierHeader = (hasInlineNavigator && effectiveHeaderWidth > 0 && effectiveHeaderWidth < 1120)
+    || (effectiveHeaderWidth > 0 && effectiveHeaderWidth < 680);
   const landscapePageUtilities = !isMobileViewport && hasTouchInput && isCompactWorkspace
     ? <NotebookPageUtilities engine={notebookEngine} workspaceId={workspace?.id} notebookId={notebook?.id} ownerId={focusedPage?.id} editable={workspaceViewMode === 'edit'} onPageDataPersisted={handlePageAudioPersisted} onVoiceDelete={handleDeleteVoiceNote} onVoiceRename={handleRenameVoiceNote} onChange={handleLayersChange} onExportPage={() => void handleExportPagePdf()} onExportNotebook={() => void handleExportNotebookPdf()} onPrintPage={() => void handlePrintPage()} onPrintNotebook={() => void handlePrintNotebook()} isExporting={isExportingPdf} embedded />
     : undefined;
@@ -4136,19 +4180,52 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
           interactive turned the whole top band into an invisible click sink over the top of
           page 1 and over anything scrolled beneath it. Each child re-enables pointer events
           on its own visible chrome. */}
-      {(isMobileViewport || compactTouchViewport) && workspaceViewMode !== 'present' && notebookModeLevel !== 2 && <div className="panvas-mobile-document-header">
-        <button type="button" className="min-w-0 flex-1 truncate text-left text-xs font-medium" onClick={() => useUIStore.getState().toggleSidebar()} title="Browse notebook pages">{focusedPage?.title ?? 'Notebook'}</button>
-        <button type="button" onClick={() => handlePanelZoom((containerSize.width - 16) / paperDimensions.width / (notebookEngine.viewport.getState().scale || 1))} className="shrink-0 whitespace-nowrap px-2 text-xs" aria-label="Fit page width">Fit width</button>
+      {useCompactDocumentChrome && workspaceViewMode !== 'present' && notebookModeLevel !== 2 && <div className="panvas-mobile-document-header">
+        <button type="button" className="min-w-0 flex-1 truncate text-left text-xs font-medium focus-ring" onClick={() => useUIStore.getState().toggleSidebar()} title="Browse notebook pages">{focusedPage?.title ?? 'Notebook'}</button>
+        <div className="panvas-mode-segmented inline-flex shrink-0 items-center rounded-lg border border-panvas-border-subtle bg-panvas-bg-secondary p-0.5" role="group" aria-label="Document mode">
+          <button
+            type="button"
+            aria-label="Read mode"
+            aria-pressed={workspaceViewMode === 'read'}
+            onClick={() => setWorkspaceViewMode('read')}
+            className={`inline-flex h-8 min-h-8 items-center gap-1 rounded-md px-2 max-[419px]:px-1.5 text-xs transition-[background-color,color,transform] duration-150 ease-out active:scale-[0.97] focus-ring ${
+              workspaceViewMode === 'read'
+                ? 'bg-panvas-bg-elevated text-panvas-text-primary shadow-sm font-semibold'
+                : 'text-panvas-text-secondary hover:text-panvas-text-primary font-medium'
+            }`}
+          >
+            <BookOpen size={13} aria-hidden="true" />
+            <span>Read</span>
+          </button>
+          <button
+            type="button"
+            aria-label="Edit mode"
+            aria-pressed={workspaceViewMode === 'edit'}
+            onClick={() => setWorkspaceViewMode('edit')}
+            className={`inline-flex h-8 min-h-8 items-center gap-1 rounded-md px-2 max-[419px]:px-1.5 text-xs transition-[background-color,color,transform] duration-150 ease-out active:scale-[0.97] focus-ring ${
+              workspaceViewMode === 'edit'
+                ? 'bg-panvas-accent-blue/15 text-panvas-accent-blue shadow-sm font-semibold'
+                : 'text-panvas-text-secondary hover:text-panvas-text-primary font-medium'
+            }`}
+          >
+            <Pencil size={13} aria-hidden="true" />
+            <span>Edit</span>
+          </button>
+        </div>
+        <button type="button" onClick={() => handlePanelZoom((containerSize.width - 16) / paperDimensions.width / (notebookEngine.viewport.getState().scale || 1))} className="shrink-0 whitespace-nowrap px-2 max-[419px]:px-1.5 text-xs focus-ring" aria-label="Fit page width">
+          <span className="max-[419px]:hidden">Fit width</span>
+          <span className="hidden max-[419px]:inline">Fit</span>
+        </button>
         <button type="button" className="panvas-icon-control focus-ring" onClick={() => useUIStore.getState().togglePropertiesPanel()} aria-label="Open page and view inspector" aria-expanded={isPropertiesPanelOpen}><PanelRight size={18} /></button>
         <NotebookPageUtilities engine={notebookEngine} workspaceId={workspace?.id} notebookId={notebook?.id} ownerId={focusedPage?.id} editable={workspaceViewMode === 'edit'} onPageDataPersisted={handlePageAudioPersisted} onVoiceDelete={handleDeleteVoiceNote} onVoiceRename={handleRenameVoiceNote} onChange={handleLayersChange} compact onExportPage={() => void handleExportPagePdf()} onExportNotebook={() => void handleExportNotebookPdf()} onPrintPage={() => void handlePrintPage()} onPrintNotebook={() => void handlePrintNotebook()} isExporting={isExportingPdf} />
         <NotebookWorkspaceControls focusOnly embedded />
       </div>}
-      {(isMobileViewport || compactTouchViewport) && workspaceViewMode !== 'present' && notebookModeLevel === 2 && (
+      {useCompactDocumentChrome && workspaceViewMode !== 'present' && notebookModeLevel === 2 && (
         <div className="panvas-layer-toolbar absolute right-2 top-2 z-40 pointer-events-auto">
           <NotebookWorkspaceControls focusOnly />
         </div>
       )}
-      {!isMobileViewport && !useMobileDock && workspaceViewMode !== 'present' && notebookModeLevel === 2 && (
+      {!useCompactDocumentChrome && workspaceViewMode !== 'present' && notebookModeLevel === 2 && (
         isToolbarCollapsed ? (
           <button
             type="button"
@@ -4171,27 +4248,50 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
           </div>
         )
       )}
-      {!isMobileViewport && !useMobileDock && workspaceViewMode !== 'present' && notebookModeLevel !== 2 && <div style={{ marginRight: isCompactWorkspace ? reservedPropertiesWidth : undefined }} className={`panvas-notebook-chrome panvas-layer-toolbar absolute top-0 left-0 right-0 p-4 flex justify-between items-start pointer-events-none gap-4 ${isPropertiesPanelOpen ? 'right-72 max-[599px]:right-0' : ''}`}>
-        {/* Below ~500px of notebook width the navigator's minimum footprint
-            (~116px even fully truncated) starves the toolbar cell below the
-            minimal tier and the bar overlaps the workspace controls. Tool
-            access wins: the navigator is hidden and navigation stays available
-            through the library toggle in the workspace controls. */}
-        {!isCompactWorkspace && !isConstrainedHeader && (containerSize.width === 0 || containerSize.width >= 500) && (
-          <div className="pointer-events-auto flex flex-shrink items-start gap-1 min-w-0 max-w-[30%]">
-            <NotebookNavigator />
+      {!useCompactDocumentChrome && workspaceViewMode !== 'present' && notebookModeLevel !== 2 && (
+        useTwoTierHeader ? (
+          <div
+            className={`panvas-notebook-chrome panvas-notebook-chrome--two-tier panvas-layer-toolbar relative shrink-0 flex flex-col gap-2 px-4 pt-3 pb-2 pointer-events-none border-b border-panvas-border-subtle bg-panvas-bg-primary/90 backdrop-blur-md ${isPropertiesPanelOpen ? 'pr-72 xl:pr-4 max-[599px]:right-0' : ''}`}
+          >
+            <div className="flex items-center justify-between gap-3 min-w-0">
+              <div className="pointer-events-auto flex flex-shrink items-center gap-1 min-w-0 overflow-hidden max-w-[65%]">
+                <NotebookNavigator />
+              </div>
+              <div className="pointer-events-auto flex flex-shrink-0 items-center gap-2">
+                <NotebookPageUtilities engine={notebookEngine} workspaceId={workspace?.id} notebookId={notebook?.id} ownerId={focusedPage?.id} editable={workspaceViewMode === 'edit'} onPageDataPersisted={handlePageAudioPersisted} onVoiceDelete={handleDeleteVoiceNote} onVoiceRename={handleRenameVoiceNote} onChange={handleLayersChange} compact={containerSize.width <= 1280} onExportPage={() => void handleExportPagePdf()} onExportNotebook={() => void handleExportNotebookPdf()} onPrintPage={() => void handlePrintPage()} onPrintNotebook={() => void handlePrintNotebook()} isExporting={isExportingPdf} />
+                <NotebookWorkspaceControls />
+              </div>
+            </div>
+            {workspaceViewMode === 'edit' && (
+              <div className="pointer-events-none flex w-full justify-center min-w-0">
+                <NotebookFloatingToolbar editor={activeEditor} engine={notebookEngine} workspaceId={workspace?.id} onConvertHandwriting={convertHandwritingToText} onConvertHandwritingToMath={convertHandwritingToMath} pageUtilities={landscapePageUtilities} />
+              </div>
+            )}
           </div>
-        )}
+        ) : (
+          <div style={{ marginRight: isCompactWorkspace ? reservedPropertiesWidth : undefined }} className={`panvas-notebook-chrome panvas-layer-toolbar absolute top-0 left-0 right-0 p-4 flex justify-between items-start pointer-events-none gap-4 ${isPropertiesPanelOpen ? 'right-72 max-[599px]:right-0' : ''}`}>
+            {/* Below ~500px of notebook width the navigator's minimum footprint
+                (~116px even fully truncated) starves the toolbar cell below the
+                minimal tier and the bar overlaps the workspace controls. Tool
+                access wins: the navigator is hidden and navigation stays available
+                through the library toggle in the workspace controls. */}
+            {hasInlineNavigator && !isCompactWorkspace && !isConstrainedHeader && (containerSize.width === 0 || containerSize.width >= 500) && (
+              <div className="pointer-events-auto flex flex-shrink items-start gap-1 min-w-0 overflow-hidden max-w-[24%] xl:max-w-[28%]">
+                <NotebookNavigator />
+              </div>
+            )}
 
-        <div className="pointer-events-none flex-1 flex justify-center items-start min-w-0">
-          {workspaceViewMode === 'edit' && <NotebookFloatingToolbar editor={activeEditor} engine={notebookEngine} workspaceId={workspace?.id} onConvertHandwriting={convertHandwritingToText} onConvertHandwritingToMath={convertHandwritingToMath} pageUtilities={landscapePageUtilities} />}
-        </div>
+            <div className="pointer-events-none flex-1 flex justify-center items-start min-w-0">
+              {workspaceViewMode === 'edit' && <NotebookFloatingToolbar editor={activeEditor} engine={notebookEngine} workspaceId={workspace?.id} onConvertHandwriting={convertHandwritingToText} onConvertHandwritingToMath={convertHandwritingToMath} pageUtilities={landscapePageUtilities} />}
+            </div>
 
-        <div className={`pointer-events-auto flex flex-shrink-0 items-end gap-2 ${isConstrainedHeader ? 'flex-col gap-1' : 'items-start'}`}>
-          <NotebookPageUtilities engine={notebookEngine} workspaceId={workspace?.id} notebookId={notebook?.id} ownerId={focusedPage?.id} editable={workspaceViewMode === 'edit'} onPageDataPersisted={handlePageAudioPersisted} onVoiceDelete={handleDeleteVoiceNote} onVoiceRename={handleRenameVoiceNote} onChange={handleLayersChange} compact={containerSize.width < 900} onExportPage={() => void handleExportPagePdf()} onExportNotebook={() => void handleExportNotebookPdf()} onPrintPage={() => void handlePrintPage()} onPrintNotebook={() => void handlePrintNotebook()} isExporting={isExportingPdf} />
-          <NotebookWorkspaceControls />
-        </div>
-      </div>}
+            <div className={`pointer-events-auto flex flex-shrink-0 items-end gap-2 ${isConstrainedHeader ? 'flex-col gap-1' : 'items-start'}`}>
+              <NotebookPageUtilities engine={notebookEngine} workspaceId={workspace?.id} notebookId={notebook?.id} ownerId={focusedPage?.id} editable={workspaceViewMode === 'edit'} onPageDataPersisted={handlePageAudioPersisted} onVoiceDelete={handleDeleteVoiceNote} onVoiceRename={handleRenameVoiceNote} onChange={handleLayersChange} compact={containerSize.width <= 1280} onExportPage={() => void handleExportPagePdf()} onExportNotebook={() => void handleExportNotebookPdf()} onPrintPage={() => void handlePrintPage()} onPrintNotebook={() => void handlePrintNotebook()} isExporting={isExportingPdf} />
+              <NotebookWorkspaceControls />
+            </div>
+          </div>
+        )
+      )}
 
       {/* Native Scrolling Viewport: one-finger margin scrolling stays enabled;
           the notebook controller owns pinch even on an inactive page. */}
@@ -4303,7 +4403,8 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
                     left: pos.x,
                     top: pos.y,
                     width: pos.width,
-                    height: pos.height
+                    height: pos.height,
+                    contain: 'layout style',
                   }}
                 >
                   {isResident ? (

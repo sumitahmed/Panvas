@@ -30,7 +30,9 @@ import {
   MAX_ACTIVE_CANVAS_PIXELS,
   MAX_CANVAS_DIMENSION,
   MAX_INACTIVE_PAGE_RENDER_ZOOM,
+  MAX_MOBILE_ACTIVE_CANVAS_PIXELS,
   resolveCanvasBackingScale,
+  resolveMobileSafeDpr,
   resolveViewportRenderWindow,
   ViewportManager,
   type RenderWindowRect,
@@ -53,6 +55,9 @@ import { gate0Profiler } from '@/dev/gate0Profiler';
 import { useFullDarkView } from '@/hooks/useFullDarkView';
 import { FULL_DARK_PDF_FILTER, isBrightDocumentCanvas } from '@/lib/fullDarkView';
 import { useUIStore } from '@/stores/uiStore';
+import { useLayoutStore } from '@/stores/layoutStore';
+import { useIsMobileViewport } from '@/hooks/useIsMobileViewport';
+import { useHasTouchInput } from '@/hooks/useHasTouchInput';
 
 const ignoreTextEditorBlur = () => {};
 const NOOP_VOICE_CHANGE = () => {};
@@ -194,6 +199,12 @@ const NotebookPageViewComponent: React.FC<NotebookPageViewProps> = ({
   }, []);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const pageRootRef = useRef<HTMLDivElement>(null);
+  const workspaceViewMode = useLayoutStore(state => state.workspaceViewMode);
+  const isCompactViewport = useIsMobileViewport(1023);
+  const hasTouchInput = useHasTouchInput();
+  const isCompactOrTouch = isCompactViewport || hasTouchInput;
+  const isCompactOrTouchRef = useRef(isCompactOrTouch);
+  isCompactOrTouchRef.current = isCompactOrTouch;
   const expandedSurface = properties.pageSize === 'Infinite' || properties.layoutMode === 'document';
   const inactiveRenderScale = Math.min(renderScale, MAX_INACTIVE_PAGE_RENDER_ZOOM);
   const sceneReady = !isFocused || sceneOwnerPageId === page.id;
@@ -241,11 +252,13 @@ const NotebookPageViewComponent: React.FC<NotebookPageViewProps> = ({
     const isInfinite = properties.pageSize === 'Infinite';
     const root = pageRootRef.current;
     const scroller = root?.closest('.notebook-viewport');
-    const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+    const rawDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+    const dpr = resolveMobileSafeDpr(rawDpr, isCompactOrTouch && !isFocused, 2);
     const targetBackingScale = Math.max(0.25, dpr * targetWindowScale * getBrowserCanvasVisualScale());
     const safePageW = Math.max(1, Math.round(width));
     const safePageH = Math.max(1, Math.round(height));
-    const layerPixelBudget = Math.floor(MAX_ACTIVE_CANVAS_PIXELS / Math.max(1, activeLayerCount));
+    const pixelBudget = isCompactOrTouch ? MAX_MOBILE_ACTIVE_CANVAS_PIXELS : MAX_ACTIVE_CANVAS_PIXELS;
+    const layerPixelBudget = Math.floor(pixelBudget / Math.max(1, activeLayerCount));
     const pageFitsFullBacking = !isInfinite
       && safePageW * safePageH * targetBackingScale * targetBackingScale <= layerPixelBudget
       && Math.max(safePageW, safePageH) * targetBackingScale <= MAX_CANVAS_DIMENSION;
@@ -592,11 +605,15 @@ const NotebookPageViewComponent: React.FC<NotebookPageViewProps> = ({
     });
     return () => {
       unsubscribe();
-      // Keep the page-owned pixels alive for the resident geometry window.
-      // React removes the canvas element, but the engine can still source a
-      // handoff blit when the user scrolls back, avoiding a full preview
-      // repaint. The renderer detaches it when the engine leaves that window.
-      staticEngineRef.current?.drawing.setRetainedOffscreen(true);
+      if (isCompactOrTouchRef.current) {
+        staticEngineRef.current?.drawing.detachCanvas(true);
+      } else {
+        // Keep the page-owned pixels alive for the resident geometry window.
+        // React removes the canvas element, but the engine can still source a
+        // handoff blit when the user scrolls back, avoiding a full preview
+        // repaint. The renderer detaches it when the engine leaves that window.
+        staticEngineRef.current?.drawing.setRetainedOffscreen(true);
+      }
       staticEngineRef.current?.images.destroy();
       onImageManagerReady?.(page.id, null);
       registeredStaticDrawingRef.current = null;
@@ -634,6 +651,10 @@ const NotebookPageViewComponent: React.FC<NotebookPageViewProps> = ({
       activeCanvasConfigurationRef.current = null;
       // A different page may already own the engine during React cleanup.
       if (notebookEngine.drawing.getCanvasElement() === canvas) notebookEngine.unmount();
+      if (isCompactOrTouchRef.current) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
     };
   }, [mountReady, notebookEngine, page.type, page.id]);
 
@@ -808,7 +829,9 @@ const NotebookPageViewComponent: React.FC<NotebookPageViewProps> = ({
     let cancelled = false;
     let task: import('pdfjs-dist').PDFDocumentLoadingTask | undefined;
     let render: import('pdfjs-dist').RenderTask | undefined;
+    let loadedPage: import('pdfjs-dist').PDFPageProxy | undefined;
     async function loadPdf() {
+      const buffer = document.createElement('canvas');
       try {
         const userId = useAuthStore.getState().user?.id ?? null;
         const file = await canvasRepository.getPdf(userId, page.pdfDataId!);
@@ -821,42 +844,62 @@ const NotebookPageViewComponent: React.FC<NotebookPageViewProps> = ({
         const doc = await task.promise;
         if (cancelled) return;
         const pdfPage = await doc.getPage(1);
+        loadedPage = pdfPage;
         if (cancelled) return;
         const viewport = pdfPage.getViewport({ scale: 1 });
         const baseScale = Math.min(width / viewport.width, height / viewport.height) * .95;
         const cssWidth = viewport.width * baseScale;
         const cssHeight = viewport.height * baseScale;
-        const backing = resolveCanvasBackingScale(window.devicePixelRatio || 1,
-          Math.min(renderScale, MAX_INACTIVE_PAGE_RENDER_ZOOM), cssWidth, cssHeight, getBrowserCanvasVisualScale());
+        const safeDpr = resolveMobileSafeDpr(window.devicePixelRatio || 1, isCompactOrTouchRef.current, 2);
+        const backing = resolveCanvasBackingScale(safeDpr,
+          Math.min(renderScale, MAX_INACTIVE_PAGE_RENDER_ZOOM), cssWidth, cssHeight, getBrowserCanvasVisualScale(),
+          isCompactOrTouchRef.current ? MAX_MOBILE_ACTIVE_CANVAS_PIXELS : MAX_ACTIVE_CANVAS_PIXELS);
         const scaled = pdfPage.getViewport({ scale: baseScale * backing });
-        const buffer = document.createElement('canvas');
-        buffer.width = Math.floor(scaled.width);
-        buffer.height = Math.floor(scaled.height);
-        render = pdfPage.render({ canvasContext: buffer.getContext('2d')!, viewport: scaled });
+        buffer.width = Math.max(1, Math.floor(scaled.width));
+        buffer.height = Math.max(1, Math.floor(scaled.height));
+        const bufferCtx = buffer.getContext('2d');
+        if (!bufferCtx) return;
+        render = pdfPage.render({ canvasContext: bufferCtx, viewport: scaled });
         await render.promise;
         const canvas = canvasRef.current;
         if (cancelled || !canvas) return;
+        const targetCtx = canvas.getContext('2d');
+        if (!targetCtx) return;
         canvas.width = buffer.width;
         canvas.height = buffer.height;
         canvas.style.width = `${cssWidth}px`;
         canvas.style.height = `${cssHeight}px`;
-        canvas.getContext('2d')!.drawImage(buffer, 0, 0);
+        targetCtx.drawImage(buffer, 0, 0);
         const appearance = useUIStore.getState();
         if (appearance.theme === 'dark' && appearance.fullDarkView && !appearance.isPrinting) setBrightPdfPreview(isBrightDocumentCanvas(canvas));
-        buffer.width = buffer.height = 0;
-      } catch (error) {
-        if (!cancelled) console.error('Failed to load PDF preview:', error);
+      } catch (error: any) {
+        const name = String(error?.name ?? '');
+        const isCancelled = cancelled || name === 'RenderingCancelledException' || name === 'AbortException' || name === 'PromiseCancelledException';
+        if (!isCancelled) console.error('Failed to load PDF preview:', error);
       } finally {
+        buffer.width = 0;
+        buffer.height = 0;
         if (task) { void task.destroy(); task = undefined; }
       }
     }
     void loadPdf();
     return () => {
       cancelled = true;
-      render?.cancel();
+      try { render?.cancel(); } catch { /* ignore */ }
+      try { loadedPage?.cleanup(); } catch { /* ignore */ }
       if (task) { void task.destroy(); task = undefined; }
+      if (canvasRef.current) {
+        canvasRef.current.width = 0;
+        canvasRef.current.height = 0;
+      }
     };
   }, [page.type, page.pdfDataId, width, height, inactiveRenderScale]);
+
+  useLayoutEffect(() => {
+    const canvas = activeCanvasRef.current;
+    if (!canvas) return;
+    canvas.style.touchAction = workspaceViewMode === 'read' ? 'pan-x pan-y' : 'none';
+  }, [workspaceViewMode, liveSceneReady]);
 
   // Page activation must not fire while the Hand tool is active. Activating flips
   // focusedPageId, which runs this component's mount effect cleanup —
@@ -996,6 +1039,7 @@ const NotebookPageViewComponent: React.FC<NotebookPageViewProps> = ({
           onDragEnter={handleDragOver}
           className={`absolute ${liveCanvasStyle ? '' : 'inset-0 w-full h-full '}z-10 ${
             isFocused ? (
+              workspaceViewMode === 'read' ? 'touch-pan-x touch-pan-y' :
               toolState.mode === 'hand' ? 'cursor-grab active:cursor-grabbing touch-none' :
               toolState.mode === 'text' ? 'cursor-text touch-none' :
               toolState.mode === 'select' ? 'cursor-default touch-none' :
@@ -1005,6 +1049,7 @@ const NotebookPageViewComponent: React.FC<NotebookPageViewProps> = ({
           style={{
             ...liveCanvasStyle,
             ...(pageCursor ? { cursor: pageCursor } : {}),
+            ...(workspaceViewMode === 'read' ? { touchAction: 'pan-x pan-y' } : {}),
             // Do not expose the shared live surface until its ownership
             // marker has caught up with this physical page.
             visibility: liveSceneReady ? 'visible' : 'hidden',

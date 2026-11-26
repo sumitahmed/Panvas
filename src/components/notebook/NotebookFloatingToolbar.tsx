@@ -5,15 +5,17 @@ import type { InkFamily } from './engine/drawingTypes';
 import { INK_FAMILIES, buildInkFamilyGeometry, inkPolygonsPath } from './engine/inkFamilyGeometry';
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
+import { useShallow } from 'zustand/react/shallow';
 import {
   Bold, Italic, Underline, Heading1, Heading2, Heading3,
   List, ListChecks, Quote, Code2,
-  PenTool, Pencil, Highlighter, Eraser, MousePointer2, Square, Circle, ArrowRight, Minus, Slash, Type, Hand,
-  Undo2, Redo2, X, MoreHorizontal, PenTool as PenToolIcon, ChevronLeft, ChevronRight, ChevronUp, Maximize2, Minimize2, PanelLeft, PanelRight,
+  Highlighter, Eraser, MousePointer2, Square, Circle, ArrowRight, Minus, Slash, Type, Hand,
+  Undo2, Redo2, X, MoreHorizontal, ChevronLeft, ChevronRight, ChevronUp, Maximize2, Minimize2, PanelLeft, PanelRight,
   Strikethrough, AlignLeft, AlignCenter, AlignRight, AlignJustify, ListOrdered, Palette, PaintBucket, Image as ImageIcon, Ruler, StickyNote, Languages,
   CircleDot, Crosshair, LassoSelect, ScanLine, Shapes, Spline, Check, Link2,
   Triangle, Diamond, Star, Pentagon, Hexagon, ArrowLeftRight, Sigma
 } from 'lucide-react';
+import { WritingToolIcon } from './WritingToolIcons';
 import { FloatingImageControls } from './FloatingImageControls';
 import { DocumentationControls, DocumentationTabs, type DocumentationSection } from './DocumentationControls';
 import { runDocumentLayoutHistory } from './documentLayoutTransition';
@@ -34,6 +36,8 @@ import { notebookRepository } from '@/repositories/NotebookRepository';
 import { NEURAL_STATUS_EVENT, type NeuralStatusDetail } from '@/services/recognition';
 import { OverlayManager } from '@/components/ui/OverlayManager';
 import { useIsMobileViewport } from '@/hooks/useIsMobileViewport';
+import { useIsCompactTouchViewport } from '@/hooks/useIsCompactTouchViewport';
+import { useViewportTier } from '@/hooks/useViewportTier';
 import { useToolState } from './useEngineState';
 import {
   captureFormattingSelection,
@@ -52,7 +56,9 @@ import {
   resolveFullscreenToolbarLayout,
   resolveMobileQuickTools,
   TOOLBAR_GROUP_ORDER,
+  MOBILE_DOCK_GROUP_ORDER,
   recordRecentColor,
+  shouldShowInlineWritingPresets,
   type ToolbarGroupId,
 } from './toolbarLayout';
 import {
@@ -133,17 +139,15 @@ const QUICK_THICKNESS_PRESETS: Record<DrawingTool, readonly number[]> = {
 
 const HANDWRITING_THICKNESS_PRESETS = QUICK_THICKNESS_PRESETS.pen;
 
-function ToolGlyph({ tool, color, size = 16 }: { tool: string; color?: string; size?: number }) {
+function ToolGlyph({ tool, color, size = 18, active = false }: { tool: string; color?: string; size?: number; active?: boolean }) {
+  if (tool === 'pen' || tool === 'marker' || tool === 'highlighter' || tool === 'pencil' || tool === 'eraser') {
+    return <WritingToolIcon tool={tool} size={size} color={color} active={active} />;
+  }
   const style = color
     ? { color, filter: color.toLowerCase() === '#ffffff' ? 'drop-shadow(0 0 1px rgba(35, 31, 24, .8))' : undefined }
     : undefined;
   const props = { size, style, strokeWidth: 1.8, className: 'panvas-tool-glyph' };
   switch (tool) {
-    case 'pen': return <PenTool {...props} />;
-    case 'pencil': return <Pencil {...props} />;
-    case 'highlighter': return <Highlighter {...props} />;
-    case 'marker': return <PenToolIcon {...props} />;
-    case 'eraser': return <Eraser {...props} />;
     case 'text': return <Type {...props} />;
     case 'select': return <MousePointer2 {...props} />;
     case 'hand': return <Hand {...props} />;
@@ -160,7 +164,7 @@ function ToolGlyph({ tool, color, size = 16 }: { tool: string; color?: string; s
     case 'line': return <Minus {...props} />;
     case 'laser': return <Crosshair {...props} />;
     case 'handwriting-to-text': return <Languages {...props} />;
-    default: return <PenTool {...props} />;
+    default: return <WritingToolIcon tool="pen" size={size} color={color} active={active} />;
   }
 }
 
@@ -205,7 +209,8 @@ interface NotebookFloatingToolbarProps {
 
 export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = ({ editor, engine, saveKey, workspaceId, onConvertHandwriting, onConvertHandwritingToMath, embedded = false, hideCollapseButton = false, fullscreenToolOnly = false, availableWidth, pageUtilities, overflowActions, holdDockVisible = false }) => {
   const isPhone = useIsMobileViewport();
-  const compactTools = useIsMobileViewport(1023);
+  const compactTouchViewport = useIsCompactTouchViewport();
+  const viewportTier = useViewportTier();
   // Derive the displayed tool from the same ToolManager snapshot used by input routing.
   const toolState = useToolState(engine);
   const activeTool =
@@ -224,6 +229,10 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
   // or a host sheet hold the dock in place. The dock itself is a positioned
   // overlay, so this never resizes the scroll viewport or relayouts pages.
   const [inMobileDock, setInMobileDock] = useState(false);
+  const compactTools = isPhone || compactTouchViewport || inMobileDock;
+  // Phone viewports (< 640px) keep Pen -> Eraser -> Hand -> Select -> Text -> Undo -> Redo;
+  // all Tablet and Desktop tiers render Undo -> Redo first.
+  const usePhoneToolOrder = isPhone || viewportTier === 'phone';
   const [dockHidden, setDockHidden] = useState(false);
   const [dockRevealTick, setDockRevealTick] = useState(0);
   const dockElementRef = useRef<HTMLElement | null>(null);
@@ -269,11 +278,10 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
     if (dock) dock.dataset.dockHidden = dockHidden ? 'true' : 'false';
   }, [dockHidden, inMobileDock]);
 
-  const {
-    notebookModeLevel, setNotebookModeLevel,
-    isToolbarCollapsed, setToolbarCollapsed,
-    toggleNotebookPane
-  } = useLayoutStore();
+  const { isToolbarCollapsed, setToolbarCollapsed } = useLayoutStore(useShallow(state => ({
+    isToolbarCollapsed: state.isToolbarCollapsed,
+    setToolbarCollapsed: state.setToolbarCollapsed,
+  })));
 
   const [toolSettings, setToolSettings] = useState<Record<DrawingTool, ToolSettings>>(() => ({ ...DEFAULT_TOOL_SETTINGS }));
   const [recentToolColors, setRecentToolColors] = useState<Record<DrawingTool, string[]>>(() => ({
@@ -308,17 +316,27 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
     if (!dock) return;
     const root = document.documentElement;
     let frame = 0;
+    let lastInset = '';
+    let lastHeight = '';
     const update = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         const bounds = dock.getBoundingClientRect();
-        root.style.setProperty('--panvas-tool-dock-inset', `${Math.max(0, window.innerHeight - bounds.top + 8)}px`);
-        root.style.setProperty('--panvas-tool-dock-height', `${bounds.height + 8}px`);
+        const nextInset = `${Math.max(0, window.innerHeight - bounds.top + 8)}px`;
+        const nextHeight = `${bounds.height + 8}px`;
+        if (nextInset !== lastInset) {
+          lastInset = nextInset;
+          root.style.setProperty('--panvas-tool-dock-inset', nextInset);
+        }
+        if (nextHeight !== lastHeight) {
+          lastHeight = nextHeight;
+          root.style.setProperty('--panvas-tool-dock-height', nextHeight);
+        }
       });
     };
     const observer = new ResizeObserver(update);
     observer.observe(dock);
-    window.addEventListener('resize', update);
+    window.addEventListener('resize', update, { passive: true });
     window.visualViewport?.addEventListener('resize', update);
     window.visualViewport?.addEventListener('scroll', update);
     update();
@@ -331,7 +349,7 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
       root.style.removeProperty('--panvas-tool-dock-inset');
       root.style.removeProperty('--panvas-tool-dock-height');
     };
-  }, [compactTools]);
+  }, [compactTools, inMobileDock]);
 
   useEffect(() => engine.selection.subscribe(() => {
     setSelectionRevision(revision => revision + 1);
@@ -497,14 +515,25 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
   }, [toolState.handwritingToTextEnabled]);
 
   useEffect(() => {
-    if (!containerRef.current) return;
+    const node = containerRef.current;
+    if (!node) return;
+    let frame = 0;
+    let pendingWidth = node.getBoundingClientRect().width;
+    const commit = () => {
+      frame = 0;
+      setContainerWidth(prev => (prev !== null && Math.abs(prev - pendingWidth) < 0.5 ? prev : pendingWidth));
+    };
     const observer = new ResizeObserver((entries) => {
       if (entries[0]) {
-        setContainerWidth(entries[0].contentRect.width);
+        pendingWidth = entries[0].contentRect.width;
+        if (frame === 0) frame = requestAnimationFrame(commit);
       }
     });
-    observer.observe(containerRef.current);
-    return () => observer.disconnect();
+    observer.observe(node);
+    return () => {
+      if (frame !== 0) cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
   }, []);
 
 
@@ -780,15 +809,45 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
     input.click();
   };
 
-  // The width contract keeps five writing controls followed by Select and Hand.
-  // Pencil and secondary tools stay reachable through More.
+  // Desktop & Tablet chronology:
+  // history (Undo, Redo) -> core (Pen, Eraser, Hand, Select, Text) ->
+  // highlighter -> marker -> pencil -> handwriting -> trailing utilities in More.
+  // Phone keeps core first before Undo/Redo in its bottom dock.
   const toolGroups: { id: ToolbarGroupId; items: React.ReactNode[] }[] = [
     {
       id: 'history',
       items: [
         <ToolButton key="undo" icon={<Undo2 size={16} />} active={false} onClick={() => { if (activeTool === 'text' && editor?.isFocused) { if (!editor.chain().focus().undo().run()) runDocumentLayoutHistory(engine, 'undo', editor); } else engine.history.undo(); }} tooltip="Undo (Ctrl+Z)" />,
-        <ToolButton key="redo" icon={<Redo2 size={16} />} active={false} onClick={() => { if (activeTool === 'text' && editor?.isFocused) { if (!editor.chain().focus().redo().run()) runDocumentLayoutHistory(engine, 'redo', editor); } else engine.history.redo(); }} tooltip="Redo (Ctrl+Y)" />
-      ]
+        <ToolButton key="redo" icon={<Redo2 size={16} />} active={false} onClick={() => { if (activeTool === 'text' && editor?.isFocused) { if (!editor.chain().focus().redo().run()) runDocumentLayoutHistory(engine, 'redo', editor); } else engine.history.redo(); }} tooltip="Redo (Ctrl+Y)" />,
+      ],
+    },
+    {
+      id: 'core',
+      items: [
+        <ToolButton key="pen" icon={<ToolGlyph tool="pen" color={toolSettings.pen.color} active={activeTool === 'pen'} />} active={activeTool === 'pen'} onClick={() => handleToolClick('pen')} tooltip="Pen (P)" hasPopup />,
+        <ToolButton key="eraser" icon={<ToolGlyph tool="eraser" active={activeTool === 'eraser'} />} active={activeTool === 'eraser'} onClick={() => handleToolClick('eraser')} tooltip="Eraser (E)" hasPopup />,
+        <ToolButton key="hand" icon={<Hand size={16} />} active={activeTool === 'hand'} onClick={() => handleToolClick('hand')} tooltip="Hand (Space)" />,
+        <ToolButton key="select" icon={<MousePointer2 size={16} />} active={activeTool === 'select'} onClick={() => handleToolClick('select')} tooltip="Select (V)" />,
+        <ToolButton key="text" icon={<Type size={16} />} active={activeTool === 'text'} onClick={() => handleToolClick('text')} tooltip="Text (T)" />,
+      ],
+    },
+    {
+      id: 'highlighter',
+      items: [
+        <ToolButton key="highlighter" icon={<ToolGlyph tool="highlighter" color={toolSettings.highlighter.color} active={activeTool === 'highlighter'} />} active={activeTool === 'highlighter'} onClick={() => handleToolClick('highlighter')} tooltip="Highlighter (H)" hasPopup />,
+      ],
+    },
+    {
+      id: 'marker',
+      items: [
+        <ToolButton key="marker" icon={<ToolGlyph tool="marker" color={toolSettings.marker.color} active={activeTool === 'marker'} />} active={activeTool === 'marker'} onClick={() => handleToolClick('marker')} tooltip="Marker (M)" hasPopup />,
+      ],
+    },
+    {
+      id: 'pencil',
+      items: [
+        <ToolButton key="pencil" icon={<ToolGlyph tool="pencil" color={toolSettings.pencil.color} active={activeTool === 'pencil'} />} active={activeTool === 'pencil'} onClick={() => handleToolClick('pencil')} tooltip="Pencil (N)" hasPopup />,
+      ],
     },
     {
       id: 'handwriting',
@@ -803,45 +862,17 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
       ],
     },
     {
-      id: 'primary',
-      items: [
-        <ToolButton key="pen" icon={<ToolGlyph tool="pen" color={toolSettings.pen.color} />} active={activeTool === 'pen'} onClick={() => handleToolClick('pen')} tooltip="Pen (P)" hasPopup />,
-        <ToolButton key="highlighter" icon={<ToolGlyph tool="highlighter" color={toolSettings.highlighter.color} />} active={activeTool === 'highlighter'} onClick={() => handleToolClick('highlighter')} tooltip="Highlighter (H)" hasPopup />,
-        <ToolButton key="marker" icon={<ToolGlyph tool="marker" color={toolSettings.marker.color} />} active={activeTool === 'marker'} onClick={() => handleToolClick('marker')} tooltip="Marker (M)" hasPopup />,
-        <ToolButton key="eraser" icon={<Eraser size={16} />} active={activeTool === 'eraser'} onClick={() => handleToolClick('eraser')} tooltip="Eraser (E)" hasPopup />,
-        <ToolButton key="text" icon={<Type size={16} />} active={activeTool === 'text'} onClick={() => handleToolClick('text')} tooltip="Text (T)" />
-      ]
-    },
-    {
-      id: 'select',
-      items: [
-        <ToolButton key="select" icon={<MousePointer2 size={16} />} active={activeTool === 'select'} onClick={() => handleToolClick('select')} tooltip="Select (V)" />
-      ]
-    },
-    {
-      id: 'hand',
-      items: [
-        <ToolButton key="hand" icon={<Hand size={16} />} active={activeTool === 'hand'} onClick={() => handleToolClick('hand')} tooltip="Hand (Space)" />
-      ]
-    },
-    {
-      id: 'pencil',
-      items: [
-        <ToolButton key="pencil" icon={<ToolGlyph tool="pencil" color={toolSettings.pencil.color} />} active={activeTool === 'pencil'} onClick={() => handleToolClick('pencil')} tooltip="Pencil (N)" hasPopup />
-      ],
-    },
-    {
       id: 'image',
       items: [
         <ToolButton key="image" icon={<ImageIcon size={16} />} active={false} onClick={() => { handleImageImport(); setShowOverflow(false); }} tooltip="Insert Image" />,
-        <StickyGallery key="sticky-note" engine={engine} />
-      ]
+        <StickyGallery key="sticky-note" engine={engine} />,
+      ],
     },
     {
       id: 'shapes',
       items: [
-        <ToolButton key="shapes-family" icon={<Shapes size={16} />} active={isShapeTool(activeTool)} onClick={() => handleToolClick(toolState.shapeTool)} tooltip="Shapes" hasPopup />
-      ]
+        <ToolButton key="shapes-family" icon={<Shapes size={16} />} active={isShapeTool(activeTool)} onClick={() => handleToolClick(toolState.shapeTool)} tooltip="Shapes" hasPopup />,
+      ],
     },
     {
       id: 'ruler',
@@ -856,14 +887,14 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
             setShowOverflow(false);
           }}
           tooltip={toolState.rulerEnabled ? 'Hide Ruler' : 'Show Ruler'}
-        />
-      ]
+        />,
+      ],
     },
     {
       id: 'laser',
       items: [
-        <ToolButton key="laser" icon={<ToolGlyph tool="laser" color="#ef4444" />} active={activeTool === 'laser'} onClick={() => handleToolClick('laser')} tooltip="Laser Pointer" hasPopup />
-      ]
+        <ToolButton key="laser" icon={<ToolGlyph tool="laser" color="#ef4444" />} active={activeTool === 'laser'} onClick={() => handleToolClick('laser')} tooltip="Laser Pointer" hasPopup />,
+      ],
     },
     {
       id: 'gestures',
@@ -890,36 +921,43 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
     {
       id: 'format',
       items: [
-        <FormatMenuTrigger key="format" editor={editor} engine={engine} />
-      ]
-    }
+        <FormatMenuTrigger key="format" editor={editor} engine={engine} />,
+      ],
+    },
   ];
 
   const layoutWidth = fullscreenToolOnly && availableWidth !== undefined
     ? availableWidth
     : containerWidth;
   const activeToolGroupId: ToolbarGroupId =
-    activeTool === 'laser' ? 'laser' :
+    activeTool === 'highlighter' ? 'highlighter' :
+    activeTool === 'marker' ? 'marker' :
     activeTool === 'pencil' ? 'pencil' :
-    isConfigurableDrawingTool(activeTool) || activeTool === 'eraser' || activeTool === 'text' ? 'primary' :
-    activeTool === 'select' ? 'select' :
-    activeTool === 'hand' ? 'hand' :
+    activeTool === 'laser' ? 'laser' :
+    activeTool === 'pen' || activeTool === 'eraser' || activeTool === 'hand' || activeTool === 'select' || activeTool === 'text' ? 'core' :
     'shapes';
   const mobileQuickTools = resolveMobileQuickTools(containerWidth);
-  const baseLayout: ReturnType<typeof resolveToolbarLayout> = compactTools
-    ? { visible: [] as ToolbarGroupId[], overflow: TOOLBAR_GROUP_ORDER.filter(group => group === 'primary' || !mobileQuickTools.includes(group as typeof mobileQuickTools[number])), compact: true }
+  const baseLayout: ReturnType<typeof resolveToolbarLayout> = usePhoneToolOrder
+    ? {
+        visible: [] as ToolbarGroupId[],
+        overflow: MOBILE_DOCK_GROUP_ORDER.filter(
+          group => group !== 'core' && !(group === 'history' && mobileQuickTools.includes('history')),
+        ),
+        compact: true,
+      }
     : fullscreenToolOnly
     ? resolveFullscreenToolbarLayout(layoutWidth, activeToolGroupId)
     : resolveToolbarLayout(layoutWidth, activeToolGroupId);
   const ownsTextFormatting = activeTool === 'text' && Boolean(resolveFormattingEditor(editor, engine));
   const layout = { ...baseLayout, visible: baseLayout.visible.filter(group => group !== 'format' || !ownsTextFormatting), overflow: baseLayout.overflow.filter(group => group !== 'format' || !ownsTextFormatting) };
   const groupById = new Map(toolGroups.map(group => [group.id, group]));
-  // Compact tools follow the available width; Hand always stays direct.
   const activeToolInOverflow = layout.overflow.includes(activeToolGroupId)
+    || (toolState.handwritingToTextEnabled && layout.overflow.includes('handwriting'))
     || (toolState.rulerEnabled && layout.overflow.includes('ruler'));
-  const showInlineWritingPresets = isConfigurableDrawingTool(activeTool)
-    && !toolState.handwritingToTextEnabled
-    && layout.visible.includes('primary');
+  const showInlineWritingPresets = shouldShowInlineWritingPresets(
+    activeTool,
+    toolState.handwritingToTextEnabled,
+  );
   const showHandwritingSettings = !compactTools && toolState.handwritingToTextEnabled
     && toolState.mode === 'draw'
     && (toolState.drawingTool === 'pen' || toolState.drawingTool === 'pencil');
@@ -940,6 +978,7 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
         onClose={() => setShowPopup(false)}
         anchorRef={toolbarRef}
         placement="bottom-start"
+        asSheet={viewportTier === 'phone'}
       >
         <DrawingToolPopup
           toolName={activeTool}
@@ -1058,21 +1097,17 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
         />
       </OverlayManager>
 
-      <div ref={toolbarRef} className={`pointer-events-auto flex items-center justify-center gap-1 text-panvas-text-primary max-[599px]:gap-0.5 ${compactTools ? 'panvas-compact-toolbar' : ''} ${embedded ? 'px-1 py-1' : 'panvas-toolbar-surface panvas-floating-surface px-3 py-2 max-[599px]:px-1.5 max-[599px]:py-1'}`}>
-        {compactTools && <>
+      <div ref={toolbarRef} className={`pointer-events-auto flex items-center justify-center gap-1 text-panvas-text-primary max-[599px]:gap-0.5 ${usePhoneToolOrder ? 'panvas-compact-toolbar' : compactTools ? 'panvas-tablet-dock-toolbar' : ''} ${embedded ? 'px-1 py-1' : 'panvas-toolbar-surface panvas-floating-surface px-3 py-2 max-[599px]:px-1.5 max-[599px]:py-1'}`}>
+        {usePhoneToolOrder && <>
+          {groupById.get('core')?.items}
           {mobileQuickTools.includes('history') && groupById.get('history')?.items}
-          <ToolButton icon={<ToolGlyph tool={isConfigurableDrawingTool(activeTool) ? activeTool : 'pen'} color={getActiveToolColor(isConfigurableDrawingTool(activeTool) ? activeTool : 'pen', toolSettings)} />} active={isConfigurableDrawingTool(activeTool)} onClick={() => handleToolClick(isConfigurableDrawingTool(activeTool) ? activeTool : 'pen')} tooltip="Pen and writing settings" hasPopup />
-          {mobileQuickTools.includes('select') && groupById.get('select')?.items}
-          {groupById.get('hand')?.items}
-          {mobileQuickTools.includes('eraser') && <ToolButton icon={<Eraser size={18} />} active={activeTool === 'eraser'} onClick={() => handleToolClick('eraser')} tooltip="Eraser (E)" />}
-          {mobileQuickTools.includes('text') && <ToolButton icon={<Type size={18} />} active={activeTool === 'text'} onClick={() => handleToolClick('text')} tooltip="Text (T)" />}
         </>}
 
         {layout.visible.map((groupId, index) => (
           <React.Fragment key={groupId}>
             {groupId === 'active-tool' ? (
               <ToolButton
-                icon={<ToolGlyph tool={activeTool} color={getActiveToolColor(activeTool, toolSettings)} />}
+                icon={<ToolGlyph tool={activeTool} color={getActiveToolColor(activeTool, toolSettings)} active />}
                 active
                 hasPopup={isConfigurableDrawingTool(activeTool) || activeTool === 'eraser' || activeTool === 'laser' || isShapeTool(activeTool)}
                 onClick={() => {
@@ -1093,7 +1128,7 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
 
         {(layout.overflow.length > 0 || overflowActions) && (
           <>
-            {!compactTools && <Divider />}
+            {!usePhoneToolOrder && <Divider />}
             <button
               ref={overflowAnchorRef}
               onMouseDown={(e) => e.preventDefault()}
@@ -1175,9 +1210,9 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
                       </button>
                     ) : (
                       <div>
-                      {(isPhone || inMobileDock) && <div className="px-2 pb-1 text-xs font-medium text-panvas-text-secondary">{({ history: 'History', handwriting: 'Handwriting to text', primary: 'Writing tools', pencil: 'Pencil', select: 'Selection', hand: 'Move around the page', image: 'Insert image or sticky note', shapes: 'Shapes', ruler: 'Ruler', laser: 'Presentation pointer', format: 'Formatting' } as Record<string, string>)[groupId]}</div>}
+                      {(isPhone || inMobileDock) && <div className="px-2 pb-1 text-xs font-medium text-panvas-text-secondary">{({ core: 'Core tools', history: 'History', highlighter: 'Highlighter', marker: 'Marker', pencil: 'Pencil', handwriting: 'Handwriting to text', image: 'Insert image or sticky note', shapes: 'Shapes', ruler: 'Ruler', laser: 'Presentation pointer', format: 'Formatting' } as Record<string, string>)[groupId]}</div>}
                       <div className="flex items-center justify-center gap-1 max-[1023px]:flex-wrap max-[1023px]:justify-start">
-                        {groupById.get(groupId)?.items.filter(item => !(layout.visible.includes('active-tool') && groupId === 'primary' && React.isValidElement(item) && item.key === activeTool))}
+                        {groupById.get(groupId)?.items.filter(item => !(layout.visible.includes('active-tool') && groupId === 'core' && React.isValidElement(item) && item.key === activeTool))}
                       </div>
                       </div>
                     )}
@@ -1204,6 +1239,7 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
             onColor={value => updateSetting('color', value)}
             onThickness={value => updateSetting('thickness', value)}
             onPalette={() => setShowPopup(true)}
+            showToolChip={usePhoneToolOrder && activeTool !== 'pen'}
           />
         </div>
       )}
@@ -1577,10 +1613,17 @@ function DrawingToolPopup({ toolName, settings, onUpdate, onClose, onOpenGesture
   const toolLabel = toolName.charAt(0).toUpperCase() + toolName.slice(1);
 
   return (
-    <section role="dialog" aria-label={`${toolLabel} settings`} className="w-[min(26.25rem,calc(100vw-1.5rem))] overflow-y-auto rounded-2xl border border-panvas-border-strong bg-panvas-bg-primary text-panvas-text-primary shadow-2xl max-[599px]:max-h-[min(400px,calc(100dvh-8rem))]">
+    <section role="dialog" aria-label={`${toolLabel} settings`} className="w-[min(26.25rem,calc(100vw-1.5rem))] max-h-[min(34rem,calc(100dvh-6rem))] overflow-y-auto rounded-2xl border border-panvas-border-strong bg-panvas-bg-primary text-panvas-text-primary shadow-2xl max-[599px]:max-h-[min(400px,calc(100dvh-8rem))]">
       {/* Header */}
       <div className="flex items-center justify-between px-4 py-3 border-b border-panvas-border-subtle bg-panvas-bg-secondary/50">
-        <span className="text-sm font-semibold text-panvas-text-primary">{toolLabel} Settings</span>
+        <div className="flex items-center gap-2">
+          {isConfigurableToolName(toolName) && (
+            <span className="grid h-7 w-7 place-items-center rounded-lg border border-panvas-border-subtle bg-panvas-bg-primary text-panvas-text-primary">
+              <WritingToolIcon tool={toolName} size={17} color={settings.color} active />
+            </span>
+          )}
+          <span className="text-sm font-semibold text-panvas-text-primary">{toolLabel} Settings</span>
+        </div>
         <button type="button" onClick={onClose} className="text-panvas-text-secondary hover:text-panvas-text-primary transition-colors" aria-label={`Close ${toolLabel} settings`} title={`Close ${toolLabel} settings`}>
           <X size={14} />
         </button>
@@ -1877,21 +1920,25 @@ function ColorPaletteControl({ label, color, onColor }: {
           className="panvas-ink-palette h-6 w-6 cursor-pointer rounded border-0 p-0"
         />
       </div>
-      <div className="panvas-ink-palette grid grid-cols-4 gap-1.5">
+      <div className="panvas-ink-palette grid grid-cols-4 gap-2">
         {DEFAULT_COLORS.map(preset => (
           <button
             key={preset}
             type="button"
             onClick={() => onColor(preset)}
-            className={`h-7 w-7 rounded-full border-2 transition-transform hover:scale-110 focus-ring ${
+            className={`panvas-color-swatch relative inline-flex h-9 w-9 shrink-0 aspect-square items-center justify-center rounded-full border-2 transition-transform hover:scale-105 active:scale-95 focus-ring ${
               color.toLowerCase() === preset.toLowerCase()
-                ? 'scale-110 border-panvas-accent-blue ring-2 ring-panvas-accent-blue/30'
-                : 'border-panvas-border-strong hover:border-panvas-text-primary'
+                ? 'border-panvas-accent-blue bg-panvas-accent-blue/10 ring-2 ring-panvas-accent-blue/30'
+                : 'border-transparent hover:border-panvas-border-default'
             }`}
-            style={{ backgroundColor: preset }}
             title={`${label} color ${preset}`}
             aria-label={`${label} color ${preset}`}
-          />
+          >
+            <span
+              className="h-6 w-6 rounded-full border border-panvas-border-strong shadow-sm"
+              style={{ backgroundColor: preset }}
+            />
+          </button>
         ))}
       </div>
     </div>
@@ -2311,6 +2358,7 @@ function WritingPresetStrip({
   onColor,
   onThickness,
   onPalette,
+  showToolChip = false,
 }: {
   tool: DrawingTool;
   settings: ToolSettings;
@@ -2318,12 +2366,25 @@ function WritingPresetStrip({
   onColor: (value: string) => void;
   onThickness: (value: number) => void;
   onPalette: () => void;
+  showToolChip?: boolean;
 }) {
   return (
     <div
-      className="panvas-floating-surface panvas-toolbar-surface flex h-10 shrink-0 items-center gap-1 px-2 max-[599px]:h-9 max-[599px]:gap-0.5 max-[599px]:px-1.5"
+      className="panvas-floating-surface panvas-toolbar-surface panvas-writing-preset-strip flex min-h-10 shrink-0 items-center gap-1 py-1 px-2 max-[599px]:min-h-9 max-[599px]:gap-0.5 max-[599px]:py-1 max-[599px]:px-1.5"
       aria-label={`${ACTIVE_TOOL_LABELS[tool]} quick presets`}
     >
+      {showToolChip && (
+        <>
+          <span
+            className="inline-flex h-7 shrink-0 items-center justify-center rounded-md border border-panvas-border-subtle bg-panvas-bg-secondary/80 px-1.5 text-panvas-text-primary"
+            title={`Active tool: ${ACTIVE_TOOL_LABELS[tool]}`}
+            aria-label={`Active tool: ${ACTIVE_TOOL_LABELS[tool]}`}
+          >
+            <WritingToolIcon tool={tool} size={14} color={settings.color} active />
+          </span>
+          <Divider />
+        </>
+      )}
       <WritingPresetControls
         label={ACTIVE_TOOL_LABELS[tool]}
         settings={settings}
@@ -2356,24 +2417,28 @@ function WritingPresetControls({
 }) {
   return (
     <>
-      <div className="flex shrink-0 items-center gap-1" role="group" aria-label={`${label} colors`}>
+      <div className="flex shrink-0 items-center gap-1 max-[599px]:gap-0.5" role="group" aria-label={`${label} colors`}>
         {recentColors.slice(0, 5).map(color => (
           <button
             key={color}
             type="button"
             onMouseDown={event => event.preventDefault()}
             onClick={() => onColor(color)}
-            className={`panvas-toolbar-swatch h-4 w-4 rounded-full border border-panvas-border-strong transition-transform hover:scale-110 focus-ring ${settings.color.toLowerCase() === color.toLowerCase() ? 'ring-2 ring-panvas-accent-blue ring-offset-1 ring-offset-panvas-bg-primary' : ''}`}
-            style={{ backgroundColor: color }}
+            className={`panvas-toolbar-swatch relative inline-flex h-7 w-7 shrink-0 aspect-square items-center justify-center rounded-full transition-transform duration-150 ease-out hover:scale-105 active:scale-[0.97] focus-ring ${settings.color.toLowerCase() === color.toLowerCase() ? 'ring-2 ring-panvas-accent-blue bg-panvas-accent-blue/10' : ''}`}
             title={`${label} color ${color}`}
             aria-label={`${label} color ${color}`}
-          />
+          >
+            <span
+              className="h-4 w-4 rounded-full border border-panvas-border-strong shadow-sm"
+              style={{ backgroundColor: color }}
+            />
+          </button>
         ))}
         <button
           type="button"
           onMouseDown={event => event.preventDefault()}
           onClick={onPalette}
-          className="panvas-preset-control flex h-7 w-7 items-center justify-center rounded-md text-panvas-text-secondary hover:bg-panvas-bg-hover hover:text-panvas-text-primary focus-ring"
+          className="panvas-preset-control flex h-7 w-7 items-center justify-center rounded-md text-panvas-text-secondary transition-colors active:scale-[0.97] hover:bg-panvas-bg-hover hover:text-panvas-text-primary focus-ring"
           title={`Open ${label} palette`}
           aria-label={`Open ${label} palette`}
         >
@@ -2388,7 +2453,7 @@ function WritingPresetControls({
             onMouseDown={event => event.preventDefault()}
             onClick={() => onThickness(thickness)}
             aria-pressed={Math.abs(settings.thickness - thickness) < 0.01}
-            className={`panvas-preset-control flex h-7 w-6 items-center justify-center rounded-md text-panvas-text-secondary transition-colors hover:bg-panvas-bg-hover focus-ring ${Math.abs(settings.thickness - thickness) < 0.01 ? 'bg-panvas-bg-hover text-panvas-text-primary' : ''}`}
+            className={`panvas-preset-control flex h-7 w-6 items-center justify-center rounded-md text-panvas-text-secondary transition-colors active:scale-[0.97] hover:bg-panvas-bg-hover focus-ring ${Math.abs(settings.thickness - thickness) < 0.01 ? 'bg-panvas-bg-hover text-panvas-text-primary' : ''}`}
             title={`${label} thickness ${thickness}`}
             aria-label={`${label} thickness ${thickness}`}
           >
@@ -2410,10 +2475,10 @@ function ToolButton({ icon, active, onClick, tooltip, hasPopup, disabled }: { ic
       title={tooltip}
       aria-label={tooltip}
       aria-pressed={active}
-      className={`panvas-tool-control relative flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-xl p-2 transition-all duration-150 focus-ring max-[599px]:h-9 max-[599px]:w-9 max-[599px]:rounded-lg max-[599px]:p-1.5 ${
+      className={`panvas-tool-control relative flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-xl p-2 transition-[background-color,color,transform,box-shadow] duration-150 ease-out active:scale-[0.97] focus-ring max-[599px]:h-9 max-[599px]:w-9 max-[599px]:rounded-lg max-[599px]:p-1.5 ${
         active
           ? 'bg-panvas-accent-blue/10 text-panvas-accent-blue font-bold shadow-sm ring-1 ring-panvas-accent-blue/50'
-          : 'text-panvas-text-secondary hover:bg-panvas-bg-hover hover:text-panvas-text-primary active:scale-95'
+          : 'text-panvas-text-secondary hover:bg-panvas-bg-hover hover:text-panvas-text-primary'
       }`}
     >
       <div className="pointer-events-none flex items-center justify-center w-full h-full">

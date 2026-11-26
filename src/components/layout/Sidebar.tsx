@@ -162,7 +162,6 @@ export function Sidebar() {
       showToast(`Imported ${file.name}`, 'success');
     } catch (err: any) {
       console.error(err);
-      showToast(`Failed to import PDF: ${err.message}`, 'error');
       const cleanMsg = typeof err?.message === 'string' && !err.message.includes('\\') && !err.message.includes('/') && err.message.length < 80
         ? err.message
         : 'Please check that the file is valid and accessible.';

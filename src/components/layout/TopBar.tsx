@@ -90,9 +90,10 @@ const TopBarBreadcrumbs = React.memo(function TopBarBreadcrumbs({ navigate }: { 
   }
 
   return (
-    <nav aria-label="Breadcrumb" className="min-w-0 items-center gap-1.5 text-xs text-panvas-text-secondary hidden md:flex">
-      <ChevronRight size={13} className="flex-shrink-0 text-panvas-text-tertiary" />
+    <nav aria-label="Breadcrumb" className="min-w-0 overflow-hidden items-center gap-1.5 text-xs text-panvas-text-secondary hidden lg:flex">
+      <ChevronRight size={13} className={`${breadcrumbs.length > 0 ? 'hidden xl:block ' : ''}flex-shrink-0 text-panvas-text-tertiary`} />
       <button
+        type="button"
         onClick={() => {
           setActiveCanvas(null);
           setActivePage(null);
@@ -100,16 +101,17 @@ const TopBarBreadcrumbs = React.memo(function TopBarBreadcrumbs({ navigate }: { 
           navigateToLibraryView('library');
           navigate('/app/library');
         }}
-        className="max-w-20 lg:max-w-28 xl:max-w-36 truncate rounded px-1 py-0.5 hover:text-panvas-text-primary focus-ring"
+        className={`${breadcrumbs.length > 0 ? 'hidden xl:inline-flex ' : 'inline-flex '}min-w-0 max-w-28 xl:max-w-36 truncate rounded px-1 py-0.5 hover:text-panvas-text-primary focus-ring`}
         style={noDragStyle}
       >
         {currentWorkspace?.name ?? 'Library'}
       </button>
       {breadcrumbs.map((crumb, index) => {
         const isLast = index === breadcrumbs.length - 1;
+        const isTrailingTwo = index >= breadcrumbs.length - 2;
         return (
           <React.Fragment key={crumb.id}>
-            <ChevronRight size={13} className="flex-shrink-0 text-panvas-text-tertiary" />
+            <ChevronRight size={13} className={`${isTrailingTwo ? 'block' : 'hidden xl:block'} flex-shrink-0 text-panvas-text-tertiary`} />
             <button
               type="button"
               onClick={() => {
@@ -119,7 +121,7 @@ const TopBarBreadcrumbs = React.memo(function TopBarBreadcrumbs({ navigate }: { 
                 else if (crumb.type === 'canvas') setActiveCanvas(crumb.id);
                 navigate('/app');
               }}
-              className={`max-w-24 lg:max-w-32 xl:max-w-44 truncate rounded px-1 py-0.5 text-left ${isLast ? 'font-medium text-panvas-text-primary cursor-default' : 'hover:text-panvas-text-primary focus-ring'}`}
+              className={`${isTrailingTwo ? 'inline-flex' : 'hidden xl:inline-flex'} min-w-0 max-w-28 xl:max-w-44 truncate rounded px-1 py-0.5 text-left ${isLast ? 'font-medium text-panvas-text-primary cursor-default' : 'hover:text-panvas-text-primary focus-ring'}`}
               style={noDragStyle}
             >
               {crumb.name}
@@ -193,11 +195,11 @@ export function TopBar() {
 
   return (
     <header
-      className="panvas-topbar panvas-layer-toolbar flex-shrink-0 relative flex items-center justify-between px-3 bg-panvas-bg-primary text-panvas-text-primary border-b border-panvas-border-subtle select-none h-11"
+      className="panvas-topbar panvas-layer-toolbar flex-shrink-0 relative flex w-full max-w-full overflow-hidden items-center justify-between px-3 bg-panvas-bg-primary text-panvas-text-primary border-b border-panvas-border-subtle select-none h-11"
       style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}
     >
       {/* LEFT ZONE: Sidebar toggle, Logo, Breadcrumbs. Container stays draggable; only leaf controls are no-drag. */}
-      <div className="flex min-w-0 flex-1 items-center gap-2.5">
+      <div className="flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden">
         <IconButton
           label={isSidebarOpen ? 'Hide library' : 'Show library'}
           onClick={toggleSidebar}

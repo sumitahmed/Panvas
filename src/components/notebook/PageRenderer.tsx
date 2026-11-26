@@ -298,7 +298,7 @@ const PageBackground = React.memo<PageBackgroundProps>(({
       const subPageText = pageNumberText
         ? (count > 1 ? `${pageNumberText} (Sheet ${index + 1}/${count})` : pageNumberText)
         : (count > 1 ? `Sheet ${index + 1}/${count}` : undefined);
-      return <div key={index} data-document-sheet={index + 1} className="absolute" style={{ top: index * stride - logicalBase, width, height: sheetHeight }}>
+      return <div key={index} data-document-sheet={index + 1} className="absolute" style={{ top: index * stride - logicalBase, width, height: sheetHeight, contain: 'layout style' }}>
         <PageRenderer id={`${id}-sheet-${index + 1}`} width={width} height={sheetHeight} properties={{ ...properties, layoutMode: 'freeform', layoutExtent: undefined }} pageNumberText={subPageText} />
       </div>;
     })}</>;
@@ -411,6 +411,8 @@ const PageRendererComponent: React.FC<PageRendererProps> = ({ id, width, height,
         width: `${width}px`,
         height: `${height}px`,
         backgroundColor: paged ? 'transparent' : effectiveBgColor,
+        contain: 'layout style',
+        ...(!editable && !id.includes('-sheet-') ? { contentVisibility: 'auto' as const, containIntrinsicSize: `${width}px ${height}px` } : {}),
       }}
     >
       <PageBackground

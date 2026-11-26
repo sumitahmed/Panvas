@@ -1,4 +1,5 @@
 import React from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { BookOpen, Columns2, MousePointer2, Pencil, Presentation, Rows2, X } from 'lucide-react';
 import { useLayoutStore, type PaneLayoutMode } from '@/stores/layoutStore';
 import { useWorkspaceStore } from '@/stores/workspaceStore';
@@ -12,8 +13,22 @@ const layouts: Array<{ value: PaneLayoutMode; label: string }> = [
 
 /** The contextual view section is shared by notebook and PDF inspectors. */
 export function WorkspaceViewInspector() {
-  const { workspaceViewMode, setWorkspaceViewMode, paneLayout, setPaneLayout, secondaryPageId, setSecondaryPageId, laserMode, setLaserMode } = useLayoutStore();
-  const { activePageId, notebookPages, notebooks, notebookSections } = useWorkspaceStore();
+  const { workspaceViewMode, setWorkspaceViewMode, paneLayout, setPaneLayout, secondaryPageId, setSecondaryPageId, laserMode, setLaserMode } = useLayoutStore(useShallow(s => ({
+    workspaceViewMode: s.workspaceViewMode,
+    setWorkspaceViewMode: s.setWorkspaceViewMode,
+    paneLayout: s.paneLayout,
+    setPaneLayout: s.setPaneLayout,
+    secondaryPageId: s.secondaryPageId,
+    setSecondaryPageId: s.setSecondaryPageId,
+    laserMode: s.laserMode,
+    setLaserMode: s.setLaserMode,
+  })));
+  const { activePageId, notebookPages, notebooks, notebookSections } = useWorkspaceStore(useShallow(s => ({
+    activePageId: s.activePageId,
+    notebookPages: s.notebookPages,
+    notebooks: s.notebooks,
+    notebookSections: s.notebookSections,
+  })));
   const pages = notebookPages.filter(page => !page.deletedAt);
   const isSplit = paneLayout === 'vertical-split' || paneLayout === 'horizontal-split';
 

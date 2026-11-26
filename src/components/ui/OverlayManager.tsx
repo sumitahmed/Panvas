@@ -15,6 +15,7 @@ interface OverlayManagerProps {
   placement?: 'bottom-start' | 'bottom-end' | 'top-start' | 'top-end';
   offset?: { x: number; y: number };
   asSheet?: boolean;
+  sheetTitle?: string;
   exclusiveGroup?: 'documentation';
   zIndex?: number;
 }
@@ -43,6 +44,7 @@ export function OverlayManager({
   placement = 'bottom-start',
   offset = { x: 0, y: 4 },
   asSheet = false,
+  sheetTitle,
   exclusiveGroup,
   zIndex = 60,
 }: OverlayManagerProps) {
@@ -73,6 +75,10 @@ export function OverlayManager({
   useLayoutEffect(() => {
     if (!isOpen) return;
 
+    let rafId: number | null = null;
+    let lastWrittenMaxWidth = -1;
+    let lastWrittenMaxHeight = -1;
+
     const updatePosition = () => {
       const anchor = anchorRef.current;
       const overlay = overlayRef.current;
@@ -95,7 +101,10 @@ export function OverlayManager({
       // Sheets span the visual viewport edge to edge; anchored panels clamp
       // beside their trigger.
       const maxWidth = shouldUseSheet ? Math.max(0, viewportWidth) : Math.max(0, viewportRight - viewportLeft);
-      overlay.style.maxWidth = `${maxWidth}px`;
+      if (Math.abs(lastWrittenMaxWidth - maxWidth) >= 0.5) {
+        overlay.style.maxWidth = `${maxWidth}px`;
+        lastWrittenMaxWidth = maxWidth;
+      }
       const overlayRect = overlay.getBoundingClientRect();
       const content = overlay.firstElementChild as HTMLElement | null;
       const naturalHeight = Math.max(overlay.scrollHeight, content ? content.scrollHeight + content.offsetHeight - content.clientHeight : 0);
@@ -110,8 +119,11 @@ export function OverlayManager({
       const maxHeight = shouldUseSheet ? Math.max(0, viewportBottom - viewportTop) : shouldOpenBelow ? spaceBelow : spaceAbove;
       // Constrain the rendered panel itself before positioning it. Clamping
       // only the positioning math leaves tall children behind the tool dock.
-      overlay.style.maxHeight = `${maxHeight}px`;
-      overlay.style.setProperty('--panvas-overlay-max-height', `${maxHeight}px`);
+      if (Math.abs(lastWrittenMaxHeight - maxHeight) >= 0.5) {
+        overlay.style.maxHeight = `${maxHeight}px`;
+        overlay.style.setProperty('--panvas-overlay-max-height', `${maxHeight}px`);
+        lastWrittenMaxHeight = maxHeight;
+      }
       const overlayHeight = overlay.getBoundingClientRect().height;
       const top = shouldUseSheet ? viewportBottom - overlayHeight : shouldOpenBelow ? anchorBottom + offset.y : anchorTop - overlayHeight - offset.y;
 
@@ -120,11 +132,24 @@ export function OverlayManager({
       const left = shouldUseSheet
         ? (viewport?.offsetLeft ?? 0)
         : Math.max(viewportLeft, Math.min(preferredLeft, viewportRight - overlayRect.width));
-      setPosition(previous => previous.top === top && previous.left === left && previous.maxWidth === maxWidth && previous.maxHeight === maxHeight ? previous : { top, left, maxWidth, maxHeight });
+      setPosition(previous => (
+        Math.abs(previous.top - top) < 0.5
+        && Math.abs(previous.left - left) < 0.5
+        && Math.abs(previous.maxWidth - maxWidth) < 0.5
+        && Math.abs(previous.maxHeight - maxHeight) < 0.5
+      ) ? previous : { top, left, maxWidth, maxHeight });
+    };
+
+    const scheduleUpdate = () => {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        updatePosition();
+      });
     };
 
     updatePosition();
-    const resizeObserver = new ResizeObserver(updatePosition);
+    const resizeObserver = new ResizeObserver(scheduleUpdate);
     if (overlayRef.current) resizeObserver.observe(overlayRef.current);
     if (anchorRef.current) resizeObserver.observe(anchorRef.current);
     const dock = document.querySelector('.panvas-mobile-tool-dock');
@@ -132,20 +157,21 @@ export function OverlayManager({
     const onScroll = (event: Event) => {
       // Internal menu scrolling must not reposition its own panel.
       if (event.target instanceof Node && overlayRef.current?.contains(event.target)) return;
-      updatePosition();
+      scheduleUpdate();
     };
-    window.addEventListener('resize', updatePosition);
-    window.addEventListener('scroll', onScroll, true);
-    window.visualViewport?.addEventListener('resize', updatePosition);
-    window.visualViewport?.addEventListener('scroll', updatePosition);
-    if (anchorRect) document.addEventListener('selectionchange', updatePosition);
+    window.addEventListener('resize', scheduleUpdate, { passive: true });
+    window.addEventListener('scroll', onScroll, { capture: true, passive: true });
+    window.visualViewport?.addEventListener('resize', scheduleUpdate, { passive: true });
+    window.visualViewport?.addEventListener('scroll', scheduleUpdate, { passive: true });
+    if (anchorRect) document.addEventListener('selectionchange', scheduleUpdate);
 
     return () => {
-      window.removeEventListener('resize', updatePosition);
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', scheduleUpdate);
       window.removeEventListener('scroll', onScroll, true);
-      window.visualViewport?.removeEventListener('resize', updatePosition);
-      window.visualViewport?.removeEventListener('scroll', updatePosition);
-      if (anchorRect) document.removeEventListener('selectionchange', updatePosition);
+      window.visualViewport?.removeEventListener('resize', scheduleUpdate);
+      window.visualViewport?.removeEventListener('scroll', scheduleUpdate);
+      if (anchorRect) document.removeEventListener('selectionchange', scheduleUpdate);
       resizeObserver.disconnect();
     };
   }, [isOpen, anchorRef, anchorRect, boundaryRect, placement, offset.x, offset.y, shouldUseSheet]);
@@ -153,7 +179,7 @@ export function OverlayManager({
   useEffect(() => {
     if (!isOpen) return;
 
-    const handleClickOutside = (e: MouseEvent) => {
+    const handleClickOutside = (e: MouseEvent | PointerEvent) => {
       if (
         overlayRef.current &&
         !overlayRef.current.contains(e.target as Node) &&
@@ -178,9 +204,11 @@ export function OverlayManager({
       }
     };
 
+    document.addEventListener('pointerdown', handleClickOutside);
     document.addEventListener('mousedown', handleClickOutside);
     document.addEventListener('keydown', handleKeyDown);
     return () => {
+      document.removeEventListener('pointerdown', handleClickOutside);
       document.removeEventListener('mousedown', handleClickOutside);
       document.removeEventListener('keydown', handleKeyDown);
     };
@@ -193,6 +221,7 @@ export function OverlayManager({
       ref={overlayRef}
       data-panvas-overlay-id={overlayId}
       data-panvas-overlay-parent={parentOverlayId ?? undefined}
+      data-overlay-mode={shouldUseSheet ? 'sheet' : 'popover'}
       className={`panvas-overlay panvas-anchored-overlay fixed overflow-auto overscroll-contain ${shouldUseSheet ? 'panvas-mobile-sheet' : ''}`}
       style={{
         top: position.top,
@@ -205,7 +234,15 @@ export function OverlayManager({
       }}
     >
       <ParentOverlayContext.Provider value={overlayId}>
-        {shouldUseSheet && <button type="button" onClick={onClose} className="panvas-sheet-close" aria-label="Close panel">Done</button>}
+        {shouldUseSheet && (
+          <div className="panvas-sheet-header flex shrink-0 items-center justify-between gap-2 border-b border-panvas-border-subtle px-3 py-1.5">
+            <div className="flex min-w-0 items-center gap-2">
+              <span aria-hidden="true" className="h-1 w-9 shrink-0 rounded-full bg-panvas-border-strong/60" />
+              {sheetTitle ? <span className="truncate text-xs font-semibold text-panvas-text-secondary">{sheetTitle}</span> : null}
+            </div>
+            <button type="button" onClick={onClose} className="panvas-sheet-close" aria-label="Close panel">Done</button>
+          </div>
+        )}
         {children}
       </ParentOverlayContext.Provider>
     </div>,

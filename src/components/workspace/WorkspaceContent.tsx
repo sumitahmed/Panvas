@@ -1,6 +1,8 @@
 import React, { Suspense, lazy, useEffect, useRef } from 'react';
 import { useLocation } from 'wouter';
+import { useShallow } from 'zustand/react/shallow';
 import { NotebookRenderer } from '@/components/notebook/NotebookRenderer';
+import { safeSetPointerCapture } from '@/components/notebook/engine/InputManager';
 import { shouldFallBackToLibrary } from '@/lib/defaultLanding';
 import { useWorkspaceStore } from '@/stores/workspaceStore';
 import { useLayoutStore } from '@/stores/layoutStore';
@@ -20,10 +22,23 @@ export function WorkspaceContent() {
     notebookPages,
     initialDocumentRestoreComplete,
     isLoading: isWorkspaceContentLoading,
-  } = useWorkspaceStore();
+  } = useWorkspaceStore(useShallow(s => ({
+    activePageId: s.activePageId,
+    activeCanvasId: s.activeCanvasId,
+    notebookPages: s.notebookPages,
+    initialDocumentRestoreComplete: s.initialDocumentRestoreComplete,
+    isLoading: s.isLoading,
+  })));
   const [location, setLocation] = useLocation();
-  const { paneLayout, splitRatio, setSplitRatio } = useLayoutStore();
-  const { isPropertiesPanelOpen, togglePropertiesPanel } = useUIStore();
+  const { paneLayout, splitRatio, setSplitRatio } = useLayoutStore(useShallow(s => ({
+    paneLayout: s.paneLayout,
+    splitRatio: s.splitRatio,
+    setSplitRatio: s.setSplitRatio,
+  })));
+  const { isPropertiesPanelOpen, togglePropertiesPanel } = useUIStore(useShallow(s => ({
+    isPropertiesPanelOpen: s.isPropertiesPanelOpen,
+    togglePropertiesPanel: s.togglePropertiesPanel,
+  })));
   const rootRef = useRef<HTMLDivElement>(null);
   const previousSplitRef = useRef(false);
   const hasNormalisedInitialSplitRef = useRef(false);
@@ -67,7 +82,7 @@ export function WorkspaceContent() {
   const beginResize = (event: React.PointerEvent<HTMLDivElement>) => {
     if (!rootRef.current) return;
     event.preventDefault();
-    event.currentTarget.setPointerCapture(event.pointerId);
+    safeSetPointerCapture(event.currentTarget, event.pointerId);
     const update = (pointerEvent: PointerEvent) => {
       const rect = rootRef.current?.getBoundingClientRect();
       if (!rect) return;

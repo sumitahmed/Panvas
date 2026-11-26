@@ -38,6 +38,7 @@ import { OverlayManager } from '@/components/ui/OverlayManager';
 import { STICKY_NOTE_RESIZE_MIN, stickyShapeBounds } from './stickyNotes';
 import { documentLayoutHistoryExtension } from './documentLayoutTransition';
 import { markTextTypingActivity } from '@/services/cloudsync/drawingActivity';
+import { safeReleasePointerCapture, safeSetPointerCapture } from './engine/InputManager';
 
 const STICKY_PALETTE_COLORS = STICKY_NOTE_COLORS.filter((color, index, colors) =>
   colors.findIndex(item => item.value === color.value) === index);
@@ -294,11 +295,24 @@ const FloatingTextEditorComponent: React.FC<FloatingTextEditorProps> = ({
       }
       setSize(prev => (prev.width === nextWidth && prev.height === nextHeight ? prev : { width: nextWidth, height: nextHeight }));
     };
+    let rafId: number | null = null;
+    let pendingHeight: number | null = null;
     const observer = new ResizeObserver((entries) => {
-      if (entries[0]) syncBounds(entries[0].contentRect.height);
+      if (!entries[0]) return;
+      pendingHeight = entries[0].contentRect.height;
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        if (pendingHeight !== null) {
+          syncBounds(pendingHeight);
+        }
+      });
     });
     observer.observe(el);
-    return () => observer.disconnect();
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      observer.disconnect();
+    };
   }, [engine, object, object.height, object.id, object.metadata?.latex, object.content, object.x, object.y, textMinHeight, size.width, stickyNote, isMathObject, scale]);
 
   const isHandTool = toolMode === 'hand';
@@ -345,7 +359,7 @@ const FloatingTextEditorComponent: React.FC<FloatingTextEditorProps> = ({
     }
 
     const target = e.currentTarget as HTMLElement;
-    target.setPointerCapture(e.pointerId);
+    safeSetPointerCapture(target, e.pointerId);
 
     engine.selection.select(object.id, 'text');
 
@@ -375,11 +389,7 @@ const FloatingTextEditorComponent: React.FC<FloatingTextEditorProps> = ({
     };
 
     const onPointerUp = () => {
-      try {
-        target.releasePointerCapture(e.pointerId);
-      } catch {
-        // capture already released
-      }
+      safeReleasePointerCapture(target, e.pointerId);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerUp);
@@ -425,7 +435,7 @@ const FloatingTextEditorComponent: React.FC<FloatingTextEditorProps> = ({
     e.stopPropagation();
     e.preventDefault();
     const target = e.currentTarget as HTMLElement;
-    target.setPointerCapture(e.pointerId);
+    safeSetPointerCapture(target, e.pointerId);
     object.metadata = { ...(object.metadata ?? {}), userResized: true };
 
     const startClientX = e.clientX;
@@ -513,11 +523,7 @@ const FloatingTextEditorComponent: React.FC<FloatingTextEditorProps> = ({
     };
 
     const onPointerUp = () => {
-      try {
-        target.releasePointerCapture(e.pointerId);
-      } catch {
-        // capture already released
-      }
+      safeReleasePointerCapture(target, e.pointerId);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerUp);
@@ -570,7 +576,7 @@ const FloatingTextEditorComponent: React.FC<FloatingTextEditorProps> = ({
     e.preventDefault();
     e.stopPropagation();
     const target = e.currentTarget as HTMLElement;
-    target.setPointerCapture(e.pointerId);
+    safeSetPointerCapture(target, e.pointerId);
     engine.selection.select(object.id, 'text');
     const rect = surfaceRef.current?.getBoundingClientRect();
     if (!rect) return;
@@ -585,7 +591,7 @@ const FloatingTextEditorComponent: React.FC<FloatingTextEditorProps> = ({
       setStickyRevision(revision => revision + 1);
     };
     const onPointerUp = () => {
-      try { target.releasePointerCapture(e.pointerId); } catch { /* capture already released */ }
+      safeReleasePointerCapture(target, e.pointerId);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerUp);

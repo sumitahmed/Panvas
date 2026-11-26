@@ -1,11 +1,36 @@
 import React from 'react';
 import { PanelLeft, PanelRight, Maximize2, Minimize2 } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import { useUIStore } from '@/stores/uiStore';
 import { useLayoutStore } from '@/stores/layoutStore';
 
 export const NotebookWorkspaceControls: React.FC<{ focusOnly?: boolean; embedded?: boolean; showLabel?: boolean }> = ({ focusOnly = false, embedded = false, showLabel = false }) => {
-  const { notebookModeLevel, setNotebookModeLevel, toggleNotebookPane, isNotebookPaneVisible, previousPanelState, setPreviousPanelState } = useLayoutStore();
-  const { isSidebarOpen, toggleSidebar, togglePropertiesPanel, isPropertiesPanelOpen } = useUIStore();
+  const {
+    notebookModeLevel,
+    setNotebookModeLevel,
+    toggleNotebookPane,
+    isNotebookPaneVisible,
+    previousPanelState,
+    setPreviousPanelState,
+  } = useLayoutStore(useShallow(state => ({
+    notebookModeLevel: state.notebookModeLevel,
+    setNotebookModeLevel: state.setNotebookModeLevel,
+    toggleNotebookPane: state.toggleNotebookPane,
+    isNotebookPaneVisible: state.isNotebookPaneVisible,
+    previousPanelState: state.previousPanelState,
+    setPreviousPanelState: state.setPreviousPanelState,
+  })));
+  const {
+    isSidebarOpen,
+    toggleSidebar,
+    togglePropertiesPanel,
+    isPropertiesPanelOpen,
+  } = useUIStore(useShallow(state => ({
+    isSidebarOpen: state.isSidebarOpen,
+    toggleSidebar: state.toggleSidebar,
+    togglePropertiesPanel: state.togglePropertiesPanel,
+    isPropertiesPanelOpen: state.isPropertiesPanelOpen,
+  })));
 
   const handleToggleLeftPanel = () => {
     if (notebookModeLevel === 0) {

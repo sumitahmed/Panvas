@@ -119,7 +119,7 @@ const InactivePagePreviewComponent: React.FC<InactivePagePreviewProps> = ({
 
     drawing.redraw();
     if (generation !== renderGenerationRef.current) {
-      drawing.detachCanvas();
+      drawing.detachCanvas(true);
       images.destroy();
       return;
     }
@@ -127,7 +127,7 @@ const InactivePagePreviewComponent: React.FC<InactivePagePreviewProps> = ({
 
     return () => {
       if (renderGenerationRef.current === generation) engineRef.current = null;
-      drawing.detachCanvas();
+      drawing.detachCanvas(true);
       images.destroy();
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -158,6 +158,9 @@ const InactivePagePreviewComponent: React.FC<InactivePagePreviewProps> = ({
   useEffect(() => {
     if (page.type !== 'pdf' || !page.pdfDataId || !canvasRef.current) return;
     let mounted = true;
+    let loadingTask: import('pdfjs-dist').PDFDocumentLoadingTask | undefined;
+    let renderTask: import('pdfjs-dist').RenderTask | undefined;
+    let loadedPage: import('pdfjs-dist').PDFPageProxy | undefined;
 
     async function loadPdf() {
       const loadStartedAt = gate0Profiler.isEnabled() ? performance.now() : 0;
@@ -170,12 +173,13 @@ const InactivePagePreviewComponent: React.FC<InactivePagePreviewProps> = ({
         // @ts-ignore
         const pdfjsWorkerUrl = (await import('pdfjs-dist/build/pdf.worker.min.mjs?url')).default;
         pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorkerUrl;
+        if (!mounted) return;
 
         // Bytes are passed directly: a blob object URL would need fetch(),
         // which is unavailable on the file:// origin of the packaged app.
         // slice(0) copies: pdf.js takes ownership of the buffer.
         const bytes = new Uint8Array(pdfFile.data.slice(0));
-        const loadingTask = pdfjsLib.getDocument({ data: bytes });
+        loadingTask = pdfjsLib.getDocument({ data: bytes });
         gate0Profiler.resource('pdfLoadingTasks', 1);
         gate0Profiler.event('pdf-loading-task-start', undefined, { pageId: page.id, focused: false });
         const doc = await loadingTask.promise;
@@ -184,7 +188,8 @@ const InactivePagePreviewComponent: React.FC<InactivePagePreviewProps> = ({
         gate0Profiler.event('pdf-document-load', loadStartedAt ? performance.now() - loadStartedAt : undefined, { pageId: page.id, focused: false });
 
         if (!mounted) {
-          loadingTask.destroy();
+          void loadingTask.destroy();
+          loadingTask = undefined;
           gate0Profiler.resource('pdfDocuments', -1);
           gate0Profiler.event('pdf-destroy', undefined, { pageId: page.id, reason: 'resolved-after-unmount' });
           return;
@@ -192,6 +197,8 @@ const InactivePagePreviewComponent: React.FC<InactivePagePreviewProps> = ({
 
         // Render first page
         const pdfPage = await doc.getPage(1);
+        loadedPage = pdfPage;
+        if (!mounted) return;
         const viewport = pdfPage.getViewport({ scale: 1.0 });
         const canvas = canvasRef.current;
         if (!canvas) return;
@@ -203,26 +210,47 @@ const InactivePagePreviewComponent: React.FC<InactivePagePreviewProps> = ({
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
 
-        canvas.width = scaledViewport.width;
-        canvas.height = scaledViewport.height;
+        canvas.width = Math.max(1, Math.floor(scaledViewport.width));
+        canvas.height = Math.max(1, Math.floor(scaledViewport.height));
 
         const renderStartedAt = gate0Profiler.isEnabled() ? performance.now() : 0;
         gate0Profiler.resource('pdfRenderTasks', 1);
-        await pdfPage.render({
+        renderTask = pdfPage.render({
           canvasContext: ctx,
           viewport: scaledViewport,
-        }).promise;
+        });
+        await renderTask.promise;
         gate0Profiler.resource('pdfRenderTasks', -1);
+        if (!mounted) return;
         const appearance = useUIStore.getState();
         if (appearance.theme === 'dark' && appearance.fullDarkView && !appearance.isPrinting) setBrightPdfPreview(isBrightDocumentCanvas(canvas));
         gate0Profiler.event('pdf-render', renderStartedAt ? performance.now() - renderStartedAt : undefined, { pageId: page.id, focused: false });
-      } catch (err) {
-        console.error('Failed to load PDF preview:', err);
+      } catch (err: any) {
+        const name = String(err?.name ?? '');
+        const isCancelled = !mounted || name === 'RenderingCancelledException' || name === 'AbortException' || name === 'PromiseCancelledException';
+        if (!isCancelled) console.error('Failed to load PDF preview:', err);
+      } finally {
+        if (loadingTask) {
+          void loadingTask.destroy();
+          loadingTask = undefined;
+        }
       }
     }
 
-    loadPdf();
-    return () => { mounted = false; };
+    void loadPdf();
+    return () => {
+      mounted = false;
+      try { renderTask?.cancel(); } catch { /* ignore */ }
+      try { loadedPage?.cleanup(); } catch { /* ignore */ }
+      if (loadingTask) {
+        void loadingTask.destroy();
+        loadingTask = undefined;
+      }
+      if (canvasRef.current) {
+        canvasRef.current.width = 0;
+        canvasRef.current.height = 0;
+      }
+    };
   }, [page.type, page.pdfDataId, width, height]);
 
   const handleTriggerActivate = () => {

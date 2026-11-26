@@ -44,8 +44,9 @@ export async function presentationImage(image: PresentationImage, theme: PanvasT
   if (theme !== 'ink') return image;
   const bytes = image.data instanceof Uint8Array ? image.data.slice().buffer : image.data.slice(0);
   const bitmap = await createImageBitmap(new Blob([bytes], { type: image.mimeType }));
+  let canvas: HTMLCanvasElement | null = null;
   try {
-    const canvas = document.createElement('canvas');
+    canvas = document.createElement('canvas');
     canvas.width = bitmap.width; canvas.height = bitmap.height;
     const context = canvas.getContext('2d');
     if (!context) throw new Error('The image export surface is unavailable.');
@@ -56,7 +57,13 @@ export async function presentationImage(image: PresentationImage, theme: PanvasT
       pixels.data[index] = r; pixels.data[index + 1] = g; pixels.data[index + 2] = b;
     }
     context.putImageData(pixels, 0, 0);
-    const png = await new Promise<Blob>((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('The image export could not be encoded.')), 'image/png'));
+    const png = await new Promise<Blob>((resolve, reject) => canvas!.toBlob(blob => blob ? resolve(blob) : reject(new Error('The image export could not be encoded.')), 'image/png'));
     return { mimeType: 'image/png', data: await png.arrayBuffer() };
-  } finally { bitmap.close(); }
+  } finally {
+    bitmap.close();
+    if (canvas) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+  }
 }

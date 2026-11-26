@@ -94,8 +94,8 @@ export function CanvasToolbar(props: CanvasToolbarProps) {
     setOpenPanel((current) => current === panel ? null : panel);
   };
 
-  return <div className="panvas-canvas-toolbar panvas-layer-toolbar absolute left-1/2 top-4 -translate-x-1/2 animate-slide-in-up max-[599px]:max-w-[calc(100vw-1rem)]">
-    <div className="relative flex items-center gap-0.5 rounded-2xl border border-panvas-border-strong bg-panvas-bg-elevated/95 p-1.5 shadow-glass backdrop-blur-xl max-[599px]:overflow-x-auto max-[599px]:scrollbar-none">
+  return <div className="panvas-canvas-toolbar panvas-layer-toolbar absolute left-1/2 top-4 -translate-x-1/2 animate-slide-in-up max-w-[calc(100%-1rem)] max-[599px]:max-w-[calc(100vw-1rem)]">
+    <div className="relative flex items-center gap-0.5 rounded-2xl border border-panvas-border-strong bg-panvas-bg-elevated/95 p-1.5 shadow-glass backdrop-blur-xl max-[1023px]:flex-wrap max-[1023px]:justify-center max-[599px]:overflow-x-auto max-[599px]:scrollbar-none">
       <ToolButton icon={<MousePointer2 size={16} />} active={snapshot.activeTool.type === 'selection'} onClick={() => setTool('selection')} label="Select (V / 1)" />
       {!isPhone && <ToolButton icon={<Hand size={16} />} active={snapshot.activeTool.type === 'hand'} onClick={() => setTool('hand')} label="Pan (Space)" />}
       <Divider />

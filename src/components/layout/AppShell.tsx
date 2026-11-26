@@ -16,6 +16,7 @@ import { useWorkspaceStore } from '@/stores/workspaceStore';
 import { useShallow } from 'zustand/react/shallow';
 import { useIsMobileViewport } from '@/hooks/useIsMobileViewport';
 import { useIsCompactTouchViewport } from '@/hooks/useIsCompactTouchViewport';
+import { useViewportTier } from '@/hooks/useViewportTier';
 import { useMobileVisualViewport } from '@/hooks/useMobileVisualViewport';
 import { useHasTouchInput } from '@/hooks/useHasTouchInput';
 import { PanvasAiHost } from '@/ai/PanvasAiHost';
@@ -39,6 +40,7 @@ export function AppShell({ children }: AppShellProps) {
   const hasTouchInput = useHasTouchInput();
   const useLibraryDrawer = useIsMobileViewport(819);
   const compactTouchViewport = useIsCompactTouchViewport();
+  const viewportTier = useViewportTier();
   useMobileVisualViewport(hasTouchInput || isMobileViewport);
 
   // Landscape phones and small touch tablets (600–1023px, coarse pointer) share
@@ -117,7 +119,7 @@ export function AppShell({ children }: AppShellProps) {
   }, [useLibraryDrawer, isSidebarOpen]);
 
   return (
-    <div data-touch-input={hasTouchInput} className="panvas-app-shell h-screen w-full min-w-0 flex flex-col overflow-hidden bg-panvas-bg-primary">
+    <div data-touch-input={hasTouchInput} data-viewport-tier={viewportTier} className="panvas-app-shell h-[100dvh] w-full min-w-0 flex flex-col overflow-hidden bg-panvas-bg-primary">
       <ConfirmDialog open={isFullDarkViewChoiceOpen} title="Enable Full Dark View?" description="Darken notebook pages and PDFs too for easier low-light reading. Your original files, page colors and ink are not changed." confirmLabel="Full Dark View" cancelLabel="Standard Dark" tone="neutral" onConfirm={() => setFullDarkView(true)} onCancel={() => setFullDarkView(false)} />
       {/* Top Bar */}
       <div className={hideAppChrome ? 'hidden' : ''}>
