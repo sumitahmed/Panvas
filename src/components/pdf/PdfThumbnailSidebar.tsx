@@ -1,10 +1,18 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { Bookmark, ChevronDown, ChevronUp, Download, ListFilter, PanelLeftClose, PanelLeftOpen, RotateCcw, RotateCw } from 'lucide-react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { Bookmark, ChevronDown, ChevronRight, ChevronUp, Download, ExternalLink, ListFilter, PanelLeftClose, PanelLeftOpen, RotateCcw, RotateCw } from 'lucide-react';
 import type { PdfPageRotation } from '@/types/notebook';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import type { NotebookEngine } from '@/components/notebook/engine/NotebookEngine';
 import { useBookmarkStore } from '@/stores/bookmarkStore';
 import { isPdfCancel } from './PdfPageRenderer';
+import {
+  buildPdfOutlineTree,
+  findActiveOutlineNodeId,
+  findOutlineAncestorIds,
+  resolvePdfDestinationPage,
+  sanitizePdfExternalUrl,
+  type PdfOutlineNode,
+} from './pdfLinksAndOutline';
 
 interface Props {
   pdfDocument: PDFDocumentProxy | null; numPages: number; currentPage: number; onPageChange: (page: number) => void;
@@ -16,11 +24,12 @@ interface Props {
 export function PdfThumbnailSidebar({ pdfDocument, numPages, currentPage, onPageChange, isSidebarOpen, setIsSidebarOpen, documentId, pageOrder, rotations = {}, onRotatePage, onExtractPage, onMovePage }: Props) {
   const [tab, setTab] = useState<'Thumbnails' | 'Outline'>('Thumbnails');
   const [bmOnly, setBmOnly] = useState(false);
-  const [outline, setOutline] = useState<any[] | null>(null);
+  const [outline, setOutline] = useState<PdfOutlineNode[] | null>(null);
+  const [expandedOutlineIds, setExpandedOutlineIds] = useState<Set<string>>(() => new Set());
   const refs = useRef(new Map<number, HTMLDivElement>());
   const scroller = useRef<HTMLDivElement>(null);
   const bookmarks = useBookmarkStore(s => (documentId ? s.bookmarks : []));
-  const bmSet = React.useMemo(() => {
+  const bmSet = useMemo(() => {
     const s = new Set<number>();
     for (const b of bookmarks) if (b.documentId === documentId && b.pageNumber) s.add(b.pageNumber);
     return s;
@@ -50,26 +59,119 @@ export function PdfThumbnailSidebar({ pdfDocument, numPages, currentPage, onPage
 
   useEffect(() => {
     let on = true;
-    if (!pdfDocument) return void setOutline(null);
-    pdfDocument.getOutline().then(d => on && setOutline(d || [])).catch(e => on && !isPdfCancel(e) && setOutline([]));
+    if (!pdfDocument) {
+      setOutline(null);
+      setExpandedOutlineIds(new Set());
+      return;
+    }
+    setOutline(null);
+    buildPdfOutlineTree(pdfDocument)
+      .then((nodes) => {
+        if (!on) return;
+        setOutline(nodes);
+        const initialExpanded = new Set<string>();
+        for (const node of nodes) {
+          if (node.items.length > 0) initialExpanded.add(node.id);
+        }
+        setExpandedOutlineIds(initialExpanded);
+      })
+      .catch((e) => {
+        if (on && !isPdfCancel(e)) setOutline([]);
+      });
     return () => { on = false; };
   }, [pdfDocument]);
+
+  const activeOutlineId = useMemo(
+    () => (outline ? findActiveOutlineNodeId(outline, currentPage) : null),
+    [outline, currentPage],
+  );
+
+  useEffect(() => {
+    if (!outline || !activeOutlineId) return;
+    const ancestors = findOutlineAncestorIds(outline, activeOutlineId);
+    if (!ancestors.length) return;
+    setExpandedOutlineIds((prev) => {
+      let changed = false;
+      const next = new Set(prev);
+      for (const id of ancestors) {
+        if (!next.has(id)) {
+          next.add(id);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [outline, activeOutlineId]);
+
+  const toggleOutlineBranch = (id: string) => {
+    setExpandedOutlineIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleOutlineClick = async (node: PdfOutlineNode) => {
+    if (typeof node.pageNumber === 'number' && node.pageNumber >= 1) {
+      onPageChange(node.pageNumber);
+      return;
+    }
+    if (pdfDocument && node.dest != null) {
+      const resolvedPage = await resolvePdfDestinationPage(pdfDocument, node.dest);
+      if (resolvedPage !== null) {
+        onPageChange(resolvedPage);
+        return;
+      }
+    }
+    if (node.url) {
+      const safeUrl = sanitizePdfExternalUrl(node.url);
+      if (safeUrl) window.open(safeUrl, '_blank', 'noopener,noreferrer');
+    }
+  };
 
   const ordered = pageOrder?.length === numPages ? pageOrder : Array.from({ length: numPages }, (_, i) => i + 1);
   const list = bmOnly ? ordered.filter(p => bmSet.has(p)) : ordered;
 
-  const renderOutline = (items: any[], lvl: number): React.ReactNode => items.map((it, i) => (
-    <div key={`${it.title}-${i}`}>
-      <button type="button" className="panvas-pdf-outline-btn" style={{ paddingLeft: 8 + lvl * 12 }} title={it.title} onClick={async () => {
-        if (!pdfDocument || !it.dest) return;
-        try {
-          const d = typeof it.dest === 'string' ? await pdfDocument.getDestination(it.dest) : it.dest;
-          if (Array.isArray(d) && d.length) onPageChange((await pdfDocument.getPageIndex(d[0])) + 1);
-        } catch {}
-      }}><span className="line-clamp-2">{it.title}</span></button>
-      {it.items?.length > 0 && renderOutline(it.items, lvl + 1)}
-    </div>
-  ));
+  const renderOutline = (items: readonly PdfOutlineNode[], lvl: number): React.ReactNode => items.map((node) => {
+    const hasChildren = node.items.length > 0;
+    const isExpanded = hasChildren && expandedOutlineIds.has(node.id);
+    const isActive = activeOutlineId === node.id;
+    return (
+      <div key={node.id} className="panvas-pdf-outline-branch">
+        <div className="panvas-pdf-outline-row" style={{ paddingLeft: 4 + lvl * 12 }}>
+          {hasChildren ? (
+            <button
+              type="button"
+              onClick={() => toggleOutlineBranch(node.id)}
+              className="panvas-pdf-outline-toggle"
+              aria-label={isExpanded ? `Collapse ${node.title}` : `Expand ${node.title}`}
+              aria-expanded={isExpanded}
+            >
+              {isExpanded ? <ChevronDown size={13} strokeWidth={1.75} /> : <ChevronRight size={13} strokeWidth={1.75} />}
+            </button>
+          ) : (
+            <span className="panvas-pdf-outline-spacer" aria-hidden="true" />
+          )}
+          <button
+            type="button"
+            className={`panvas-pdf-outline-btn ${isActive ? 'panvas-pdf-outline-btn--active bg-panvas-bg-active text-panvas-text-primary font-medium' : ''}`}
+            title={node.title}
+            aria-current={isActive ? 'location' : undefined}
+            onClick={() => void handleOutlineClick(node)}
+          >
+            <span className="panvas-pdf-outline-title line-clamp-2">{node.title}</span>
+            {node.pageNumber !== null ? (
+              <span className="panvas-pdf-outline-page tabular-nums text-panvas-text-tertiary">{node.pageNumber}</span>
+            ) : node.url ? (
+              <ExternalLink size={11} strokeWidth={1.75} className="shrink-0 self-center text-panvas-text-tertiary" aria-hidden="true" />
+            ) : null}
+          </button>
+        </div>
+        {hasChildren && isExpanded && renderOutline(node.items, lvl + 1)}
+      </div>
+    );
+  });
 
   return (
     <aside className="panvas-pdf-sidebar-aside" aria-label="PDF page thumbnails">
@@ -110,8 +212,20 @@ export function PdfThumbnailSidebar({ pdfDocument, numPages, currentPage, onPage
             })}
         </div>
       ) : (
-        <div className="panvas-pdf-outline-list">
-          {!outline ? <div className="panvas-pdf-empty-msg">Loading outline...</div> : !outline.length ? <div className="panvas-pdf-empty-msg">No document outline available.</div> : renderOutline(outline, 0)}
+        <div className="panvas-pdf-outline-list" role="tree" aria-label="Document outline">
+          {!pdfDocument ? (
+            <div className="panvas-pdf-empty-msg">
+              <p className="font-medium text-panvas-text-secondary">No outline in this PDF.</p>
+              <p className="mt-1 text-[11px] text-panvas-text-tertiary">Use Thumbnails to jump between pages.</p>
+            </div>
+          ) : !outline ? (
+            <div className="panvas-pdf-empty-msg">Loading outline...</div>
+          ) : !outline.length ? (
+            <div className="panvas-pdf-empty-msg">
+              <p className="font-medium text-panvas-text-secondary">No outline in this PDF.</p>
+              <p className="mt-1 text-[11px] text-panvas-text-tertiary">Use Thumbnails to jump between pages.</p>
+            </div>
+          ) : renderOutline(outline, 0)}
         </div>
       )}
     </aside>

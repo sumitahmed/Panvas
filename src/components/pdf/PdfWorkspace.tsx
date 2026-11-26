@@ -831,6 +831,7 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
   // A quick tap (not a scroll or pinch) on the document in reading mode asks
   // the mobile tool dock to reveal itself.
   const dockTapRef = useRef<{ pointerId: number; x: number; y: number; time: number } | null>(null);
+  const handLinkTapRef = useRef<{ pointerId: number; x: number; y: number; time: number } | null>(null);
   const handleDockTapStart = (e: React.PointerEvent) => {
     if (e.pointerType === 'touch') dockTapRef.current = { pointerId: e.pointerId, x: e.clientX, y: e.clientY, time: performance.now() };
   };
@@ -839,6 +840,23 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
     const tap = dockTapRef.current; dockTapRef.current = null;
     if (!tap || tap.pointerId !== e.pointerId) return;
     if (Math.hypot(e.clientX - tap.x, e.clientY - tap.y) <= 12 && performance.now() - tap.time <= 350) window.dispatchEvent(new CustomEvent('panvas:dock-reveal'));
+  };
+  const interactiveLinks = workspaceViewMode !== 'edit' || toolState.mode === 'hand';
+  const handleAnnoWrapPointerDown = (e: React.PointerEvent) => {
+    if (workspaceViewMode !== 'edit' || toolState.mode !== 'hand' || e.button > 0) {
+      handLinkTapRef.current = null;
+      return;
+    }
+    handLinkTapRef.current = { pointerId: e.pointerId, x: e.clientX, y: e.clientY, time: performance.now() };
+  };
+  const handleAnnoWrapPointerUp = (e: React.PointerEvent) => {
+    const tap = handLinkTapRef.current;
+    handLinkTapRef.current = null;
+    if (!tap || tap.pointerId !== e.pointerId || !interactiveLinks || workspaceViewMode !== 'edit' || toolState.mode !== 'hand') return;
+    if (Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 6 || performance.now() - tap.time > 350) return;
+    const stack = typeof document.elementsFromPoint === 'function' ? document.elementsFromPoint(e.clientX, e.clientY) : [];
+    const anchor = stack.find((el): el is HTMLElement => el instanceof HTMLElement && el.classList.contains('panvas-pdf-link-anchor'));
+    anchor?.click();
   };
 
   const handleExport = async () => {
@@ -979,12 +997,38 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
                     <LazyPdfPageContent resident={active || Math.abs(pdfPageState.pageOrder.indexOf(sourcePage) - residentOrderIndex) <= pdfResidentRadius}>
                       <div className="panvas-pdf-raster-wrap" style={pdfBox}>
                         <div className="panvas-pdf-raster-scale" style={{ width: geometry.pdf.width * rasterScale, height: geometry.pdf.height * rasterScale, transform: `scale(${s / rasterScale})` }}>
-                          <PdfPageRenderer pdfDocument={pdfDocument} pageNumber={sourcePage} scale={rasterScale} rotation={rotation} />
+                          <PdfPageRenderer
+                            pdfDocument={pdfDocument}
+                            pageNumber={sourcePage}
+                            scale={rasterScale}
+                            rotation={rotation}
+                            onNavigatePage={navigateToPage}
+                            interactiveLinks={interactiveLinks}
+                          />
                         </div>
                       </div>
                       {active && <>
-                        <div className="panvas-pdf-anno-wrap" style={{ width: geometry.visual.width, height: geometry.visual.height, transform: `scale(${s})` }}>
-                          <canvas ref={canvasRef} data-mode={toolState.mode} className="panvas-colored-content panvas-layer-canvas-decoration panvas-pdf-anno-canvas" style={{ cursor: resolveDocumentToolCursor(toolState), visibility: activeSceneReady ? 'visible' : 'hidden' }} />
+                        <div
+                          className="panvas-pdf-anno-wrap"
+                          onPointerDown={handleAnnoWrapPointerDown}
+                          onPointerUp={handleAnnoWrapPointerUp}
+                          style={{
+                            width: geometry.visual.width,
+                            height: geometry.visual.height,
+                            transform: `scale(${s})`,
+                            pointerEvents: workspaceViewMode !== 'edit' ? 'none' : undefined,
+                          }}
+                        >
+                          <canvas
+                            ref={canvasRef}
+                            data-mode={toolState.mode}
+                            className="panvas-colored-content panvas-layer-canvas-decoration panvas-pdf-anno-canvas"
+                            style={{
+                              cursor: resolveDocumentToolCursor(toolState),
+                              visibility: activeSceneReady ? 'visible' : 'hidden',
+                              pointerEvents: workspaceViewMode !== 'edit' ? 'none' : undefined,
+                            }}
+                          />
                         </div>
                         {activeSceneReady && textObjects.filter(o => notebookEngine.layers.isVisible(o.layerId)).map(obj => (
                           <FloatingTextEditor key={obj.id} object={obj} engine={notebookEngine} scale={s} pdfPlacement={{ rotation, sourceDimensions: geometry.sheet, sourceOffset: geometry.offset }} toolMode={notebookEngine.layers.isEditable(obj.layerId) ? toolState.mode : 'hand'} onFocus={handlePrimaryEditorFocus} onBlur={() => setActiveEditor(null)} />

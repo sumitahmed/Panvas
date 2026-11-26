@@ -2,6 +2,21 @@
 
 All notable Panvas changes are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.1.17] - Unreleased
+
+### Added
+
+- **Interactive PDF TOC Outlines & Safe Hyperlinks**: Collapsible nested document outline tree with resolved 1-based page numbers, active-section highlight, smooth page jump, and calm empty state, plus clickable internal destination and external (`https:`, `http:`, `mailto:`) link overlays active in Read and Hand modes without intercepting Edit-mode stylus or pen ink.
+- **Built-In Focus / Pomodoro Timer**: Isolated TopBar timer control with Pomodoro (`25/5`), Deep Study (`50/10`), and Custom (`1–180` / `1–60` min) presets, Start/Pause/Reset/Skip controls, session counter, optional Web Audio harmonic chime, lazy-loaded popover, and `localStorage` persistence.
+- **Active Recall Tape**: Backward-compatible notebook masking tape tool with 4 stationery swatches, single-tap reveal/mask toggles, bulk Hide All / Reveal All controls, 1-step Undo/Redo, and PNG snapshot compositing.
+- **3D Bookshelf, Cover Engine & Custom Templates**: Bookshelf library view with 10 procedural Canvas 2D Classic notebook covers, custom image upload, extensible Cover Pack registry, editable templates (Notes, Cornell, Weekly Planner), and custom user-saved page templates.
+- **OneNote-Style PNG Copy & Opt-In Handwriting Tidy**: `Ctrl+C` / `Cmd+C` renders clean transparent high-DPI PNG selection snapshots to the system clipboard alongside vector JSON, plus an opt-in handwriting tidy normalization toggle.
+
+### Changed
+
+- **Responsive Toolbars & Edit+Hand Defaults**: Unified Lucide writing tool icons, preserved primary/secondary toolbar chronology across Desktop, Tablet, and Phone docks, and defaulted document view modes to Edit + Hand for immediate panning without accidental ink marks.
+- **Calm Docked PDF Reader & Lazy Cover Thumbnails**: Non-overlapping docked PDF footer bar, smooth GPU-composited thumbnail drawer, and bounded Page-1 PDF cover thumbnails with strict concurrency and LRU eviction.
+
 ## [0.1.16] - 2026-11-22
 
 ### Added

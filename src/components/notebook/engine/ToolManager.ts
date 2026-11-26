@@ -7,6 +7,7 @@ import type { LineStyle } from './lineStyleGeometry.ts';
 
 import type { InkFamily, ToolState, NotebookMode, DrawingToolId, EraserMode, ShapeToolMode, StrokePattern, SelectionShape } from './drawingTypes.ts';
 import { DEFAULT_TOOL_STATE } from './drawingTypes.ts';
+import { DEFAULT_RECALL_TAPE_COLOR, RECALL_TAPE_SWATCHES, type RecallTapeColorId } from './recallTape.ts';
 
 export type ToolStateChangeListener = (state: Readonly<ToolState>) => void;
 
@@ -159,6 +160,17 @@ export class ToolManager {
 
   setShapeFillEnabled(enabled: boolean): void {
     this.state.shapeFillEnabled = enabled;
+    this.notify();
+  }
+
+  // ---- Active Recall Tape ----
+
+  setRecallTapeColor(colorId: RecallTapeColorId): void {
+    const next = RECALL_TAPE_SWATCHES.some(swatch => swatch.id === colorId)
+      ? colorId
+      : DEFAULT_RECALL_TAPE_COLOR;
+    if (this.state.recallTapeColorId === next) return;
+    this.state.recallTapeColorId = next;
     this.notify();
   }
 

@@ -8,15 +8,34 @@ import { useHasTouchInput } from '@/hooks/useHasTouchInput';
 import { useIsMobileViewport } from '@/hooks/useIsMobileViewport';
 import { FULL_DARK_PDF_FILTER, isBrightDocumentCanvas } from '@/lib/fullDarkView';
 import { useUIStore } from '@/stores/uiStore';
+import { extractPdfPageLinks, type PdfLinkAnnotationItem } from './pdfLinksAndOutline';
+import { PdfLinkLayer } from './PdfLinkLayer';
 
 export const isPdfCancel = (err: unknown) => Boolean(err && typeof err === 'object' && (/^(RenderingCancelledException|AbortException|PromiseCancelledException)$/.test(String((err as { name?: unknown }).name ?? '')) || /cancel|destroy|abort/i.test(String((err as { message?: unknown }).message ?? ''))));
 
-export const PdfPageRenderer = React.memo(function PdfPageRenderer({ pdfDocument, pageNumber, scale, rotation = 0 }: { pdfDocument: PDFDocumentProxy; pageNumber: number; scale: number; rotation?: number }) {
+export interface PdfPageRendererProps {
+  pdfDocument: PDFDocumentProxy;
+  pageNumber: number;
+  scale: number;
+  rotation?: number;
+  onNavigatePage?: (pageNumber: number) => void;
+  interactiveLinks?: boolean;
+}
+
+export const PdfPageRenderer = React.memo(function PdfPageRenderer({
+  pdfDocument,
+  pageNumber,
+  scale,
+  rotation = 0,
+  onNavigatePage,
+  interactiveLinks = true,
+}: PdfPageRendererProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const fullDarkView = useFullDarkView();
   const isCompactOrTouch = useIsMobileViewport(1023) || useHasTouchInput();
   const [brightDocument, setBrightDocument] = useState(false);
   const [rendered, setRendered] = useState(false);
+  const [links, setLinks] = useState<PdfLinkAnnotationItem[]>([]);
   useLayoutEffect(() => { if (fullDarkView && canvasRef.current) setBrightDocument(isBrightDocumentCanvas(canvasRef.current)); }, [fullDarkView]);
   const textLayerRef = useRef<HTMLDivElement>(null);
   const [error, setError] = useState<Error | null>(null);
@@ -24,6 +43,7 @@ export const PdfPageRenderer = React.memo(function PdfPageRenderer({ pdfDocument
   useEffect(() => {
     let isMounted = true, renderTask: any = null, textLayer: TextLayer | null = null, loadedPage: PDFPageProxy | null = null, rendering = false;
     setError(null);
+    setLinks([]);
 
     (async () => {
       let nextCanvas: HTMLCanvasElement | null = null;
@@ -61,6 +81,15 @@ export const PdfPageRenderer = React.memo(function PdfPageRenderer({ pdfDocument
         setRendered(true);
         const ui = useUIStore.getState();
         if (ui.theme === 'dark' && ui.fullDarkView && !ui.isPrinting) setBrightDocument(isBrightDocumentCanvas(canvas));
+
+        if (typeof page.getAnnotations === 'function') {
+          try {
+            const annotations = await page.getAnnotations();
+            if (isMounted) setLinks(extractPdfPageLinks(annotations, base));
+          } catch (annErr) {
+            if (isMounted && !isPdfCancel(annErr)) setLinks([]);
+          }
+        }
 
         const textDiv = textLayerRef.current;
         if (textDiv && isMounted) {
@@ -104,6 +133,13 @@ export const PdfPageRenderer = React.memo(function PdfPageRenderer({ pdfDocument
         dir="ltr"
       />
       <div ref={textLayerRef} className="textLayer panvas-pdf-text-layer" style={{ '--scale-factor': scale } as React.CSSProperties} />
+      <PdfLinkLayer
+        links={links}
+        scale={scale}
+        interactive={interactiveLinks}
+        pdfDocument={pdfDocument}
+        onNavigatePage={onNavigatePage}
+      />
     </div>
   );
 });

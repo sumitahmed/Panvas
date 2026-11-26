@@ -28,7 +28,7 @@ import {
 
 const ALL_GROUPS = [...TOOLBAR_GROUP_ORDER];
 const LOCKED_DIRECT_GROUPS = ['history', 'core', 'highlighter', 'marker', 'pencil', 'handwriting'] as const;
-const LOCKED_OVERFLOW_GROUPS = ['image', 'shapes', 'ruler', 'laser', 'gestures', 'format'] as const;
+const LOCKED_OVERFLOW_GROUPS = ['tape', 'image', 'shapes', 'ruler', 'laser', 'gestures', 'format'] as const;
 
 test('TOOLBAR_GROUP_ORDER locks Undo/Redo first on desktop & tablet and MOBILE_DOCK_GROUP_ORDER keeps 5 tools first on phone', () => {
   assert.deepEqual(TOOLBAR_GROUP_ORDER, [
@@ -38,6 +38,7 @@ test('TOOLBAR_GROUP_ORDER locks Undo/Redo first on desktop & tablet and MOBILE_D
     'marker',
     'pencil',
     'handwriting',
+    'tape',
     'image',
     'shapes',
     'ruler',
@@ -52,6 +53,7 @@ test('TOOLBAR_GROUP_ORDER locks Undo/Redo first on desktop & tablet and MOBILE_D
     'marker',
     'pencil',
     'handwriting',
+    'tape',
     'image',
     'shapes',
     'ruler',

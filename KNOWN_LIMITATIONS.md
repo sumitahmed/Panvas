@@ -22,6 +22,7 @@ This list describes the current release scope. It is intentionally short; a beha
 ## PDFs and large documents
 
 - Rendering and exporting a large PDF with many pages or annotations can require substantial memory and time. Password-protected PDFs may need to be unlocked before import.
+- Interactive PDF hyperlinks are active in Read mode and Edit + Hand mode; only internal page destinations and external `https:`, `http:`, and `mailto:` links are permitted.
 
 ## Cloud Sync
 

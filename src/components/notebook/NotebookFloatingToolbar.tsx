@@ -13,8 +13,15 @@ import {
   Undo2, Redo2, X, MoreHorizontal, ChevronLeft, ChevronRight, ChevronUp, Maximize2, Minimize2, PanelLeft, PanelRight,
   Strikethrough, AlignLeft, AlignCenter, AlignRight, AlignJustify, ListOrdered, Palette, PaintBucket, Image as ImageIcon, Ruler, StickyNote, Languages,
   CircleDot, Crosshair, LassoSelect, ScanLine, Shapes, Spline, Check, Link2,
-  Triangle, Diamond, Star, Pentagon, Hexagon, ArrowLeftRight, Sigma, Wand2
+  Triangle, Diamond, Star, Pentagon, Hexagon, ArrowLeftRight, Sigma, Wand2, Eye, EyeOff
 } from 'lucide-react';
+import {
+  RECALL_TAPE_SWATCHES,
+  isRecallTapeRevealed,
+  isRecallTapeShape,
+  setAllRecallTapeRevealed,
+  setRecallTapeRevealed,
+} from './engine/recallTape';
 import { WritingToolIcon } from './WritingToolIcons';
 import { FloatingImageControls } from './FloatingImageControls';
 import { DocumentationControls, DocumentationTabs, type DocumentationSection } from './DocumentationControls';
@@ -94,6 +101,7 @@ const ACTIVE_TOOL_LABELS: Record<string, string> = {
   line: 'Line',
   laser: 'Laser Pointer',
   'handwriting-to-text': 'Handwriting to Text',
+  tape: 'Recall Tape',
 };
 
 const DEFAULT_COLORS = [
@@ -143,6 +151,7 @@ const GLYPH_ICONS: Record<string, React.ComponentType<any>> = {
   text: Type, select: MousePointer2, hand: Hand, rectangle: Square, 'rounded-rectangle': Square,
   ellipse: Circle, triangle: Triangle, diamond: Diamond, star: Star, pentagon: Pentagon, hexagon: Hexagon,
   arrow: ArrowRight, 'double-arrow': ArrowLeftRight, line: Minus, laser: Crosshair, 'handwriting-to-text': Languages,
+  tape: EyeOff,
 };
 
 function ToolGlyph({ tool, color, size = 18, active = false }: { tool: string; color?: string; size?: number; active?: boolean }) {
@@ -333,6 +342,16 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
   useEffect(() => engine.selection.subscribe(() => {
     setSelectionRevision(revision => revision + 1);
   }), [engine]);
+
+  useEffect(() => {
+    const bump = () => setSelectionRevision(revision => revision + 1);
+    const unsubScene = engine.onSceneMutation(bump);
+    const unsubHistory = engine.history.subscribe(bump);
+    return () => {
+      unsubScene();
+      unsubHistory();
+    };
+  }, [engine]);
 
   useEffect(() => {
     preferencesLoadedRef.current = false;
@@ -532,6 +551,8 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
       engine.tools.setMode('hand');
     } else if (toolId === 'text') {
       engine.tools.setMode('text');
+    } else if (toolId === 'tape') {
+      engine.tools.setMode('tape');
     } else if (toolId === 'eraser') {
       engine.tools.setEraserMode(eraserSettings.mode);
       engine.tools.setThickness(eraserSettings.thickness);
@@ -740,6 +761,18 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
       ],
     },
     {
+      id: 'tape',
+      items: [
+        <ToolButton
+          key="tape"
+          icon={<EyeOff size={16} />}
+          active={activeTool === 'tape'}
+          onClick={() => handleToolClick('tape')}
+          tooltip="Active Recall Tape"
+        />,
+      ],
+    },
+    {
       id: 'image',
       items: [
         <ToolButton key="image" icon={<ImageIcon size={16} />} active={false} onClick={() => { handleImageImport(); setShowOverflow(false); }} tooltip="Insert Image" />,
@@ -811,9 +844,45 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
     activeTool === 'highlighter' ? 'highlighter' :
     activeTool === 'marker' ? 'marker' :
     activeTool === 'pencil' ? 'pencil' :
+    activeTool === 'tape' ? 'tape' :
     activeTool === 'laser' ? 'laser' :
     activeTool === 'pen' || activeTool === 'eraser' || activeTool === 'hand' || activeTool === 'select' || activeTool === 'text' ? 'core' :
     'shapes';
+  const tapeShapes = engine.shapes.getShapes().filter(isRecallTapeShape);
+  const tapeCount = tapeShapes.length;
+  const anyMaskedTape = tapeShapes.some(shape => !isRecallTapeRevealed(shape));
+  const anyRevealedTape = tapeShapes.some(shape => isRecallTapeRevealed(shape));
+  const handleSetAllTapeRevealed = (revealed: boolean) => {
+    const targets = engine.shapes.getShapes().filter(isRecallTapeShape);
+    const previousStates = targets.map(shape => ({
+      id: shape.id,
+      revealed: isRecallTapeRevealed(shape),
+    }));
+    if (!previousStates.some(item => item.revealed !== revealed)) return;
+
+    const applyTarget = (nextRevealed: boolean) => {
+      setAllRecallTapeRevealed(engine.shapes.getShapes(), nextRevealed);
+      engine.drawing.redraw();
+      engine.input.notifyChange();
+    };
+    const restorePrevious = () => {
+      for (const prev of previousStates) {
+        const shape = engine.shapes.getShape(prev.id);
+        if (shape && isRecallTapeShape(shape)) {
+          setRecallTapeRevealed(shape, prev.revealed);
+        }
+      }
+      engine.drawing.redraw();
+      engine.input.notifyChange();
+    };
+
+    applyTarget(revealed);
+    engine.history.pushExecuted({
+      description: revealed ? 'Reveal all recall tape' : 'Hide all recall tape',
+      execute: () => applyTarget(revealed),
+      undo: restorePrevious,
+    });
+  };
   const mobileQuickTools = resolveMobileQuickTools(containerWidth);
   const baseLayout: ReturnType<typeof resolveToolbarLayout> = usePhoneToolOrder
     ? {
@@ -1076,7 +1145,7 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
                       </button>
                     ) : (
                       <div>
-                      {(isPhone || inMobileDock) && <div className="px-2 pb-1 text-xs font-medium text-panvas-text-secondary">{({ core: 'Core tools', history: 'History', highlighter: 'Highlighter', marker: 'Marker', pencil: 'Pencil', handwriting: 'Handwriting to text', image: 'Insert image or sticky note', shapes: 'Shapes', ruler: 'Ruler', laser: 'Presentation pointer', format: 'Formatting' } as Record<string, string>)[groupId]}</div>}
+                      {(isPhone || inMobileDock) && <div className="px-2 pb-1 text-xs font-medium text-panvas-text-secondary">{({ core: 'Core tools', history: 'History', highlighter: 'Highlighter', marker: 'Marker', pencil: 'Pencil', handwriting: 'Handwriting to text', tape: 'Active recall tape', image: 'Insert image or sticky note', shapes: 'Shapes', ruler: 'Ruler', laser: 'Presentation pointer', format: 'Formatting' } as Record<string, string>)[groupId]}</div>}
                       <div className="flex items-center justify-center gap-1 max-[1023px]:flex-wrap max-[1023px]:justify-start">
                         {groupById.get(groupId)?.items.filter(item => !(layout.visible.includes('active-tool') && groupId === 'core' && React.isValidElement(item) && item.key === activeTool))}
                       </div>
@@ -1085,6 +1154,41 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
                     {index < layout.overflow.length - 1 && <div className="h-[1px] w-full bg-panvas-border-subtle my-1" />}
                   </React.Fragment>
                 ))}
+                {tapeCount > 0 && (
+                  <>
+                    <div className="h-[1px] w-full bg-panvas-border-subtle my-1" />
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={!anyRevealedTape}
+                        onMouseDown={event => event.preventDefault()}
+                        onClick={() => {
+                          handleSetAllTapeRevealed(false);
+                          setShowOverflow(false);
+                        }}
+                        className="flex h-9 flex-1 items-center justify-center gap-1.5 rounded-xl px-2.5 text-xs font-medium text-panvas-text-primary transition-colors hover:bg-panvas-bg-hover disabled:cursor-not-allowed disabled:opacity-45 focus-ring"
+                        title="Hide All Tape"
+                      >
+                        <EyeOff size={14} aria-hidden="true" />
+                        <span>Hide All Tape</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!anyMaskedTape}
+                        onMouseDown={event => event.preventDefault()}
+                        onClick={() => {
+                          handleSetAllTapeRevealed(true);
+                          setShowOverflow(false);
+                        }}
+                        className="flex h-9 flex-1 items-center justify-center gap-1.5 rounded-xl px-2.5 text-xs font-medium text-panvas-text-primary transition-colors hover:bg-panvas-bg-hover disabled:cursor-not-allowed disabled:opacity-45 focus-ring"
+                        title="Reveal All Tape"
+                      >
+                        <Eye size={14} aria-hidden="true" />
+                        <span>Reveal All Tape</span>
+                      </button>
+                    </div>
+                  </>
+                )}
               </div>
             </OverlayManager>
           </>
@@ -1095,6 +1199,67 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
             <ChevronLeft size={16} />
           </button></>}
       </div>
+
+      {activeTool === 'tape' && (
+        <div
+          className="panvas-writing-preset-host pointer-events-auto absolute left-1/2 top-full mt-2 -translate-x-1/2 max-[599px]:mt-1.5"
+          aria-label="Active Recall Tape options"
+        >
+          <div className="panvas-floating-surface panvas-toolbar-surface panvas-writing-preset-strip flex min-h-10 shrink-0 items-center gap-1.5 py-1 px-2 max-[599px]:min-h-9 max-[599px]:gap-1 max-[599px]:px-1.5">
+            <div className="flex shrink-0 items-center gap-1" role="group" aria-label="Recall tape colors">
+              {RECALL_TAPE_SWATCHES.map(swatch => {
+                const selected = (toolState.recallTapeColorId ?? 'amber') === swatch.id;
+                return (
+                  <button
+                    key={swatch.id}
+                    type="button"
+                    onMouseDown={event => event.preventDefault()}
+                    onClick={() => engine.tools.setRecallTapeColor(swatch.id)}
+                    aria-pressed={selected}
+                    title={`${swatch.label} tape`}
+                    aria-label={`${swatch.label} tape`}
+                    className={`panvas-toolbar-swatch relative inline-flex h-7 w-7 shrink-0 aspect-square items-center justify-center rounded-full transition-transform duration-150 ease-out hover:scale-105 active:scale-[0.97] focus-ring ${selected ? 'ring-2 ring-panvas-accent-blue bg-panvas-accent-blue/10' : ''}`}
+                  >
+                    <span
+                      className="h-4 w-4 rounded-sm border shadow-sm"
+                      style={{ backgroundColor: swatch.fill, borderColor: swatch.border }}
+                    />
+                  </button>
+                );
+              })}
+            </div>
+            {tapeCount > 0 && (
+              <>
+                <Divider />
+                <div className="flex shrink-0 items-center gap-1" role="group" aria-label="Bulk recall tape visibility">
+                  <button
+                    type="button"
+                    disabled={!anyRevealedTape}
+                    onMouseDown={event => event.preventDefault()}
+                    onClick={() => handleSetAllTapeRevealed(false)}
+                    className="flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-panvas-text-primary transition-colors hover:bg-panvas-bg-hover active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-45 focus-ring max-[599px]:px-1.5 max-[599px]:text-2xs"
+                    title="Mask all recall tape on this page"
+                  >
+                    <EyeOff size={13} aria-hidden="true" />
+                    <span>Hide All</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!anyMaskedTape}
+                    onMouseDown={event => event.preventDefault()}
+                    onClick={() => handleSetAllTapeRevealed(true)}
+                    className="flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-panvas-text-primary transition-colors hover:bg-panvas-bg-hover active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-45 focus-ring max-[599px]:px-1.5 max-[599px]:text-2xs"
+                    title="Reveal all recall tape on this page"
+                  >
+                    <Eye size={13} aria-hidden="true" />
+                    <span>Reveal All</span>
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
 
       {showInlineWritingPresets && currentSettings && isConfigurableDrawingTool(activeTool) && (
         <div className="panvas-writing-preset-host pointer-events-auto absolute left-1/2 top-full mt-2 -translate-x-1/2 max-[599px]:mt-1.5">

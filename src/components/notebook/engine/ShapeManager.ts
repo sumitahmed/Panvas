@@ -12,6 +12,7 @@ import { isEmptyBounds, objectIntersectsBounds } from './strokeSpatialIndex.ts';
 import type { ViewportManager } from './ViewportManager.ts';
 import { LayerManager } from './LayerManager.ts';
 import { fullDarkInkColor } from '../../../lib/fullDarkView.ts';
+import { isRecallTapeShape, renderRecallTape } from './recallTape.ts';
 
 export class ShapeManager {
   private shapes: Shape[] = [];
@@ -87,6 +88,10 @@ export class ShapeManager {
 
   /** Render a single shape (used for final rendering and live preview). */
   renderShape(ctx: CanvasRenderingContext2D, shape: Shape): void {
+    if (isRecallTapeShape(shape)) {
+      renderRecallTape(ctx, shape, this.fullDarkView);
+      return;
+    }
     if (this.fullDarkView) shape = { ...shape, color: fullDarkInkColor(shape.color), fill: shape.fill ? fullDarkInkColor(shape.fill) : shape.fill };
     ctx.save();
 

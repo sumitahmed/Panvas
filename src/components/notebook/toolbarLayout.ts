@@ -8,7 +8,7 @@
 //   1. history: [Undo, Redo]
 //   2. core: [Pen, Eraser, Hand, Select, Text]
 //   3. secondary writing tools: Highlighter, Marker, Pencil, Handwriting-to-Text
-//   4. trailing utilities (More): Image/Sticky, Shapes, Ruler, Laser, Gestures, Format
+//   4. trailing utilities (More): Recall Tape, Image/Sticky, Shapes, Ruler, Laser, Gestures, Format
 //
 // Phone (< 640px) keeps core first in the bottom dock:
 //   Pen, Eraser, Hand, Select, Text, Undo, Redo, More
@@ -20,6 +20,7 @@ export type ToolbarGroupId =
   | 'marker'
   | 'pencil'
   | 'handwriting' // real-time handwriting to editable text
+  | 'tape'        // active recall masking tape
   | 'image'       // image + sticky note
   | 'shapes'      // rectangle, ellipse, arrow, line
   | 'ruler'
@@ -38,6 +39,7 @@ export const TOOLBAR_GROUP_ORDER: readonly ToolbarGroupId[] = [
   'marker',
   'pencil',
   'handwriting',
+  'tape',
   'image',
   'shapes',
   'ruler',
@@ -54,6 +56,7 @@ export const MOBILE_DOCK_GROUP_ORDER: readonly ToolbarGroupId[] = [
   'marker',
   'pencil',
   'handwriting',
+  'tape',
   'image',
   'shapes',
   'ruler',
@@ -72,6 +75,7 @@ export const TOOLBAR_GROUP_WIDTHS: Record<ToolbarGroupId | CompactGroupId, numbe
   marker: 54,
   pencil: 54,
   handwriting: 54,
+  tape: 54,
   image: 98,       // image + sticky note buttons + separator
   shapes: 54,      // one Shapes-family button + separator
   ruler: 54,

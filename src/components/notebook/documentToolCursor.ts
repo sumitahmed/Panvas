@@ -184,6 +184,7 @@ export function resolveToolCursorDescriptor(toolState: ToolState): ToolCursorDes
 }
 
 export function resolveDocumentToolCursor(toolState: ToolState): string | undefined {
+  if (toolState.mode === 'tape') return 'crosshair';
   return resolveToolCursorDescriptor(toolState)?.cssCursor;
 }
 

@@ -18,6 +18,7 @@ import { useAuthStore } from '@/stores/authStore';
 import { useShallow } from 'zustand/react/shallow';
 import { UserAvatar } from '@/components/ui/UserAvatar';
 import { SyncIndicator } from '@/components/ui/SyncIndicator';
+import { FocusTimerControl } from './FocusTimerControl';
 import { navigateToLibraryView } from '@/services/library/libraryRouteState';
 import { PANVAS_LOGO_SRC } from '@/lib/brand';
 
@@ -241,6 +242,10 @@ export function TopBar() {
 
       {/* RIGHT ZONE: App controls + Native Caption Safe Spacer. Empty right-zone whitespace remains draggable. */}
       <div className="flex min-w-0 flex-1 items-center justify-end gap-1.5">
+        <div className="flex flex-shrink-0 items-center" style={noDragStyle}>
+          <FocusTimerControl />
+        </div>
+
         <div className="flex flex-shrink-0 items-center pl-1" style={noDragStyle}>
           <SyncIndicator onOpenCloudSync={openCloudSync} />
         </div>
