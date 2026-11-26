@@ -1,11 +1,33 @@
-export type PageTemplateId =
+export type BuiltinPageTemplateId =
   | 'Blank'
   | 'Ruled' | 'Narrow ruled' | 'Wide ruled'
   | 'Large ruled with margin' | 'Double margin ruled'
+  | 'Legal' | 'Single column' | 'Single column mix'
+  | 'Two column' | 'Two column left' | 'Two column right' | 'Three column'
   | 'Small grid' | 'Large grid' | 'Dotted' | 'Engineering'
   | 'Cornell' | 'Lecture Notes' | 'Assignment' | 'Checklist'
-  | 'To-do' | 'Daily planner' | 'Weekly planner' | 'Monthly planner'
-  | 'Journal' | 'Music' | 'Calendar';
+  | 'To-do' | 'Daily planner' | 'Weekly planner' | 'Weekly planner A' | 'Weekly planner B'
+  | 'Monthly planner' | 'Monthly planner B' | 'Monthly planner C' | 'Accounting'
+  | 'Journal' | 'Music' | 'Guitar tablature' | 'Guitar score' | 'Calendar';
+
+export type CustomPageTemplateId = `custom:${string}`;
+export type PageTemplateId = BuiltinPageTemplateId | CustomPageTemplateId;
+
+export interface CustomPageTemplateRecord {
+  id: string;
+  name: string;
+  basePattern: 'blank' | 'ruled' | 'grid' | 'dotted' | 'columns';
+  lineSpacing: number;
+  columns: 1 | 2 | 3;
+  margins: 'No Margin' | 'Narrow' | 'Normal' | 'Wide';
+  paperColor: string;
+  ruleLineColor: string;
+  showHeaderBand: boolean;
+  headerLeftPlaceholder?: string;
+  headerRightPlaceholder?: string;
+  createdAt: number;
+  updatedAt: number;
+}
 
 /** Portable document properties. View zoom intentionally lives outside this model. */
 export interface PagePropertySet {
@@ -42,7 +64,24 @@ export const DEFAULT_PAGE_PROPERTY_SET: PagePropertySet = {
   extraHeight: 0,
 };
 
-export type NotebookCoverTemplateId = 'linen' | 'leather' | 'midnight' | 'sage' | 'plum' | 'sand';
+export type CoreNotebookCoverCategory = 'classic';
+
+export type NotebookCoverCategory =
+  | CoreNotebookCoverCategory
+  | 'ascii'
+  | 'mosaic'
+  | 'halftone'
+  | 'cyber'
+  | 'subject'
+  | (string & {});
+
+export type CoreNotebookCoverTemplateId =
+  | 'linen' | 'leather' | 'midnight' | 'sage' | 'plum' | 'sand'
+  | 'stationery-enclosed-graphite' | 'stationery-enclosed-terracotta'
+  | 'stationery-kraft-band' | 'stationery-botanical-mist'
+  | 'stationery-enclosed' | 'stationery-layered' | 'stationery-bw-circles' | 'stationery-botanical';
+
+export type NotebookCoverTemplateId = CoreNotebookCoverTemplateId | (string & {});
 
 export type NotebookCover =
   | { kind: 'template'; id: NotebookCoverTemplateId }

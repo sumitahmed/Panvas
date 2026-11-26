@@ -239,6 +239,7 @@ const NotebookNode = React.memo(function NotebookNode({ notebook, depth }: { not
         onDragStart={(event) => event.dataTransfer.setData('application/json', JSON.stringify({ type: 'notebook', id: notebook.id }))}
         onDropItem={handleDropItem}
         acceptsDropInside
+        rowVariant="notebook"
         icon={<NotebookCoverThumbnail title={notebook.name} cover={notebook.cover} variant="mini" />}
         label={isRenaming ? <input autoFocus value={value} onChange={event => setValue(event.target.value)} onBlur={save} onKeyDown={event => { if (event.key === 'Enter') save(); if (event.key === 'Escape') setRenamingId(null); }} onClick={event => event.stopPropagation()} className="w-full bg-transparent outline-none" /> : notebook.name}
         trailing={notebook.isPinned ? <Star size={12} className="text-panvas-accent-amber fill-panvas-accent-amber" /> : undefined}
@@ -484,7 +485,7 @@ const InlineCreateRow = React.memo(function InlineCreateRow({ type, depth, secti
   </div>;
 });
 
-function TreeRow({ itemId, groupId, name, depth, label, icon, expanded, active = false, ancestor = false, onClick, onToggle, onContextMenu, trailing, badge, draggable, onDragStart, onDropItem, acceptsDropInside = false }: { itemId: string; groupId?: string; name: string; depth: number; label: React.ReactNode; icon: React.ReactNode; expanded?: boolean; active?: boolean; ancestor?: boolean; onClick?: () => void; onToggle?: () => void; onContextMenu?: (event: React.MouseEvent) => void; trailing?: React.ReactNode; badge?: number; draggable?: boolean; onDragStart?: (event: React.DragEvent) => void; onDropItem?: (data: any | null, position: DropPosition, files?: FileList) => void; acceptsDropInside?: boolean }) {
+function TreeRow({ itemId, groupId, name, depth, label, icon, rowVariant = 'default', expanded, active = false, ancestor = false, onClick, onToggle, onContextMenu, trailing, badge, draggable, onDragStart, onDropItem, acceptsDropInside = false }: { itemId: string; groupId?: string; name: string; depth: number; label: React.ReactNode; icon: React.ReactNode; rowVariant?: 'default' | 'notebook'; expanded?: boolean; active?: boolean; ancestor?: boolean; onClick?: () => void; onToggle?: () => void; onContextMenu?: (event: React.MouseEvent) => void; trailing?: React.ReactNode; badge?: number; draggable?: boolean; onDragStart?: (event: React.DragEvent) => void; onDropItem?: (data: any | null, position: DropPosition, files?: FileList) => void; acceptsDropInside?: boolean }) {
   const activate = () => onClick?.();
   const [dragPosition, setDragPosition] = React.useState<DropPosition | null>(null);
   const ref = React.useRef<HTMLDivElement>(null);
@@ -548,7 +549,7 @@ function TreeRow({ itemId, groupId, name, depth, label, icon, expanded, active =
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
-      className={`panvas-tree-row relative ${dragClass}`}
+      className={`panvas-tree-row relative ${rowVariant === 'notebook' ? 'min-h-[38px] py-1.5' : ''} ${dragClass}`}
       style={{ paddingLeft: `${(depth + 1) * 16 + 6}px` }}
     >
       {onToggle ? (
@@ -566,7 +567,7 @@ function TreeRow({ itemId, groupId, name, depth, label, icon, expanded, active =
       ) : (
         <span className="w-4 shrink-0" />
       )}
-      <span className="flex w-4 shrink-0 items-center justify-center" aria-hidden="true">{icon}</span>
+      <span className={`flex shrink-0 items-center justify-center ${rowVariant === 'notebook' ? 'w-6' : 'w-4'}`} aria-hidden="true">{icon}</span>
       <span className="min-w-0 flex-1 truncate text-left" title={name}>{label}</span>
       {badge !== undefined && <span className="text-[10px] tabular-nums text-panvas-text-tertiary">{badge}</span>}
       {trailing}

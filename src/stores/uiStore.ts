@@ -112,7 +112,7 @@ export const useUIStore = create<UIState>()(
     (set, get) => ({
   // Sidebar
   isSidebarOpen: true,
-  sidebarWidth: 280,
+  sidebarWidth: 286,
   toggleSidebar: () => set(s => ({ isSidebarOpen: !s.isSidebarOpen })),
   setSidebarWidth: (width) => set({ sidebarWidth: Math.max(220, Math.min(480, width)) }),
 

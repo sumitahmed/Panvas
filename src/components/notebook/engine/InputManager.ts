@@ -31,6 +31,7 @@ import { InkSamples } from './inkSamples.ts';
 import { startHandwritingTrace, finishHandwritingTrace, type HandwritingTrace } from '../../../dev/handwritingTrace.ts';
 import { NavigationGestureLifecycle } from './NavigationGestureLifecycle.ts';
 import { setSelectionGestureActive } from '../../../services/cloudsync/drawingActivity.ts';
+import { tidyHandwritingStrokes } from './handwritingTidy.ts';
 
 export function safeSetPointerCapture(
   el: Pick<Element, 'isConnected' | 'setPointerCapture'> | null | undefined,
@@ -2110,7 +2111,7 @@ export class InputManager {
         trace.finalEndpointDifference = endpoint && finalTip ? Math.hypot(endpoint.x - finalTip.x, endpoint.y - finalTip.y) : 0;
       }
 
-      const stroke = {
+      const rawStroke: Stroke = {
         id: generateId('strk'),
         type: 'stroke' as const,
         tool: strokeContext.tool,
@@ -2123,6 +2124,13 @@ export class InputManager {
         centerline: 'polyline' as const,
         createdAt: Date.now(),
       };
+      const shouldAutoTidy = toolStateAtFinish.autoTidyHandwriting === true
+        && !strokeContext.recognitionEligible
+        && !this.inkRulerSnapped
+        && (strokeContext.tool === 'pen' || strokeContext.tool === 'pencil');
+      const stroke = shouldAutoTidy
+        ? (tidyHandwritingStrokes([rawStroke]).after[0] ?? rawStroke)
+        : rawStroke;
 
       // Add stroke to engine
       const commitPaintStartedAt = trace ? performance.now() : 0;

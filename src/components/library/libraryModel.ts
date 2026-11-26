@@ -21,6 +21,7 @@ export type LibraryFile = {
   lastOpenedAt?: number;
   isFavorite: boolean;
   cover?: NotebookCover;
+  pdfDataId?: string;
   /** Canonical persisted entity kind for Trash restore/context actions. */
   trashKind?: TrashEntityKind;
   /** Origin hierarchy path for Trash items: e.g. "Workspace / Folder / Notebook / Section" */
@@ -131,6 +132,7 @@ export function projectActiveLibraryFiles(data: ActiveLibraryProjection, now = D
         tags: ['PDF', notebook.name],
         owner: 'Local',
         isFavorite: false,
+        pdfDataId: item.pdfDataId,
       };
     });
   return [...notebooks, ...canvases, ...pdfs];

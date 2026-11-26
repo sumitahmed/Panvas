@@ -9,6 +9,7 @@ import type { CanvasData, CustomBlock, PdfFileData, ImageFileData } from '@/type
 import type { SyncQueueItem } from '@/types/sync';
 import {
   DEFAULT_PAGE_PROPERTY_SET,
+  type CustomPageTemplateRecord,
   type Notebook,
   type NotebookPage,
   type NotebookPageContentRecord,
@@ -55,6 +56,7 @@ export class PanvasDB extends Dexie {
   notebookPageDrawings!: Table<NotebookPageDrawingRecord>;
   imageFiles!: Table<ImageFileData>;
   syncJournal!: Table<SyncJournalEntry>;
+  customPageTemplates!: Table<CustomPageTemplateRecord>;
 
   constructor() {
     super('panvas');
@@ -202,6 +204,25 @@ export class PanvasDB extends Dexie {
       notebookPageDrawings: 'pageId, workspaceId, notebookId, updatedAt, userId',
       imageFiles: 'id, canvasFileId, userId',
       syncJournal: 'entryId, entityId, entityType, workspaceId, state, updatedAt',
+    });
+
+    // Version 7: global user-created page templates (strictly additive).
+    this.version(7).stores({
+      workspaces: 'id, name, updatedAt, isPinned, syncStatus, userId',
+      folders: 'id, workspaceId, parentId, order, syncStatus, userId',
+      canvasFiles: 'id, workspaceId, folderId, updatedAt, lastOpenedAt, isPinned, syncStatus, userId',
+      canvasData: 'canvasFileId, userId',
+      customBlocks: 'id, canvasFileId, type, userId',
+      pdfFiles: 'id, canvasFileId, userId',
+      syncQueue: '++id, entityType, entityId, status, createdAt',
+      notebooks: 'id, workspaceId, folderId, order, updatedAt, userId',
+      notebookSections: 'id, notebookId, order, updatedAt, userId',
+      notebookPages: 'id, notebookId, sectionId, order, updatedAt, userId',
+      notebookPageContents: 'pageId, workspaceId, notebookId, updatedAt, userId',
+      notebookPageDrawings: 'pageId, workspaceId, notebookId, updatedAt, userId',
+      imageFiles: 'id, canvasFileId, userId',
+      syncJournal: 'entryId, entityId, entityType, workspaceId, state, updatedAt',
+      customPageTemplates: 'id, name, updatedAt',
     });
   }
 }

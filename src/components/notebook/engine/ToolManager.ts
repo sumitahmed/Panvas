@@ -236,6 +236,17 @@ export class ToolManager {
     this.notify();
   }
 
+  setAutoTidyHandwriting(enabled: boolean): void {
+    const next = enabled === true;
+    if (this.state.autoTidyHandwriting === next) return;
+    this.state.autoTidyHandwriting = next;
+    this.notify();
+  }
+
+  toggleAutoTidyHandwriting(): void {
+    this.setAutoTidyHandwriting(!this.state.autoTidyHandwriting);
+  }
+
   setStabilization(level: number): void {
     this.state.stabilization = Math.max(0, Math.min(100, level));
     this.notify();

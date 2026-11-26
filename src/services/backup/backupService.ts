@@ -1,8 +1,9 @@
 import type { CanvasData } from '@/types/canvas';
 import type { Workspace, Folder, CanvasFile } from '@/types/workspace';
-import type { Notebook, NotebookSection, NotebookPage } from '@/types/notebook';
+import type { CustomPageTemplateRecord, Notebook, NotebookSection, NotebookPage } from '@/types/notebook';
 import { pdfAnnotationStorageId } from '../../lib/pdfAnnotationStorage.ts';
 import { MAX_BACKUP_BYTES, collectBackupAssetReferences, collectBackupBlockIds, isBackupId, remapBackupReferences, validateBackupAssetManifest, type BackupAsset } from './backupAssets.ts';
+import { validateCustomTemplateRecord } from '../templates/customTemplateService.ts';
 
 export const BACKUP_VERSION = 2 as const;
 export const BACKUP_TYPE = 'panvas/workspace-backup' as const;
@@ -32,6 +33,7 @@ export interface WorkspaceBackup {
   canvasPayloads: Record<string, CanvasData>;
   assets?: Record<string, BackupAsset>;
   annotationPayloads?: Record<string, BackupAnnotationPayload>;
+  customPageTemplates?: CustomPageTemplateRecord[];
 }
 
 export interface BackupExportResult {
@@ -57,6 +59,7 @@ export interface BackupSource {
   canvasPayloads: Record<string, CanvasData>;
   assets?: Record<string, BackupAsset>;
   annotationPayloads?: Record<string, BackupAnnotationPayload>;
+  customPageTemplates?: CustomPageTemplateRecord[];
 }
 
 export interface BackupRemapOptions {
@@ -155,6 +158,24 @@ export function validateWorkspaceBackup(input: unknown): WorkspaceBackup {
       || !Object.prototype.hasOwnProperty.call(annotation, 'drawing') || !Object.prototype.hasOwnProperty.call(annotation, 'content')) invalid('PDF annotation ownership is invalid');
   }
 
+  const customPageTemplates = input.customPageTemplates === undefined
+    ? undefined
+    : (() => {
+        if (!Array.isArray(input.customPageTemplates)) invalid('customPageTemplates must be an array');
+        const seen = new Set<string>();
+        return input.customPageTemplates.map((entry) => {
+          let record: CustomPageTemplateRecord;
+          try {
+            record = validateCustomTemplateRecord(entry);
+          } catch (error) {
+            invalid(error instanceof Error ? error.message : 'customPageTemplates contains an invalid record');
+          }
+          if (!isBackupId(record.id) || seen.has(record.id)) invalid(`customPageTemplates contains duplicate or invalid id ${record.id}`);
+          seen.add(record.id);
+          return record;
+        });
+      })();
+
   const normalized: WorkspaceBackup = {
     header: {
       version: header.version,
@@ -172,6 +193,7 @@ export function validateWorkspaceBackup(input: unknown): WorkspaceBackup {
     canvasPayloads,
     assets,
     annotationPayloads,
+    ...(customPageTemplates ? { customPageTemplates } : {}),
   };
   return clone(normalized);
 }
@@ -215,6 +237,7 @@ export function buildWorkspaceBackup(source: BackupSource, exportedAt = Date.now
     canvasPayloads: source.canvasPayloads,
     assets: source.assets ?? {},
     annotationPayloads: source.annotationPayloads ?? {},
+    ...(source.customPageTemplates?.length ? { customPageTemplates: source.customPageTemplates } : {}),
   } satisfies WorkspaceBackup;
   return validateWorkspaceBackup(backup);
 }
@@ -255,22 +278,32 @@ export function remapWorkspaceBackup(input: WorkspaceBackup, options: BackupRema
   const assetManifest = Object.fromEntries(Object.entries(backup.assets ?? {}).map(([id, asset]) => [assets.get(id)!, { ...asset, id: assets.get(id)!, ownerId: entities.get(asset.ownerId)! }]));
   return validateWorkspaceBackup({ header: { ...backup.header, exportedAt: now, workspaceName: workspace.name }, workspace,
     folders, notebooks, sections, pages, canvases,
-    pagePayloads, canvasPayloads, annotationPayloads, assets: assetManifest });
+    pagePayloads, canvasPayloads, annotationPayloads, assets: assetManifest,
+    ...(backup.customPageTemplates ? { customPageTemplates: clone(backup.customPageTemplates) } : {}) });
 }
 
 export async function exportWorkspaceBackup(workspaceId: string, userId: string | null = null): Promise<BackupExportResult> {
   const runtime = globalThis as any;
   if (runtime.panvas?.backup) return runtime.panvas.backup.export(workspaceId);
   const { collectBrowserWorkspaceBackup } = await import('./backupBrowserStorage');
-  return { backup: await collectBrowserWorkspaceBackup(workspaceId, userId) };
+  const backup = await collectBrowserWorkspaceBackup(workspaceId, userId);
+  const { listCustomTemplates } = await import('../templates/customTemplateService');
+  const customPageTemplates = await listCustomTemplates();
+  if (customPageTemplates.length > 0) backup.customPageTemplates = customPageTemplates;
+  return { backup };
 }
 
 export async function importWorkspaceBackup(input: string | WorkspaceBackup, userId: string | null = null): Promise<BackupImportResult> {
   const backup = parseWorkspaceBackup(input);
   const runtime = globalThis as any;
-  if (runtime.panvas?.backup) return runtime.panvas.backup.import(backup);
-  const { restoreBrowserWorkspaceBackup } = await import('./backupBrowserStorage');
-  return restoreBrowserWorkspaceBackup(backup, userId);
+  const result = runtime.panvas?.backup
+    ? await runtime.panvas.backup.import(backup)
+    : await (await import('./backupBrowserStorage')).restoreBrowserWorkspaceBackup(backup, userId);
+  if (backup.customPageTemplates?.length) {
+    const { importCustomTemplates } = await import('../templates/customTemplateService');
+    await importCustomTemplates(backup.customPageTemplates);
+  }
+  return result;
 }
 
 export async function importWorkspaceBackupFromDialog(): Promise<(BackupImportResult & { canceled?: false }) | { canceled: true }> {

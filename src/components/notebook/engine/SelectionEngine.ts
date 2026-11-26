@@ -24,6 +24,7 @@ import { hitTestPolygonShape, isPolygonShapeType } from './shapePolygonGeometry.
 import { createHandwritingConversionCommand } from '../../../services/recognition/conversion.ts';
 import { getEligibleSelectedHandwritingStrokes } from '../../../services/recognition/bulkConversion.ts';
 import { validateElementSnapshot } from '../../../services/elements/LocalElementRepository.ts';
+import { tidyHandwritingStrokes } from './handwritingTidy.ts';
 
 type ResizeHandle = 'tl' | 'tc' | 'tr' | 'ml' | 'mr' | 'bl' | 'bc' | 'br' | 'rotate' | null;
 
@@ -1191,6 +1192,26 @@ export class SelectionEngine {
   private lastPastePayload = '';
   private pasteCount = 0;
   private pageScope = 0;
+  private pngCopyHandler?: (mode: 'page' | 'selection') => Promise<boolean>;
+
+  setPngCopyHandler(handler?: (mode: 'page' | 'selection') => Promise<boolean>): void {
+    this.pngCopyHandler = handler;
+  }
+
+  hasInternalClipboard(): boolean {
+    return Boolean(this.internalClipboard);
+  }
+
+  areAllEditableElementsSelected(): boolean {
+    if (!this.selectedIds.size) return false;
+    let n = 0;
+    const ok = (id: string, lid?: string) => !this.layerManager.isEditable(lid) || (n++, this.selectedIds.has(id));
+    return this.drawingEngine.getStrokes().every(s => ok(s.id, s.layerId))
+      && this.shapeManager.getShapes().every(s => ok(s.id, s.layerId))
+      && this.textManager.getTexts().every(t => t.metadata?.documentRole === 'body' || ok(t.id, t.layerId))
+      && this.imageManager.getImages().every(i => ok(i.id, i.layerId))
+      && n > 0;
+  }
 
   resetPageScope(): void {
     this.pageScope++;
@@ -1205,20 +1226,24 @@ export class SelectionEngine {
 
   // ---- Copy / Paste ----
 
-  async copySelection(): Promise<void> {
-    if (this.selectedElements.length === 0) return;
+  copySelection(): Promise<void> {
+    if (this.selectedElements.length === 0) return Promise.resolve();
 
     const clipboardData = this.getSelectedElementData();
-    if (!clipboardData) return;
+    if (!clipboardData) return Promise.resolve();
     const jsonStr = JSON.stringify(clipboardData);
-    this.internalClipboard = jsonStr; // Always store internally for fallback
+    this.internalClipboard = jsonStr; // Always store internally for editable in-app paste
     this.lastPastePayload = '';
     this.pasteCount = 0;
-    try {
-      if (navigator.clipboard) await navigator.clipboard.writeText(jsonStr);
-    } catch (e) {
-      console.warn('Native clipboard unavailable or failed, using internal clipboard fallback.', e);
+
+    if (this.pngCopyHandler) {
+      // Invoke synchronously inside the user gesture before any await so browser user activation never expires.
+      // Never write raw `{"type":"panvas/elements"...}` JSON into OS `text/plain`.
+      const mode = this.areAllEditableElementsSelected() ? 'page' : 'selection';
+      return Promise.resolve(this.pngCopyHandler(mode)).then(() => undefined, () => undefined);
     }
+
+    return Promise.resolve();
   }
 
   getSelectedElementData(): { type: 'panvas/elements'; strokes: Stroke[]; shapes: any[]; texts: any[]; images: any[] } | null {
@@ -1446,21 +1471,8 @@ export class SelectionEngine {
         newImages.forEach(i => this.imageManager.addImage(i));
 
         this.clearSelection();
-        newStrokes.forEach(s => {
-          this.selectedElements.push({ type: 'stroke', id: s.id });
-          this.selectedIds.add(s.id);
-        });
-        newShapes.forEach(s => {
-          this.selectedElements.push({ type: 'shape', id: s.id });
-          this.selectedIds.add(s.id);
-        });
-        newTexts.forEach(s => {
-          this.selectedElements.push({ type: 'text', id: s.id });
-          this.selectedIds.add(s.id);
-        });
-        newImages.forEach(s => {
-          this.selectedElements.push({ type: 'image', id: s.id });
-          this.selectedIds.add(s.id);
+        ([['stroke', newStrokes], ['shape', newShapes], ['text', newTexts], ['image', newImages]] as const).forEach(([type, list]) => {
+          list.forEach(s => { this.selectedElements.push({ type, id: s.id }); this.selectedIds.add(s.id); });
         });
         this.notifySelectionChange();
         this.drawingEngine.redraw();
@@ -1468,14 +1480,10 @@ export class SelectionEngine {
       },
       undo: () => {
         this.clearSelection();
-        const strokeIds = new Set(newStrokes.map(s => s.id));
-        const shapeIds = new Set(newShapes.map(s => s.id));
-        const textIds = new Set(newTexts.map(s => s.id));
-        const imageIds = new Set(newImages.map(s => s.id));
-        this.drawingEngine.removeStrokes(strokeIds);
-        this.shapeManager.removeShapes(shapeIds);
-        this.textManager.removeTexts(textIds);
-        this.imageManager.removeImages(imageIds);
+        this.drawingEngine.removeStrokes(new Set(newStrokes.map(s => s.id)));
+        this.shapeManager.removeShapes(new Set(newShapes.map(s => s.id)));
+        this.textManager.removeTexts(new Set(newTexts.map(s => s.id)));
+        this.imageManager.removeImages(new Set(newImages.map(s => s.id)));
         this.drawingEngine.redraw();
         onChange?.();
       }
@@ -2299,5 +2307,38 @@ export class SelectionEngine {
 
   getOriginalElementBox(id: string): BoundingBox | undefined {
     return this.originalElementBoxes.get(id);
+  }
+
+  getSelectionSnapshotBounds(pageEl: HTMLElement | null = null): BoundingBox | null {
+    let b: EraseBounds | null = null;
+    for (const el of this.selectedElements) {
+      const box = this.getSelectionBox(el);
+      if (!box) continue;
+      const st = el.type === 'stroke' ? this.getStroke(el.id) : undefined;
+      const sh = el.type === 'shape' ? this.shapeManager.getShapes().find(s => s.id === el.id) : undefined;
+      const pad = st ? strokeBoundsPadding(st) : sh ? (isLinearShapeType(sh.shapeType) ? 0 : (sh.strokeWidth || 2) / 2 + 2) : 2;
+      const h = el.type === 'text' ? Math.max(box.height, pageEl?.querySelector<HTMLElement>(`[data-text-object-id="${el.id}"]`)?.offsetHeight ?? 0) : box.height;
+      b = this.unionDamage(b, rotatedBoxAabb({ ...box, height: h }, el.type === 'stroke' ? 0 : this.getObjectRotation(el), pad));
+    }
+    return b ? { x: b.left, y: b.top, width: Math.max(1, b.right - b.left), height: Math.max(1, b.bottom - b.top) } : null;
+  }
+
+  tidySelectedHandwriting(): boolean {
+    const res = tidyHandwritingStrokes(this.getSelectedStrokes());
+    if (!res.changed) return false;
+    const apply = (list: Stroke[]) => {
+      for (const s of list) {
+        const target = this.getStroke(s.id);
+        if (!target) continue;
+        target.points = s.points.map(p => ({ ...p }));
+        target.inkClip = s.inkClip ? structuredClone(s.inkClip) : undefined;
+        this.drawingEngine.invalidateStrokeGeometry?.(s.id);
+        this.drawingEngine.primeStrokeSnapshot?.(s.id);
+      }
+      this.invalidateCollectiveBoundingBox();
+      this.drawingEngine.redraw();
+    };
+    this.historyManager.push({ description: 'Tidy handwriting', execute: () => apply(res.after), undo: () => apply(res.before) });
+    return true;
   }
 }

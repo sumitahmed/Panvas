@@ -77,6 +77,7 @@ import { DocumentToolCursorOverlay } from './DocumentToolCursorOverlay';
 import { saveNotebookPosition, getNotebookPosition } from '@/lib/readingPosition';
 import { isEventOrSelectionInsideAi, registerActiveSurface } from '@/ai/activeSurfaceRegistry';
 import { compositeContainerCanvasesToJpeg, truncateSurfaceText } from '@/ai/surfaceSnapshot';
+import { copyNotebookVisualAsPng, matchesLastCopiedPng } from '@/services/notebook/notebookPageSnapshot';
 
 function extractTipTapJsonText(node: unknown): string {
   if (!node || typeof node !== 'object') return '';
@@ -93,35 +94,23 @@ function extractTipTapJsonText(node: unknown): string {
 function arePagePropertiesShallowEqual(a: PagePropertySet | undefined, b: PagePropertySet | undefined): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
-  if (
-    a.paperColor !== b.paperColor
-    || a.template !== b.template
-    || a.ruleLineColor !== b.ruleLineColor
-    || a.orientation !== b.orientation
-    || a.pageSize !== b.pageSize
-    || a.layoutMode !== b.layoutMode
-    || a.layoutExtent !== b.layoutExtent
-    || a.infiniteWidth !== b.infiniteWidth
-    || a.margins !== b.margins
-    || a.extraHeight !== b.extraHeight
-    || a.extraTop !== b.extraTop
-    || a.extraRight !== b.extraRight
-    || a.extraBottom !== b.extraBottom
-    || a.extraLeft !== b.extraLeft
-  ) {
-    return false;
+  for (const k of ['paperColor', 'template', 'ruleLineColor', 'orientation', 'pageSize', 'layoutMode', 'layoutExtent', 'infiniteWidth', 'margins', 'extraHeight', 'extraTop', 'extraRight', 'extraBottom', 'extraLeft'] as const) {
+    if (a[k] !== b[k]) return false;
   }
-  const fieldsA = a.templateFields;
-  const fieldsB = b.templateFields;
-  if (fieldsA === fieldsB) return true;
-  if (!fieldsA || !fieldsB) return false;
-  const keysA = Object.keys(fieldsA);
-  const keysB = Object.keys(fieldsB);
-  if (keysA.length !== keysB.length) return false;
-  for (const key of keysA) {
-    if (fieldsA[key] !== fieldsB[key]) return false;
-  }
-  return true;
+  const fa = a.templateFields, fb = b.templateFields;
+  if (fa === fb) return true;
+  if (!fa || !fb) return false;
+  const ka = Object.keys(fa);
+  return ka.length === Object.keys(fb).length && ka.every(k => fa[k] === fb[k]);
+}
+
+function isEditingElement(target?: EventTarget | null): boolean {
+  const el = target instanceof HTMLElement ? target : null;
+  const act = document.activeElement;
+  return Boolean(
+    el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el?.isContentEditable ||
+    act instanceof HTMLInputElement || act instanceof HTMLTextAreaElement || (act as HTMLElement)?.isContentEditable,
+  );
 }
 
 function captureEngineOwnedDrawing(
@@ -2912,102 +2901,60 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
     if (!notebookEngine.drawing.canEditActiveLayer()) return;
     const targetPageId = focusedPageId || activePageId;
     if (!targetPageId) return;
-
-    const reader = new FileReader();
-    reader.onload = async (re) => {
-      const buffer = re.target?.result as ArrayBuffer;
-      if (!buffer) return;
-
-      try {
-        const { canvasRepository } = await import('@/repositories/CanvasRepository');
-        const userId = useAuthStore.getState().user?.id || null;
-
-        const mimeType = file.type || 'image/png';
-        const fileName = file.name || `image_${Date.now()}.png`;
-        const imgData = await canvasRepository.storeImage(userId, targetPageId, fileName, mimeType, buffer, workspace?.id);
-
-        const imgUrl = URL.createObjectURL(new Blob([buffer], { type: mimeType }));
-        const img = new Image();
-        img.onload = () => {
-          const viewportManager = notebookEngine.viewport;
-
-          let width = img.width;
-          let height = img.height;
-          const max = 450;
-          if (width > max || height > max) {
-            const ratio = Math.min(max / width, max / height);
-            width = Math.round(width * ratio);
-            height = Math.round(height * ratio);
-          }
-
-          let pageX = paperDimensions.width / 2;
-          let pageY = paperDimensions.height / 3;
-
-          const pageElem = document.getElementById(`page-${targetPageId}`);
-          if (clientX !== undefined && clientY !== undefined && pageElem) {
-            const rect = pageElem.getBoundingClientRect();
-            const screenX = clientX - rect.left;
-            const screenY = clientY - rect.top;
-            const pt = viewportManager.screenToPage(screenX, screenY);
-            pageX = pt.x;
-            pageY = pt.y + (logicalScrollBases[targetPageId] ?? 0);
-          } else {
-            const pos = getSensiblePastePosition(width, height);
-            pageX = pos.x + width / 2;
-            pageY = pos.y + height / 2;
-          }
-
-          const newImg = {
-            type: 'image' as const,
-            id: imgData.id,
-            x: Math.max(10, Math.min(paperDimensions.width - width - 10, pageX - width / 2)),
-            y: Math.max(10, Math.min(paperDimensions.height - height - 10, pageY - height / 2)),
-            width,
-            height,
-            fileId: imgData.id,
-            rotation: 0,
-            createdAt: Date.now()
-          };
-
-          notebookEngine.images.cacheImage(imgData.id, img);
-          URL.revokeObjectURL(imgUrl);
-          if ((focusedPageIdRef.current || activePageId) !== targetPageId || !notebookEngine.drawing.canEditActiveLayer()) return;
-          notebookEngine.images.addImage(newImg);
-          notebookEngine.drawing.redraw();
-
-          // Switch to select tool and highlight the inserted image
-          notebookEngine.tools.setMode('select');
-          notebookEngine.selection.clearSelection();
-          notebookEngine.selection.selectAt(newImg.x + 10, newImg.y + 10, false);
-
-          notebookEngine.history.pushExecuted({
-            description: 'Insert image',
-            execute: () => {
-              notebookEngine.images.addImage(newImg);
-              notebookEngine.drawing.redraw();
-            },
-            undo: () => {
-              notebookEngine.images.removeImage(imgData.id);
-              notebookEngine.drawing.redraw();
-            }
-          });
-
-          // Immediate persistence
-          if (workspace && notebook && targetPageId) {
-            persistDrawing(captureEngineOwnedDrawing(notebookEngine, notebook?.id, targetPageId));
-          }
-        };
-        img.onerror = (err) => {
-          URL.revokeObjectURL(imgUrl);
-          console.error('Image onload failed:', err);
-        };
-        img.src = imgUrl;
-      } catch (err) {
-        console.error('Failed to store image:', err);
-      }
-    };
-    reader.readAsArrayBuffer(file);
+    try {
+      const buffer = await file.arrayBuffer();
+      const { canvasRepository } = await import('@/repositories/CanvasRepository');
+      const imgData = await canvasRepository.storeImage(useAuthStore.getState().user?.id || null, targetPageId, file.name || `image_${Date.now()}.png`, file.type || 'image/png', buffer, workspace?.id);
+      const imgUrl = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        const r = Math.min(1, 450 / Math.max(img.width, img.height, 1));
+        const width = Math.round(img.width * r), height = Math.round(img.height * r);
+        let pageX = paperDimensions.width / 2, pageY = paperDimensions.height / 3;
+        const pageElem = document.getElementById(`page-${targetPageId}`);
+        if (clientX !== undefined && clientY !== undefined && pageElem) {
+          const rect = pageElem.getBoundingClientRect();
+          const pt = notebookEngine.viewport.screenToPage(clientX - rect.left, clientY - rect.top);
+          pageX = pt.x; pageY = pt.y + (logicalScrollBases[targetPageId] ?? 0);
+        } else {
+          const pos = getSensiblePastePosition(width, height);
+          pageX = pos.x + width / 2; pageY = pos.y + height / 2;
+        }
+        const newImg = { type: 'image' as const, id: imgData.id, x: Math.max(10, Math.min(paperDimensions.width - width - 10, pageX - width / 2)), y: Math.max(10, Math.min(paperDimensions.height - height - 10, pageY - height / 2)), width, height, fileId: imgData.id, rotation: 0, createdAt: Date.now() };
+        notebookEngine.images.cacheImage(imgData.id, img);
+        URL.revokeObjectURL(imgUrl);
+        if ((focusedPageIdRef.current || activePageId) !== targetPageId || !notebookEngine.drawing.canEditActiveLayer()) return;
+        notebookEngine.images.addImage(newImg);
+        notebookEngine.drawing.redraw();
+        notebookEngine.tools.setMode('select');
+        notebookEngine.selection.clearSelection();
+        notebookEngine.selection.selectAt(newImg.x + 10, newImg.y + 10, false);
+        notebookEngine.history.pushExecuted({
+          description: 'Insert image',
+          execute: () => { notebookEngine.images.addImage(newImg); notebookEngine.drawing.redraw(); },
+          undo: () => { notebookEngine.images.removeImage(imgData.id); notebookEngine.drawing.redraw(); },
+        });
+        if (workspace && notebook && targetPageId) persistDrawing(captureEngineOwnedDrawing(notebookEngine, notebook.id, targetPageId));
+      };
+      img.onerror = () => URL.revokeObjectURL(imgUrl);
+      img.src = imgUrl;
+    } catch (err) { console.error('Failed to store image:', err); }
   }, [focusedPageId, activePageId, notebookEngine, paperDimensions, getSensiblePastePosition, workspace, notebook, logicalScrollBases]);
+
+  const commitPastedText = useCallback((targetPageId: string, newText: TextObject, description: string) => {
+    notebookEngine.texts.addText(newText);
+    setTextObjects([...notebookEngine.texts.getTexts()]);
+    notebookEngine.tools.setMode('select');
+    notebookEngine.selection.clearSelection();
+    notebookEngine.selection.selectAt(newText.x + 10, newText.y + 10, false);
+    notebookEngine.drawing.redraw();
+    notebookEngine.history.pushExecuted({
+      description,
+      execute: () => { notebookEngine.texts.addText(newText); setTextObjects([...notebookEngine.texts.getTexts()]); notebookEngine.drawing.redraw(); },
+      undo: () => { notebookEngine.texts.removeText(newText.id); notebookEngine.selection.clearSelection(); setTextObjects([...notebookEngine.texts.getTexts()]); notebookEngine.drawing.redraw(); },
+    });
+    if (workspace && notebook && targetPageId) persistDrawing(captureEngineOwnedDrawing(notebookEngine, notebook.id, targetPageId));
+  }, [notebook, notebookEngine, workspace]);
 
   // Import rich text formatted content as editable TextObject (OneNote style paste)
   const importRichText = useCallback((content: any, customX?: number, customY?: number, pastePresentation?: 'sticky-note' | 'mixed-paste') => {
@@ -3101,43 +3048,11 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
       y = customY;
     }
 
-    const newText: TextObject = {
-      id: generateId('txt'),
-      type: 'text',
-      x,
-      y,
-      width: boxWidth,
-      content,
-      createdAt: Date.now(),
+    commitPastedText(targetPageId, {
+      id: generateId('txt'), type: 'text', x, y, width: boxWidth, content, createdAt: Date.now(),
       metadata: pastePresentation ? { pastePresentation } : undefined,
-    };
-
-    notebookEngine.texts.addText(newText);
-    setTextObjects([...notebookEngine.texts.getTexts()]);
-    notebookEngine.tools.setMode('select');
-    notebookEngine.selection.clearSelection();
-    notebookEngine.selection.selectAt(newText.x + 10, newText.y + 10, false);
-    notebookEngine.drawing.redraw();
-
-    notebookEngine.history.pushExecuted({
-      description: 'Paste formatted text',
-      execute: () => {
-        notebookEngine.texts.addText(newText);
-        setTextObjects([...notebookEngine.texts.getTexts()]);
-        notebookEngine.drawing.redraw();
-      },
-      undo: () => {
-        notebookEngine.texts.removeText(newText.id);
-        notebookEngine.selection.clearSelection();
-        setTextObjects([...notebookEngine.texts.getTexts()]);
-        notebookEngine.drawing.redraw();
-      }
-    });
-
-    if (workspace && notebook && targetPageId) {
-      persistDrawing(captureEngineOwnedDrawing(notebookEngine, notebook?.id, targetPageId));
-    }
-  }, [focusedPageId, activePageId, getSensiblePastePosition, notebookEngine, workspace, notebook, handlePagePropertiesUpdate]);
+    }, 'Paste formatted text');
+  }, [focusedPageId, activePageId, getSensiblePastePosition, notebookEngine, handlePagePropertiesUpdate, commitPastedText]);
 
   // Import text as editable TextObject (plain text fallback)
   const importText = useCallback((rawText: string, customX?: number, customY?: number, pastePresentation?: 'sticky-note') => {
@@ -3173,43 +3088,11 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
       y = customY;
     }
 
-    const newText: TextObject = {
-      id: generateId('txt'),
-      type: 'text',
-      x,
-      y,
-      width: 320,
-      content,
-      createdAt: Date.now(),
+    commitPastedText(targetPageId, {
+      id: generateId('txt'), type: 'text', x, y, width: 320, content, createdAt: Date.now(),
       metadata: pastePresentation ? { pastePresentation } : undefined,
-    };
-
-    notebookEngine.texts.addText(newText);
-    setTextObjects([...notebookEngine.texts.getTexts()]);
-    notebookEngine.tools.setMode('select');
-    notebookEngine.selection.clearSelection();
-    notebookEngine.selection.selectAt(newText.x + 10, newText.y + 10, false);
-    notebookEngine.drawing.redraw();
-
-    notebookEngine.history.pushExecuted({
-      description: 'Paste text',
-      execute: () => {
-        notebookEngine.texts.addText(newText);
-        setTextObjects([...notebookEngine.texts.getTexts()]);
-        notebookEngine.drawing.redraw();
-      },
-      undo: () => {
-        notebookEngine.texts.removeText(newText.id);
-        notebookEngine.selection.clearSelection();
-        setTextObjects([...notebookEngine.texts.getTexts()]);
-        notebookEngine.drawing.redraw();
-      }
-    });
-
-    if (workspace && notebook && targetPageId) {
-      persistDrawing(captureEngineOwnedDrawing(notebookEngine, notebook?.id, targetPageId));
-    }
-  }, [focusedPageId, activePageId, toolState.color, getSensiblePastePosition, notebookEngine, workspace, notebook, importRichText]);
+    }, 'Paste text');
+  }, [focusedPageId, activePageId, toolState.color, getSensiblePastePosition, notebookEngine, importRichText, commitPastedText]);
 
   const handledPasteEvents = useRef(new WeakSet<Event>());
 
@@ -3259,6 +3142,15 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
   }, [notebookEngine]);
 
   const handlePasteFromClipboard = useCallback(async (e?: React.ClipboardEvent | ClipboardEvent) => {
+    const isTextEditing = isEditingElement(e?.target);
+    const tryPasteMatchedPng = async (blob: Blob): Promise<boolean> => {
+      if (!notebookEngine.selection.hasInternalClipboard() || !(await matchesLastCopiedPng(blob))) return false;
+      if (!notebookEngine.selection.pasteInternalClipboard()) return false;
+      setTextObjects([...notebookEngine.texts.getTexts()]);
+      notebookEngine.input.notifyChange();
+      return true;
+    };
+
     // 0. A genuine image payload always becomes a standalone canvas image —
     // even when a text editor is focused. Deferring to native paste here made
     // editors consume image clipboards as base64 text (data URLs landing in
@@ -3276,19 +3168,13 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
         if (handledPasteEvents.current.has(nativeEvent)) return;
         handledPasteEvents.current.add(nativeEvent);
         e.preventDefault();
+        if (!isTextEditing && (await tryPasteMatchedPng(imageFile))) return;
         await importImage(imageFile);
         return;
       }
     }
 
     // 1. If inside a native input / TipTap text editor, let it paste natively
-    const pasteTarget = e?.target instanceof HTMLElement ? e.target : null;
-    const isTextEditing = (
-      Boolean(pasteTarget?.isContentEditable) ||
-      document.activeElement instanceof HTMLInputElement ||
-      document.activeElement instanceof HTMLTextAreaElement ||
-      !!(document.activeElement as HTMLElement)?.isContentEditable
-    );
     if (isTextEditing) return;
 
     if (e) {
@@ -3299,52 +3185,36 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
     const pastePageId = focusedPageIdRef.current;
     const stillOnPage = () => focusedPageIdRef.current === pastePageId;
 
-    // 2. Check ClipboardEvent items if provided (e.g. from onPaste or window paste event)
-    if (e && 'clipboardData' in e && e.clipboardData) {
-      const textData = e.clipboardData.getData('text/plain');
-      const htmlData = e.clipboardData.getData('text/html');
-
-      // b. Explicit Panvas element JSON payload from live clipboard
-      if (textData && textData.trim().startsWith('{"type":"panvas/elements"')) {
+    const pasteTextOrHtml = (htmlData: string, textData: string, original?: DataTransfer): boolean => {
+      if (textData.trim().startsWith('{"type":"panvas/elements"')) {
         try {
           const parsed = JSON.parse(textData);
-          if (parsed?.type === 'panvas/elements') {
-            e.preventDefault();
-            const success = notebookEngine.selection.pasteElements(parsed);
-            if (success) {
-              setTextObjects([...notebookEngine.texts.getTexts()]);
-              return;
-            }
+          if (parsed?.type === 'panvas/elements' && notebookEngine.selection.pasteElements(parsed)) {
+            setTextObjects([...notebookEngine.texts.getTexts()]);
+            return true;
           }
-        } catch {
-          // not valid JSON
-        }
+        } catch { /* ignore */ }
       }
-
-      if ((htmlData || textData) && pasteIntoDocument(htmlData, textData, e.clipboardData)) { e.preventDefault(); return; }
-
-      // c. Formatted HTML from OS clipboard
-      if (htmlData && htmlData.trim().length > 0) {
-        e.preventDefault();
+      if ((htmlData || textData) && pasteIntoDocument(htmlData, textData, original)) return true;
+      if (htmlData.trim()) {
         const json = htmlToTipTapJson(htmlData);
-        if (json && json.content && json.content.length > 0) {
-          importRichText(json, undefined, undefined, getPlainTextPastePresentation(json));
-          return;
-        }
+        if (json?.content?.length) { importRichText(json, undefined, undefined, getPlainTextPastePresentation(json)); return true; }
       }
-
-      // d. Plain text from OS clipboard
-      if (textData && textData.trim().length > 0) {
-        e.preventDefault();
+      if (textData.trim()) {
         const content = parsePlainTextClipboard(textData);
-        if (content) {
-          importRichText(content, undefined, undefined, getPlainTextPastePresentation(content));
-        } else {
-          importText(textData, undefined, undefined, 'sticky-note');
-        }
+        if (content) importRichText(content, undefined, undefined, getPlainTextPastePresentation(content));
+        else importText(textData, undefined, undefined, 'sticky-note');
+        return true;
+      }
+      return false;
+    };
+
+    // 2. Check ClipboardEvent items if provided (e.g. from onPaste or window paste event)
+    if (e && 'clipboardData' in e && e.clipboardData) {
+      if (pasteTextOrHtml(e.clipboardData.getData('text/html'), e.clipboardData.getData('text/plain'), e.clipboardData)) {
+        e.preventDefault();
         return;
       }
-
       if (notebookEngine.selection.pasteInternalClipboard()) {
         e.preventDefault();
         notebookEngine.input.notifyChange();
@@ -3354,7 +3224,7 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
 
     // 3. Programmatic clipboard read (e.g. from context menu click)
     try {
-      if (navigator.clipboard && typeof navigator.clipboard.read === 'function') {
+      if (navigator.clipboard?.read) {
         try {
           const clipboardItems = await navigator.clipboard.read();
           if (!stillOnPage()) return;
@@ -3363,66 +3233,22 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
             if (imageType) {
               const blob = await item.getType(imageType);
               if (!stillOnPage()) return;
-              const ext = imageType.split('/')[1] || 'png';
-              const file = new File([blob], `pasted_image_${Date.now()}.${ext}`, { type: imageType });
-              await importImage(file);
+              if (await tryPasteMatchedPng(blob)) return;
+              await importImage(new File([blob], `pasted_image_${Date.now()}.${imageType.split('/')[1] || 'png'}`, { type: imageType }));
               return;
             }
-
             if (item.types.includes('text/html')) {
-              const htmlBlob = await item.getType('text/html');
-              const htmlText = await htmlBlob.text();
+              const htmlText = await (await item.getType('text/html')).text();
               if (!stillOnPage()) return;
-              if (htmlText && htmlText.trim().length > 0) {
-                if (pasteIntoDocument(htmlText, '')) return;
-                const json = htmlToTipTapJson(htmlText);
-                if (json && json.content && json.content.length > 0) {
-                  importRichText(json, undefined, undefined, getPlainTextPastePresentation(json));
-                  return;
-                }
-              }
+              if (htmlText.trim() && pasteTextOrHtml(htmlText, '')) return;
             }
           }
-        } catch {
-          // navigator.clipboard.read() might fail or be restricted
-        }
+        } catch { /* navigator.clipboard.read() might fail */ }
       }
-
-      let text = '';
-      if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
-        try {
-          text = await navigator.clipboard.readText();
-        } catch {
-          // fallback
-        }
-      }
-
+      const text = navigator.clipboard?.readText ? await navigator.clipboard.readText().catch(() => '') : '';
       if (!stillOnPage()) return;
-      if (text && text.trim().length > 0) {
-        if (text.trim().startsWith('{"type":"panvas/elements"')) {
-          try {
-            const parsed = JSON.parse(text);
-            if (parsed?.type === 'panvas/elements') {
-              const success = notebookEngine.selection.pasteElements(parsed);
-              if (success) {
-                setTextObjects([...notebookEngine.texts.getTexts()]);
-                return;
-              }
-            }
-          } catch {
-            // not valid JSON
-          }
-        }
-        if (pasteIntoDocument('', text)) return;
-        const content = parsePlainTextClipboard(text);
-        if (content) {
-          importRichText(content, undefined, undefined, getPlainTextPastePresentation(content));
-        } else {
-          importText(text, undefined, undefined, 'sticky-note');
-        }
-      } else if (notebookEngine.selection.pasteInternalClipboard()) {
-        notebookEngine.input.notifyChange();
-      }
+      if (text.trim() && pasteTextOrHtml('', text)) return;
+      if (notebookEngine.selection.pasteInternalClipboard()) notebookEngine.input.notifyChange();
     } catch (err) {
       console.error('Failed to paste from clipboard:', err);
     }
@@ -3463,65 +3289,40 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
       editingTextId: null,
     });
 
+    const patchBar = (patch: Record<string, unknown>, requireRecognizing = false) => setConversionBarState(prev => (
+      prev.open && prev.mode === mode && (!requireRecognizing || prev.isRecognizing) ? { ...prev, ...patch } : prev
+    ));
     try {
+      const provider = getHandwritingRecognitionProvider();
       if (mode === 'math') {
         const { recognizeHandwritingToMath } = await import('@/services/handwriting/mathRecognizer');
-        const provider = getHandwritingRecognitionProvider();
         const result = await recognizeHandwritingToMath(strokes, {
           provider,
           language: preferences.language,
           onProgress: ({ currentLine, totalLines }) => {
-            if (requestGen !== conversionRequestGenRef.current) return;
-            setConversionBarState(prev => (
-              prev.open && prev.mode === 'math' && prev.isRecognizing
-                ? {
-                    ...prev,
-                    lineCount: totalLines,
-                    statusMessage: totalLines > 1 ? `Recognizing line ${currentLine} of ${totalLines}…` : null,
-                  }
-                : prev
-            ));
+            if (requestGen === conversionRequestGenRef.current) {
+              patchBar({ lineCount: totalLines, statusMessage: totalLines > 1 ? `Recognizing line ${currentLine} of ${totalLines}…` : null }, true);
+            }
           },
         });
         if (requestGen !== conversionRequestGenRef.current) return;
-        setConversionBarState(prev => (
-          prev.open && prev.mode === 'math'
-            ? {
-                ...prev,
-                isRecognizing: false,
-                initialValue: result.latex,
-                lineCount: result.lineCount,
-                strokeCount: result.strokeCount || strokes.length,
-                statusMessage: result.warnings[0] ?? null,
-              }
-            : prev
-        ));
+        patchBar({ isRecognizing: false, initialValue: result.latex, lineCount: result.lineCount, strokeCount: result.strokeCount || strokes.length, statusMessage: result.warnings[0] ?? null });
         return;
       }
 
       const { recognizeSelectedHandwritingMultiLine } = await import('@/services/handwriting/multiLineOrdering');
-      const provider = getHandwritingRecognitionProvider();
       const result = await recognizeSelectedHandwritingMultiLine(provider, strokes, { language: preferences.language });
       if (requestGen !== conversionRequestGenRef.current) return;
-      setConversionBarState(prev => (
-        prev.open && prev.mode === 'text'
-          ? {
-              ...prev,
-              isRecognizing: false,
-              initialValue: result.fullText,
-              lines: result.lines,
-              providerId: result.providerId,
-              lineCount: result.lines.length,
-              strokeCount: result.strokeCount || strokes.length,
-              statusMessage: !result.isAvailable
-                ? (result.error ?? 'Handwriting recognition is unavailable on this device. Edit text below to apply.')
-                : (result.status === 'error' ? 'Recognition partially failed — review and edit below.' : null),
-            }
-          : prev
-      ));
+      patchBar({
+        isRecognizing: false, initialValue: result.fullText, lines: result.lines, providerId: result.providerId,
+        lineCount: result.lines.length, strokeCount: result.strokeCount || strokes.length,
+        statusMessage: !result.isAvailable
+          ? (result.error ?? 'Handwriting recognition is unavailable on this device. Edit text below to apply.')
+          : (result.status === 'error' ? 'Recognition partially failed — review and edit below.' : null),
+      });
     } catch (err) {
       if (requestGen !== conversionRequestGenRef.current) return;
-      console.error('Handwriting recognition error:', err);
+      console.error(err);
       setConversionBarState(prev => ({
         ...prev,
         isRecognizing: false,
@@ -3650,35 +3451,41 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
     setHandwritingStrokes([]);
   }, [activePageId, notebook?.id, notebookEngine, persistDrawing]);
 
+  const selectAllPendingRef = useRef(false);
+  const copySnapshotForMode = useCallback(async (mode: 'page' | 'selection'): Promise<boolean> => {
+    const targetPageId = focusedPageIdRef.current || activePageId;
+    const ok = await copyNotebookVisualAsPng({
+      pageElement: targetPageId ? document.getElementById(`page-${targetPageId}`) : null,
+      engine: notebookEngine,
+      properties: notebookEngine.getProperties(),
+      mode,
+    });
+    if (ok) useUIStore.getState().showToast(mode === 'page' ? 'Copied page as PNG image' : 'Copied selection as PNG image', 'info');
+    return ok;
+  }, [activePageId, notebookEngine]);
+
+  useEffect(() => {
+    notebookEngine.selection.setPngCopyHandler(mode => copySnapshotForMode(mode));
+    const unsub = notebookEngine.selection.subscribe(() => {
+      if (!notebookEngine.selection.getSelectedElements().length) selectAllPendingRef.current = false;
+    });
+    return () => { notebookEngine.selection.setPngCopyHandler(undefined); unsub(); };
+  }, [copySnapshotForMode, notebookEngine]);
+
   // Centralized command dispatcher shared between context menu & keyboard
-  const executeCommand = useCallback(async (command: 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'duplicate' | 'delete' | 'selectAll' | 'bringToFront' | 'bringForward' | 'sendBackward' | 'sendToBack' | 'convertHandwriting' | 'convertHandwritingMath') => {
-    const isTextEditing = (
-      document.activeElement instanceof HTMLInputElement ||
-      document.activeElement instanceof HTMLTextAreaElement ||
-      !!(document.activeElement as HTMLElement)?.isContentEditable
-    );
+  const executeCommand = useCallback(async (command: 'undo' | 'redo' | 'cut' | 'copy' | 'copyPageAsImage' | 'copySelectionAsImage' | 'paste' | 'duplicate' | 'delete' | 'selectAll' | 'bringToFront' | 'bringForward' | 'sendBackward' | 'sendToBack' | 'convertHandwriting' | 'convertHandwritingMath' | 'tidyHandwriting') => {
+    const isTextEditing = isEditingElement();
 
     switch (command) {
       case 'undo':
-        if ((document.activeElement as HTMLElement)?.closest('.ProseMirror')) {
-          const text = notebookEngine.texts.getFocusedText(), editor = text && notebookEngine.texts.getEditor(text.id);
-          if (!editor?.commands.undo()) runDocumentLayoutHistory(notebookEngine, 'undo', editor);
-        } else if (isTextEditing) {
-          document.execCommand('undo');
-        } else if (notebookEngine.history.canUndo()) {
-          notebookEngine.history.undo();
-          setTextObjects([...notebookEngine.texts.getTexts()]);
-          notebookEngine.drawing.redraw();
-        }
-        break;
       case 'redo':
         if ((document.activeElement as HTMLElement)?.closest('.ProseMirror')) {
           const text = notebookEngine.texts.getFocusedText(), editor = text && notebookEngine.texts.getEditor(text.id);
-          if (!editor?.commands.redo()) runDocumentLayoutHistory(notebookEngine, 'redo', editor);
+          if (!editor?.commands[command]()) runDocumentLayoutHistory(notebookEngine, command, editor);
         } else if (isTextEditing) {
-          document.execCommand('redo');
-        } else if (notebookEngine.history.canRedo()) {
-          notebookEngine.history.redo();
+          document.execCommand(command);
+        } else if (command === 'undo' ? notebookEngine.history.canUndo() : notebookEngine.history.canRedo()) {
+          notebookEngine.history[command]();
           setTextObjects([...notebookEngine.texts.getTexts()]);
           notebookEngine.drawing.redraw();
         }
@@ -3694,9 +3501,19 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
       case 'copy':
         if (isTextEditing) {
           document.execCommand('copy');
-        } else {
+        } else if (notebookEngine.selection.getSelectedElements().length > 0) {
+          selectAllPendingRef.current = false;
           await notebookEngine.selection.copySelection();
+        } else if (selectAllPendingRef.current) {
+          selectAllPendingRef.current = false;
+          await copySnapshotForMode('page');
         }
+        break;
+      case 'copyPageAsImage':
+        if (!isTextEditing) await copySnapshotForMode('page');
+        break;
+      case 'copySelectionAsImage':
+        if (!isTextEditing && notebookEngine.selection.getSelectedElements().length > 0) await copySnapshotForMode('selection');
         break;
       case 'paste':
         if (isTextEditing) {
@@ -3712,25 +3529,13 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
         }
         break;
       case 'bringToFront':
-        if (!isTextEditing && notebookEngine.bringSelectionToFront()) {
-          setTextObjects([...notebookEngine.texts.getTexts()]);
-        }
-        break;
       case 'bringForward':
-        if (!isTextEditing && notebookEngine.bringSelectionForward()) {
-          setTextObjects([...notebookEngine.texts.getTexts()]);
-        }
-        break;
       case 'sendBackward':
-        if (!isTextEditing && notebookEngine.sendSelectionBackward()) {
-          setTextObjects([...notebookEngine.texts.getTexts()]);
-        }
+      case 'sendToBack': {
+        const zFn = command === 'bringToFront' ? notebookEngine.bringSelectionToFront : command === 'bringForward' ? notebookEngine.bringSelectionForward : command === 'sendBackward' ? notebookEngine.sendSelectionBackward : notebookEngine.sendSelectionToBack;
+        if (!isTextEditing && zFn.call(notebookEngine)) setTextObjects([...notebookEngine.texts.getTexts()]);
         break;
-      case 'sendToBack':
-        if (!isTextEditing && notebookEngine.sendSelectionToBack()) {
-          setTextObjects([...notebookEngine.texts.getTexts()]);
-        }
-        break;
+      }
       case 'delete':
         if (!isTextEditing) {
           notebookEngine.selection.deleteSelection();
@@ -3742,6 +3547,7 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
           document.execCommand('selectAll');
         } else {
           notebookEngine.selection.selectAll();
+          selectAllPendingRef.current = true;
         }
         break;
       case 'convertHandwriting':
@@ -3750,21 +3556,29 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
       case 'convertHandwritingMath':
         if (!isTextEditing) void openHandwritingConversion('math');
         break;
+      case 'tidyHandwriting':
+        if (!isTextEditing) {
+          const changed = notebookEngine.selection.tidySelectedHandwriting();
+          if (changed) {
+            notebookEngine.input.notifyChange();
+            useUIStore.getState().showToast('Handwriting tidied', 'info');
+          } else {
+            useUIStore.getState().showToast('Selected handwriting already looks tidy', 'info');
+          }
+        }
+        break;
     }
-  }, [notebookEngine, handlePasteFromClipboard, openHandwritingConversion]);
+  }, [copySnapshotForMode, notebookEngine, handlePasteFromClipboard, openHandwritingConversion]);
+
+  const handleTidyHandwriting = useCallback(() => {
+    void executeCommand('tidyHandwriting');
+  }, [executeCommand]);
 
   // Global Keyboard Shortcuts (Consolidated)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (isEventOrSelectionInsideAi(e.target)) return;
-      const isTextEditing = (
-        e.target instanceof HTMLInputElement ||
-        e.target instanceof HTMLTextAreaElement ||
-        (e.target as HTMLElement)?.isContentEditable ||
-        document.activeElement instanceof HTMLInputElement ||
-        document.activeElement instanceof HTMLTextAreaElement ||
-        !!(document.activeElement as HTMLElement)?.isContentEditable
-      );
+      const isTextEditing = isEditingElement(e.target);
 
       if (e.key === 'F11') {
         e.preventDefault();
@@ -3840,8 +3654,12 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
 
         if (e.key.toLowerCase() === 'c') {
           if (!isTextEditing) {
-            e.preventDefault();
-            executeCommand('copy');
+            const hasCanvasTarget = notebookEngine.selection.getSelectedElements().length > 0 || selectAllPendingRef.current;
+            const hasDomTextSelection = Boolean(window.getSelection?.()?.toString().trim());
+            if (hasCanvasTarget || !hasDomTextSelection) {
+              e.preventDefault();
+              void executeCommand('copy');
+            }
           }
           return;
         }
@@ -3883,29 +3701,17 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
       if (isTextEditing) return;
 
       const key = e.key.toLowerCase();
-
-      switch (key) {
-        case 'v': notebookEngine.tools.setMode('select'); break;
-        case 't': notebookEngine.tools.setMode('text'); break;
-        case 'p': notebookEngine.tools.setDrawingTool('pen'); break;
-        case 'n': notebookEngine.tools.setDrawingTool('pencil'); break;
-        case 'h': notebookEngine.tools.setDrawingTool('highlighter'); break;
-        case 'm': notebookEngine.tools.setDrawingTool('marker'); break;
-        case 'e': notebookEngine.tools.setMode('erase'); break;
-        case 'r': notebookEngine.tools.setShapeTool('rectangle'); break;
-        case 'o': notebookEngine.tools.setShapeTool('ellipse'); break;
-        case 'a': notebookEngine.tools.setShapeTool('arrow'); break;
-        case 'l': notebookEngine.tools.setShapeTool('line'); break;
-        case 'delete':
-        case 'backspace':
-          if (notebookEngine.selection.getSelectedElements().length > 0) {
-            e.preventDefault();
-            executeCommand('delete');
-          }
-          break;
-        case 'escape':
-          notebookEngine.selection.clearSelection();
-          break;
+      const tools = notebookEngine.tools;
+      const toolAction: Record<string, () => void> = {
+        v: () => tools.setMode('select'), t: () => tools.setMode('text'), e: () => tools.setMode('erase'),
+        p: () => tools.setDrawingTool('pen'), n: () => tools.setDrawingTool('pencil'), h: () => tools.setDrawingTool('highlighter'), m: () => tools.setDrawingTool('marker'),
+        r: () => tools.setShapeTool('rectangle'), o: () => tools.setShapeTool('ellipse'), a: () => tools.setShapeTool('arrow'), l: () => tools.setShapeTool('line'),
+        escape: () => notebookEngine.selection.clearSelection(),
+      };
+      if (toolAction[key]) toolAction[key]();
+      else if ((key === 'delete' || key === 'backspace') && notebookEngine.selection.getSelectedElements().length > 0) {
+        e.preventDefault();
+        executeCommand('delete');
       }
     };
 
@@ -3917,17 +3723,7 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
   useEffect(() => {
     if (workspaceViewMode !== 'edit') return;
     const onWindowPaste = (e: ClipboardEvent) => {
-      const isTextEditing = (
-        e.target instanceof HTMLInputElement ||
-        e.target instanceof HTMLTextAreaElement ||
-        (e.target as HTMLElement)?.isContentEditable ||
-        document.activeElement instanceof HTMLInputElement ||
-        document.activeElement instanceof HTMLTextAreaElement ||
-        !!(document.activeElement as HTMLElement)?.isContentEditable
-      );
-      if (isTextEditing) return;
-
-      handlePasteFromClipboard(e);
+      if (!isEditingElement(e.target)) handlePasteFromClipboard(e);
     };
 
     window.addEventListener('paste', onWindowPaste);
@@ -3943,23 +3739,15 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
     if (editor && blockId && !target.closest('[data-block-id]')?.contains(editor.view.domAtPos(editor.state.selection.from).node)) {
       editor.commands.focusDocumentationBlock(blockId);
     }
-    const hasSelection = notebookEngine.selection.getSelectedElements().length > 0;
-    const canConvertHandwriting = notebookEngine.selection.hasSelectedStrokes();
-    const isTextEditing = (
-      document.activeElement instanceof HTMLInputElement ||
-      document.activeElement instanceof HTMLTextAreaElement ||
-      !!(document.activeElement as HTMLElement)?.isContentEditable
-    );
-
     setContextMenu({
       isOpen: true,
       x: e.clientX,
       y: e.clientY,
-      hasSelection,
-      isTextEditing,
+      hasSelection: notebookEngine.selection.getSelectedElements().length > 0,
+      isTextEditing: isEditingElement(),
       canUndo: notebookEngine.history.canUndo(),
       canRedo: notebookEngine.history.canRedo(),
-      canConvertHandwriting,
+      canConvertHandwriting: notebookEngine.selection.hasSelectedStrokes(),
       editor: editor ?? null,
       blockId,
     });
@@ -4090,53 +3878,22 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
     });
   }, [activePageId, activeNotebookSectionId, page?.sectionId, pageProperties]);
 
-  const handleExportPagePdf = useCallback(async () => {
-    if (!page || !notebook) return;
+  const runPdfCmd = useCallback(async (kind: 'exportPageToPdf' | 'exportNotebookToPdf' | 'printPage' | 'printNotebook') => {
+    const isNb = kind === 'exportNotebookToPdf' || kind === 'printNotebook';
+    const targetId = isNb ? notebook?.id : page?.id;
+    if (!targetId || (kind === 'exportPageToPdf' && !notebook)) return;
     setIsExportingPdf(true);
     try {
-      const { exportPageToPdf } = await import('@/services/pdf/notebookExportCommands');
-      await exportPageToPdf(page.id, { drawingOverrides: { [page.id]: notebookEngine.getDrawingData() } });
-    } finally {
-      setIsExportingPdf(false);
-    }
+      const cmds = await import('@/services/pdf/notebookExportCommands');
+      const activeId = isNb ? focusedPageIdRef.current : page?.id;
+      const drawingOverrides = activeId ? { [activeId]: notebookEngine.getDrawingData() } : undefined;
+      await cmds[kind](targetId, { drawingOverrides });
+    } finally { setIsExportingPdf(false); }
   }, [notebook, notebookEngine, page]);
-
-  const handleExportNotebookPdf = useCallback(async () => {
-    if (!notebook) return;
-    setIsExportingPdf(true);
-    try {
-      const { exportNotebookToPdf } = await import('@/services/pdf/notebookExportCommands');
-      const activeId = focusedPageIdRef.current;
-      const overrides = activeId ? { [activeId]: notebookEngine.getDrawingData() } : undefined;
-      await exportNotebookToPdf(notebook.id, { drawingOverrides: overrides });
-    } finally {
-      setIsExportingPdf(false);
-    }
-  }, [notebook, notebookEngine]);
-
-  const handlePrintPage = useCallback(async () => {
-    if (!page) return;
-    setIsExportingPdf(true);
-    try {
-      const { printPage } = await import('@/services/pdf/notebookExportCommands');
-      await printPage(page.id, { drawingOverrides: { [page.id]: notebookEngine.getDrawingData() } });
-    } finally {
-      setIsExportingPdf(false);
-    }
-  }, [notebookEngine, page]);
-
-  const handlePrintNotebook = useCallback(async () => {
-    if (!notebook) return;
-    setIsExportingPdf(true);
-    try {
-      const { printNotebook } = await import('@/services/pdf/notebookExportCommands');
-      const activeId = focusedPageIdRef.current;
-      const overrides = activeId ? { [activeId]: notebookEngine.getDrawingData() } : undefined;
-      await printNotebook(notebook.id, { drawingOverrides: overrides });
-    } finally {
-      setIsExportingPdf(false);
-    }
-  }, [notebook, notebookEngine]);
+  const handleExportPagePdf = () => runPdfCmd('exportPageToPdf');
+  const handleExportNotebookPdf = () => runPdfCmd('exportNotebookToPdf');
+  const handlePrintPage = () => runPdfCmd('printPage');
+  const handlePrintNotebook = () => runPdfCmd('printNotebook');
 
   if (!activePageId) return null;
 
@@ -4156,9 +3913,34 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
   const hasInlineNavigator = notebookModeLevel === 0 ? !isSidebarOpen : isNotebookPaneVisible;
   const useTwoTierHeader = (hasInlineNavigator && effectiveHeaderWidth > 0 && effectiveHeaderWidth < 1120)
     || (effectiveHeaderWidth > 0 && effectiveHeaderWidth < 680);
+  const pageUtilProps = {
+    engine: notebookEngine,
+    workspaceId: workspace?.id,
+    notebookId: notebook?.id,
+    ownerId: focusedPage?.id,
+    editable: workspaceViewMode === 'edit',
+    onPageDataPersisted: handlePageAudioPersisted,
+    onVoiceDelete: handleDeleteVoiceNote,
+    onVoiceRename: handleRenameVoiceNote,
+    onChange: handleLayersChange,
+    onExportPage: () => void handleExportPagePdf(),
+    onExportNotebook: () => void handleExportNotebookPdf(),
+    onPrintPage: () => void handlePrintPage(),
+    onPrintNotebook: () => void handlePrintNotebook(),
+    isExporting: isExportingPdf,
+  };
   const landscapePageUtilities = !isMobileViewport && hasTouchInput && isCompactWorkspace
-    ? <NotebookPageUtilities engine={notebookEngine} workspaceId={workspace?.id} notebookId={notebook?.id} ownerId={focusedPage?.id} editable={workspaceViewMode === 'edit'} onPageDataPersisted={handlePageAudioPersisted} onVoiceDelete={handleDeleteVoiceNote} onVoiceRename={handleRenameVoiceNote} onChange={handleLayersChange} onExportPage={() => void handleExportPagePdf()} onExportNotebook={() => void handleExportNotebookPdf()} onPrintPage={() => void handlePrintPage()} onPrintNotebook={() => void handlePrintNotebook()} isExporting={isExportingPdf} embedded />
+    ? <NotebookPageUtilities {...pageUtilProps} embedded />
     : undefined;
+  const toolbarProps = {
+    editor: activeEditor,
+    engine: notebookEngine,
+    workspaceId: workspace?.id,
+    onConvertHandwriting: convertHandwritingToText,
+    onConvertHandwritingToMath: convertHandwritingToMath,
+    onTidyHandwriting: handleTidyHandwriting,
+    pageUtilities: landscapePageUtilities,
+  };
 
   return (
     <React.Profiler id="NotebookSurface" onRender={gate0OnRender}>
@@ -4217,7 +3999,7 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
           <span className="hidden max-[419px]:inline">Fit</span>
         </button>
         <button type="button" className="panvas-icon-control focus-ring" onClick={() => useUIStore.getState().togglePropertiesPanel()} aria-label="Open page and view inspector" aria-expanded={isPropertiesPanelOpen}><PanelRight size={18} /></button>
-        <NotebookPageUtilities engine={notebookEngine} workspaceId={workspace?.id} notebookId={notebook?.id} ownerId={focusedPage?.id} editable={workspaceViewMode === 'edit'} onPageDataPersisted={handlePageAudioPersisted} onVoiceDelete={handleDeleteVoiceNote} onVoiceRename={handleRenameVoiceNote} onChange={handleLayersChange} compact onExportPage={() => void handleExportPagePdf()} onExportNotebook={() => void handleExportNotebookPdf()} onPrintPage={() => void handlePrintPage()} onPrintNotebook={() => void handlePrintNotebook()} isExporting={isExportingPdf} />
+        <NotebookPageUtilities {...pageUtilProps} compact />
         <NotebookWorkspaceControls focusOnly embedded />
       </div>}
       {useCompactDocumentChrome && workspaceViewMode !== 'present' && notebookModeLevel === 2 && (
@@ -4239,7 +4021,7 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
         ) : (
           <div ref={fullscreenToolbarHostRef} className="panvas-fullscreen-toolbar-host absolute left-3 right-3 top-3 z-40 flex min-w-0 justify-center overflow-visible pointer-events-none">
             <div className="panvas-layer-toolbar panvas-floating-surface flex w-fit max-w-full items-center gap-1 overflow-visible rounded-2xl p-1 pointer-events-auto" role="toolbar" aria-label="Fullscreen notebook tools">
-              {workspaceViewMode === 'edit' && <NotebookFloatingToolbar editor={activeEditor} engine={notebookEngine} workspaceId={workspace?.id} onConvertHandwriting={convertHandwritingToText} onConvertHandwritingToMath={convertHandwritingToMath} pageUtilities={landscapePageUtilities} embedded hideCollapseButton fullscreenToolOnly availableWidth={fullscreenToolbarHostWidth === null ? null : Math.max(0, fullscreenToolbarHostWidth - 104)} />}
+              {workspaceViewMode === 'edit' && <NotebookFloatingToolbar {...toolbarProps} embedded hideCollapseButton fullscreenToolOnly availableWidth={fullscreenToolbarHostWidth === null ? null : Math.max(0, fullscreenToolbarHostWidth - 104)} />}
               <button type="button" onClick={() => setToolbarCollapsed(true)} className="panvas-icon-control shrink-0 focus-ring" title="Hide fullscreen tools" aria-label="Hide fullscreen tools">
                 <PanelTopOpen size={16} className="rotate-180" />
               </button>
@@ -4258,13 +4040,13 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
                 <NotebookNavigator />
               </div>
               <div className="pointer-events-auto flex flex-shrink-0 items-center gap-2">
-                <NotebookPageUtilities engine={notebookEngine} workspaceId={workspace?.id} notebookId={notebook?.id} ownerId={focusedPage?.id} editable={workspaceViewMode === 'edit'} onPageDataPersisted={handlePageAudioPersisted} onVoiceDelete={handleDeleteVoiceNote} onVoiceRename={handleRenameVoiceNote} onChange={handleLayersChange} compact={containerSize.width <= 1280} onExportPage={() => void handleExportPagePdf()} onExportNotebook={() => void handleExportNotebookPdf()} onPrintPage={() => void handlePrintPage()} onPrintNotebook={() => void handlePrintNotebook()} isExporting={isExportingPdf} />
+                <NotebookPageUtilities {...pageUtilProps} compact={containerSize.width <= 1280} />
                 <NotebookWorkspaceControls />
               </div>
             </div>
             {workspaceViewMode === 'edit' && (
               <div className="pointer-events-none flex w-full justify-center min-w-0">
-                <NotebookFloatingToolbar editor={activeEditor} engine={notebookEngine} workspaceId={workspace?.id} onConvertHandwriting={convertHandwritingToText} onConvertHandwritingToMath={convertHandwritingToMath} pageUtilities={landscapePageUtilities} />
+                <NotebookFloatingToolbar {...toolbarProps} />
               </div>
             )}
           </div>
@@ -4282,11 +4064,11 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
             )}
 
             <div className="pointer-events-none flex-1 flex justify-center items-start min-w-0">
-              {workspaceViewMode === 'edit' && <NotebookFloatingToolbar editor={activeEditor} engine={notebookEngine} workspaceId={workspace?.id} onConvertHandwriting={convertHandwritingToText} onConvertHandwritingToMath={convertHandwritingToMath} pageUtilities={landscapePageUtilities} />}
+              {workspaceViewMode === 'edit' && <NotebookFloatingToolbar {...toolbarProps} />}
             </div>
 
             <div className={`pointer-events-auto flex flex-shrink-0 items-end gap-2 ${isConstrainedHeader ? 'flex-col gap-1' : 'items-start'}`}>
-              <NotebookPageUtilities engine={notebookEngine} workspaceId={workspace?.id} notebookId={notebook?.id} ownerId={focusedPage?.id} editable={workspaceViewMode === 'edit'} onPageDataPersisted={handlePageAudioPersisted} onVoiceDelete={handleDeleteVoiceNote} onVoiceRename={handleRenameVoiceNote} onChange={handleLayersChange} compact={containerSize.width <= 1280} onExportPage={() => void handleExportPagePdf()} onExportNotebook={() => void handleExportNotebookPdf()} onPrintPage={() => void handlePrintPage()} onPrintNotebook={() => void handlePrintNotebook()} isExporting={isExportingPdf} />
+              <NotebookPageUtilities {...pageUtilProps} compact={containerSize.width <= 1280} />
               <NotebookWorkspaceControls />
             </div>
           </div>
@@ -4474,32 +4256,9 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
 
       {useMobileDock && <div className="panvas-mobile-tool-dock">
         <NotebookFloatingToolbar
-          editor={activeEditor}
-          engine={notebookEngine}
-          workspaceId={workspace?.id}
+          {...toolbarProps}
           holdDockVisible={isPropertiesPanelOpen}
-
-          onConvertHandwriting={convertHandwritingToText}
-          onConvertHandwritingToMath={convertHandwritingToMath}
-          pageUtilities={
-            <NotebookPageUtilities
-              engine={notebookEngine}
-              workspaceId={workspace?.id}
-              notebookId={notebook?.id}
-              ownerId={focusedPage?.id}
-              editable={workspaceViewMode === 'edit'}
-              onPageDataPersisted={handlePageAudioPersisted}
-              onVoiceDelete={handleDeleteVoiceNote}
-              onVoiceRename={handleRenameVoiceNote}
-              onChange={handleLayersChange}
-              onExportPage={() => void handleExportPagePdf()}
-              onExportNotebook={() => void handleExportNotebookPdf()}
-              onPrintPage={() => void handlePrintPage()}
-              onPrintNotebook={() => void handlePrintNotebook()}
-              isExporting={isExportingPdf}
-              embedded
-            />
-          }
+          pageUtilities={<NotebookPageUtilities {...pageUtilProps} embedded />}
         />
       </div>}
 

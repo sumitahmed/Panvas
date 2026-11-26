@@ -24,6 +24,9 @@ import {
   ChevronsDown,
   Languages,
   Sigma,
+  Image as ImageIcon,
+  FileImage,
+  Wand2,
 } from 'lucide-react';
 
 export interface ContextMenuState {
@@ -39,11 +42,69 @@ export interface ContextMenuState {
   blockId?: string;
 }
 
+export type ContextMenuCommand =
+  | 'undo'
+  | 'redo'
+  | 'cut'
+  | 'copy'
+  | 'copyPageAsImage'
+  | 'copySelectionAsImage'
+  | 'paste'
+  | 'duplicate'
+  | 'delete'
+  | 'selectAll'
+  | 'bringToFront'
+  | 'bringForward'
+  | 'sendBackward'
+  | 'sendToBack'
+  | 'convertHandwriting'
+  | 'convertHandwritingMath'
+  | 'tidyHandwriting';
+
 export interface NotebookContextMenuProps {
   engine?: NotebookEngine;
   state: ContextMenuState;
   onClose: () => void;
-  onCommand: (command: 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'duplicate' | 'delete' | 'selectAll' | 'bringToFront' | 'bringForward' | 'sendBackward' | 'sendToBack' | 'convertHandwriting' | 'convertHandwritingMath') => void;
+  onCommand: (command: ContextMenuCommand) => void;
+}
+
+const MENU_BTN = 'flex w-full items-center justify-between px-2.5 py-1.5 rounded-md transition-colors';
+const MENU_BTN_DEFAULT = `${MENU_BTN} text-panvas-text-primary hover:bg-panvas-bg-hover disabled:opacity-40 disabled:pointer-events-none`;
+const MENU_BTN_DANGER = `${MENU_BTN} text-red-500 hover:bg-red-500/10`;
+
+function MenuItem({
+  icon,
+  label,
+  shortcut,
+  disabled,
+  danger,
+  onClick,
+}: {
+  icon: React.ReactNode;
+  label: string;
+  shortcut?: string;
+  disabled?: boolean;
+  danger?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={onClick}
+      className={danger ? MENU_BTN_DANGER : MENU_BTN_DEFAULT}
+    >
+      <div className="flex items-center gap-2">
+        {icon}
+        <span>{label}</span>
+      </div>
+      {shortcut && (
+        <span className={danger ? 'text-[10px] font-mono opacity-70' : 'text-[10px] font-mono text-panvas-text-tertiary'}>
+          {shortcut}
+        </span>
+      )}
+    </button>
+  );
 }
 
 export const NotebookContextMenu: React.FC<NotebookContextMenuProps> = ({
@@ -55,12 +116,10 @@ export const NotebookContextMenu: React.FC<NotebookContextMenuProps> = ({
   const menuRef = useRef<HTMLDivElement>(null);
   const anchorRef = useRef<HTMLSpanElement>(null);
 
-  // OverlayManager handles outside clicks and Escape; window changes dismiss.
   useEffect(() => {
     if (!state.isOpen) return;
     window.addEventListener('resize', onClose);
     window.addEventListener('blur', onClose);
-
     return () => {
       window.removeEventListener('resize', onClose);
       window.removeEventListener('blur', onClose);
@@ -69,17 +128,16 @@ export const NotebookContextMenu: React.FC<NotebookContextMenuProps> = ({
 
   if (!state.isOpen) return null;
 
-  // OverlayManager measures and collides the actual panel at the pointer.
   const editor = state.editor && !state.editor.isDestroyed ? state.editor : null;
-  const menuWidth = editor ? 310 : 190;
-
-  const handleAction = (cmd: Parameters<NotebookContextMenuProps['onCommand']>[0]) => {
+  const menuWidth = editor ? 310 : 216;
+  const handleAction = (cmd: ContextMenuCommand) => {
     onCommand(cmd);
     onClose();
   };
 
   const isMac = typeof navigator !== 'undefined' && /Mac|iPod|iPhone|iPad/.test(navigator.platform);
   const modKey = isMac ? '⌘' : 'Ctrl+';
+  const secIcon = 'text-panvas-text-secondary';
 
   return (
     <><span ref={anchorRef} aria-hidden="true" className="pointer-events-none fixed" style={{ left: state.x, top: state.y }} />
@@ -103,182 +161,51 @@ export const NotebookContextMenu: React.FC<NotebookContextMenuProps> = ({
           </div>
           <DocumentationControls editor={editor} blockId={state.blockId} onDismiss={onClose} />
         </> : <>
-        {/* Undo / Redo */}
-        <button
-          type="button"
-          disabled={!state.canUndo}
-          onClick={() => handleAction('undo')}
-          className="flex w-full items-center justify-between px-2.5 py-1.5 rounded-md text-panvas-text-primary hover:bg-panvas-bg-hover disabled:opacity-40 disabled:pointer-events-none transition-colors"
-        >
-          <div className="flex items-center gap-2">
-            <Undo2 size={13} className="text-panvas-text-secondary" />
-            <span>Undo</span>
-          </div>
-          <span className="text-[10px] font-mono text-panvas-text-tertiary">{modKey}Z</span>
-        </button>
+          <MenuItem icon={<Undo2 size={13} className={secIcon} />} label="Undo" shortcut={`${modKey}Z`} disabled={!state.canUndo} onClick={() => handleAction('undo')} />
+          <MenuItem icon={<Redo2 size={13} className={secIcon} />} label="Redo" shortcut={`${modKey}Y`} disabled={!state.canRedo} onClick={() => handleAction('redo')} />
 
-        <button
-          type="button"
-          disabled={!state.canRedo}
-          onClick={() => handleAction('redo')}
-          className="flex w-full items-center justify-between px-2.5 py-1.5 rounded-md text-panvas-text-primary hover:bg-panvas-bg-hover disabled:opacity-40 disabled:pointer-events-none transition-colors"
-        >
-          <div className="flex items-center gap-2">
-            <Redo2 size={13} className="text-panvas-text-secondary" />
-            <span>Redo</span>
-          </div>
-          <span className="text-[10px] font-mono text-panvas-text-tertiary">{modKey}Y</span>
-        </button>
+          <div className="my-1 border-t border-panvas-border-subtle" />
 
-        <div className="my-1 border-t border-panvas-border-subtle" />
+          {(state.hasSelection || state.isTextEditing) && (
+            <>
+              <MenuItem icon={<Scissors size={13} className={secIcon} />} label="Cut" shortcut={`${modKey}X`} onClick={() => handleAction('cut')} />
+              <MenuItem icon={<Copy size={13} className={secIcon} />} label="Copy" shortcut={`${modKey}C`} onClick={() => handleAction('copy')} />
+            </>
+          )}
+          {state.hasSelection && !state.isTextEditing && (
+            <MenuItem icon={<FileImage size={13} className={secIcon} />} label="Copy Selection as Image" onClick={() => handleAction('copySelectionAsImage')} />
+          )}
+          {!state.isTextEditing && (
+            <MenuItem icon={<ImageIcon size={13} className={secIcon} />} label="Copy Page as Image" onClick={() => handleAction('copyPageAsImage')} />
+          )}
+          <MenuItem icon={<ClipboardPaste size={13} className={secIcon} />} label="Paste" shortcut={`${modKey}V`} onClick={() => handleAction('paste')} />
+          {state.hasSelection && !state.isTextEditing && (
+            <MenuItem icon={<CopyPlus size={13} className={secIcon} />} label="Duplicate" shortcut={`${modKey}D`} onClick={() => handleAction('duplicate')} />
+          )}
 
-        {/* Cut / Copy / Paste / Duplicate */}
-        {(state.hasSelection || state.isTextEditing) && (
-          <button
-            type="button"
-            onClick={() => handleAction('cut')}
-            className="flex w-full items-center justify-between px-2.5 py-1.5 rounded-md text-panvas-text-primary hover:bg-panvas-bg-hover transition-colors"
-          >
-            <div className="flex items-center gap-2">
-              <Scissors size={13} className="text-panvas-text-secondary" />
-              <span>Cut</span>
-            </div>
-            <span className="text-[10px] font-mono text-panvas-text-tertiary">{modKey}X</span>
-          </button>
-        )}
+          {state.canConvertHandwriting && !state.isTextEditing && (
+            <>
+              <MenuItem icon={<Wand2 size={13} className={secIcon} />} label="Tidy Handwriting" onClick={() => handleAction('tidyHandwriting')} />
+              <MenuItem icon={<Languages size={13} className="text-blue-400" />} label="Convert to Text" onClick={() => handleAction('convertHandwriting')} />
+              <MenuItem icon={<Sigma size={13} className="text-purple-400" />} label="Convert to Math" onClick={() => handleAction('convertHandwritingMath')} />
+            </>
+          )}
 
-        {(state.hasSelection || state.isTextEditing) && (
-          <button
-            type="button"
-            onClick={() => handleAction('copy')}
-            className="flex w-full items-center justify-between px-2.5 py-1.5 rounded-md text-panvas-text-primary hover:bg-panvas-bg-hover transition-colors"
-          >
-            <div className="flex items-center gap-2">
-              <Copy size={13} className="text-panvas-text-secondary" />
-              <span>Copy</span>
-            </div>
-            <span className="text-[10px] font-mono text-panvas-text-tertiary">{modKey}C</span>
-          </button>
-        )}
+          {state.hasSelection && !state.isTextEditing && (
+            <>
+              <div className="my-1 border-t border-panvas-border-subtle" />
+              <MenuItem icon={<ChevronsUp size={13} className={secIcon} />} label="Bring to Front" shortcut={`${modKey}Shift+]`} onClick={() => handleAction('bringToFront')} />
+              <MenuItem icon={<ChevronUp size={13} className={secIcon} />} label="Bring Forward" shortcut={`${modKey}]`} onClick={() => handleAction('bringForward')} />
+              <MenuItem icon={<ChevronDown size={13} className={secIcon} />} label="Send Backward" shortcut={`${modKey}[`} onClick={() => handleAction('sendBackward')} />
+              <MenuItem icon={<ChevronsDown size={13} className={secIcon} />} label="Send to Back" shortcut={`${modKey}Shift+[`} onClick={() => handleAction('sendToBack')} />
+            </>
+          )}
 
-        <button
-          type="button"
-          onClick={() => handleAction('paste')}
-          className="flex w-full items-center justify-between px-2.5 py-1.5 rounded-md text-panvas-text-primary hover:bg-panvas-bg-hover transition-colors"
-        >
-          <div className="flex items-center gap-2">
-            <ClipboardPaste size={13} className="text-panvas-text-secondary" />
-            <span>Paste</span>
-          </div>
-          <span className="text-[10px] font-mono text-panvas-text-tertiary">{modKey}V</span>
-        </button>
-
-        {state.hasSelection && !state.isTextEditing && (
-          <button
-            type="button"
-            onClick={() => handleAction('duplicate')}
-            className="flex w-full items-center justify-between px-2.5 py-1.5 rounded-md text-panvas-text-primary hover:bg-panvas-bg-hover transition-colors"
-          >
-            <div className="flex items-center gap-2">
-              <CopyPlus size={13} className="text-panvas-text-secondary" />
-              <span>Duplicate</span>
-            </div>
-            <span className="text-[10px] font-mono text-panvas-text-tertiary">{modKey}D</span>
-          </button>
-        )}
-
-        {state.canConvertHandwriting && !state.isTextEditing && (
-          <>
-            <button
-              type="button"
-              onClick={() => handleAction('convertHandwriting')}
-              className="flex w-full items-center justify-between px-2.5 py-1.5 rounded-md text-panvas-text-primary hover:bg-panvas-bg-hover transition-colors"
-            >
-              <div className="flex items-center gap-2">
-                <Languages size={13} className="text-blue-400" />
-                <span>Convert to Text</span>
-              </div>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleAction('convertHandwritingMath')}
-              className="flex w-full items-center justify-between px-2.5 py-1.5 rounded-md text-panvas-text-primary hover:bg-panvas-bg-hover transition-colors"
-            >
-              <div className="flex items-center gap-2">
-                <Sigma size={13} className="text-purple-400" />
-                <span>Convert to Math</span>
-              </div>
-            </button>
-          </>
-        )}
-
-        {state.hasSelection && !state.isTextEditing && (
-          <>
-            <div className="my-1 border-t border-panvas-border-subtle" />
-            <button
-              type="button"
-              onClick={() => handleAction('bringToFront')}
-              className="flex w-full items-center justify-between px-2.5 py-1.5 rounded-md text-panvas-text-primary hover:bg-panvas-bg-hover transition-colors"
-            >
-              <div className="flex items-center gap-2"><ChevronsUp size={13} className="text-panvas-text-secondary" /><span>Bring to Front</span></div>
-              <span className="text-[10px] font-mono text-panvas-text-tertiary">{modKey}Shift+]</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleAction('bringForward')}
-              className="flex w-full items-center justify-between px-2.5 py-1.5 rounded-md text-panvas-text-primary hover:bg-panvas-bg-hover transition-colors"
-            >
-              <div className="flex items-center gap-2"><ChevronUp size={13} className="text-panvas-text-secondary" /><span>Bring Forward</span></div>
-              <span className="text-[10px] font-mono text-panvas-text-tertiary">{modKey}]</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleAction('sendBackward')}
-              className="flex w-full items-center justify-between px-2.5 py-1.5 rounded-md text-panvas-text-primary hover:bg-panvas-bg-hover transition-colors"
-            >
-              <div className="flex items-center gap-2"><ChevronDown size={13} className="text-panvas-text-secondary" /><span>Send Backward</span></div>
-              <span className="text-[10px] font-mono text-panvas-text-tertiary">{modKey}[</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleAction('sendToBack')}
-              className="flex w-full items-center justify-between px-2.5 py-1.5 rounded-md text-panvas-text-primary hover:bg-panvas-bg-hover transition-colors"
-            >
-              <div className="flex items-center gap-2"><ChevronsDown size={13} className="text-panvas-text-secondary" /><span>Send to Back</span></div>
-              <span className="text-[10px] font-mono text-panvas-text-tertiary">{modKey}Shift+[</span>
-            </button>
-          </>
-        )}
-
-        <div className="my-1 border-t border-panvas-border-subtle" />
-
-        {/* Select All */}
-        <button
-          type="button"
-          onClick={() => handleAction('selectAll')}
-          className="flex w-full items-center justify-between px-2.5 py-1.5 rounded-md text-panvas-text-primary hover:bg-panvas-bg-hover transition-colors"
-        >
-          <div className="flex items-center gap-2">
-            <CheckSquare size={13} className="text-panvas-text-secondary" />
-            <span>Select All</span>
-          </div>
-          <span className="text-[10px] font-mono text-panvas-text-tertiary">{modKey}A</span>
-        </button>
-
-        {/* Delete */}
-        {state.hasSelection && !state.isTextEditing && (
-          <button
-            type="button"
-            onClick={() => handleAction('delete')}
-            className="flex w-full items-center justify-between px-2.5 py-1.5 rounded-md text-red-500 hover:bg-red-500/10 transition-colors"
-          >
-            <div className="flex items-center gap-2">
-              <Trash2 size={13} className="text-red-500" />
-              <span>Delete</span>
-            </div>
-            <span className="text-[10px] font-mono opacity-70">Del</span>
-          </button>
-        )}
+          <div className="my-1 border-t border-panvas-border-subtle" />
+          <MenuItem icon={<CheckSquare size={13} className={secIcon} />} label="Select All" shortcut={`${modKey}A`} onClick={() => handleAction('selectAll')} />
+          {state.hasSelection && !state.isTextEditing && (
+            <MenuItem icon={<Trash2 size={13} className="text-red-500" />} label="Delete" shortcut="Del" danger onClick={() => handleAction('delete')} />
+          )}
         </>}
       </motion.div>
     </AnimatePresence></OverlayManager></>

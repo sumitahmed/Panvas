@@ -1,7 +1,9 @@
 import React, { useId } from 'react';
+import type { CustomPageTemplateRecord } from '@/types/notebook';
 import type { PageProperties, PageTemplate } from '../engine/drawingTypes';
 import { resolveBasePageDimensions, resolveNotebookLineColor } from '@/lib/pageProperties';
-import { TEMPLATE_REGISTRY } from './TemplateRegistry.tsx';
+import { getCustomTemplateSync, isCustomTemplateId, useCustomTemplates } from '@/services/templates/customTemplateService';
+import { editableTemplateFields, getTemplateDefinition } from './TemplateRegistry.tsx';
 
 /**
  * Preview-only visibility boost. Template definitions remain the source of
@@ -49,13 +51,54 @@ export function boostPreviewNode(node: React.ReactNode): React.ReactNode {
   });
 }
 
-export function TemplatePreview({ template, properties, backgroundColor }: { template: PageTemplate; properties: PageProperties; backgroundColor?: string }) {
+export function TemplatePreview({
+  template,
+  properties,
+  backgroundColor,
+  customTemplate: explicitCustomTemplate,
+}: {
+  template: PageTemplate;
+  properties: PageProperties;
+  backgroundColor?: string;
+  customTemplate?: CustomPageTemplateRecord;
+}) {
   const templateResourceScope = useId();
+  useCustomTemplates();
+  const customTemplate = explicitCustomTemplate ?? (isCustomTemplateId(template) ? getCustomTemplateSync(template) : undefined);
   const size = resolveBasePageDimensions(properties);
   const persistedLineColor = resolveNotebookLineColor(properties.ruleLineColor);
-  const definition = TEMPLATE_REGISTRY[template] || TEMPLATE_REGISTRY.Blank;
+  const definition = getTemplateDefinition(template, customTemplate);
   const previewBackground = backgroundColor || (properties.paperColor && properties.paperColor !== 'default' ? properties.paperColor : undefined);
-  return <svg aria-hidden="true" data-template-preview={template} className="block h-full w-full" viewBox={`0 0 ${size.width} ${size.height}`} preserveAspectRatio="xMidYMid meet" style={{ backgroundColor: previewBackground, shapeRendering: 'geometricPrecision' }}>
-    <g className="panvas-colored-content">{boostPreviewNode(definition.renderSVG(size.width, size.height, persistedLineColor, false, templateResourceScope))}</g>
-  </svg>;
+  const previewFields = editableTemplateFields(template, size.width, size.height, customTemplate)
+    .filter(field => !field.key.startsWith('hour-'));
+
+  return (
+    <svg
+      aria-hidden="true"
+      data-template-preview={template}
+      className="block h-full w-full"
+      viewBox={`0 0 ${size.width} ${size.height}`}
+      preserveAspectRatio="xMidYMid meet"
+      style={{ backgroundColor: previewBackground, shapeRendering: 'geometricPrecision' }}
+    >
+      <g className="panvas-colored-content">
+        {boostPreviewNode(definition.renderSVG(size.width, size.height, persistedLineColor, false, templateResourceScope))}
+        {previewFields.map(field => (
+          <text
+            key={field.key}
+            x={field.align === 'center' ? field.x + field.width / 2 : field.x}
+            y={field.y + 13}
+            textAnchor={field.align === 'center' ? 'middle' : 'start'}
+            fill={persistedLineColor}
+            fillOpacity={0.78}
+            fontSize={Math.max(13, (field.fontSize ?? 10) * 1.4)}
+            fontWeight={field.weight ?? 600}
+            fontFamily="sans-serif"
+          >
+            {field.placeholder}
+          </text>
+        ))}
+      </g>
+    </svg>
+  );
 }

@@ -13,7 +13,7 @@ import {
   Undo2, Redo2, X, MoreHorizontal, ChevronLeft, ChevronRight, ChevronUp, Maximize2, Minimize2, PanelLeft, PanelRight,
   Strikethrough, AlignLeft, AlignCenter, AlignRight, AlignJustify, ListOrdered, Palette, PaintBucket, Image as ImageIcon, Ruler, StickyNote, Languages,
   CircleDot, Crosshair, LassoSelect, ScanLine, Shapes, Spline, Check, Link2,
-  Triangle, Diamond, Star, Pentagon, Hexagon, ArrowLeftRight, Sigma
+  Triangle, Diamond, Star, Pentagon, Hexagon, ArrowLeftRight, Sigma, Wand2
 } from 'lucide-react';
 import { WritingToolIcon } from './WritingToolIcons';
 import { FloatingImageControls } from './FloatingImageControls';
@@ -27,7 +27,7 @@ import { NotebookWorkspaceControls } from './NotebookWorkspaceControls';
 import { applyNotebookTextFont } from './textTypography';
 import type { Editor } from '@tiptap/react';
 import type { NotebookEngine } from './engine/NotebookEngine';
-import { isLinearShapeType, type DrawingToolId, type EraserMode, type ShapeType, type StrokePattern } from './engine/drawingTypes';
+import { isLinearShapeType, type DrawingToolId, type EraserMode, type ShapeType, type StrokePattern, type ToolState } from './engine/drawingTypes';
 import { useUIStore } from '@/stores/uiStore';
 import { useAuthStore } from '@/stores/authStore';
 import { useLayoutStore } from '@/stores/layoutStore';
@@ -139,33 +139,17 @@ const QUICK_THICKNESS_PRESETS: Record<DrawingTool, readonly number[]> = {
 
 const HANDWRITING_THICKNESS_PRESETS = QUICK_THICKNESS_PRESETS.pen;
 
+const GLYPH_ICONS: Record<string, React.ComponentType<any>> = {
+  text: Type, select: MousePointer2, hand: Hand, rectangle: Square, 'rounded-rectangle': Square,
+  ellipse: Circle, triangle: Triangle, diamond: Diamond, star: Star, pentagon: Pentagon, hexagon: Hexagon,
+  arrow: ArrowRight, 'double-arrow': ArrowLeftRight, line: Minus, laser: Crosshair, 'handwriting-to-text': Languages,
+};
+
 function ToolGlyph({ tool, color, size = 18, active = false }: { tool: string; color?: string; size?: number; active?: boolean }) {
-  if (tool === 'pen' || tool === 'marker' || tool === 'highlighter' || tool === 'pencil' || tool === 'eraser') {
-    return <WritingToolIcon tool={tool} size={size} color={color} active={active} />;
-  }
-  const style = color
-    ? { color, filter: color.toLowerCase() === '#ffffff' ? 'drop-shadow(0 0 1px rgba(35, 31, 24, .8))' : undefined }
-    : undefined;
-  const props = { size, style, strokeWidth: 1.8, className: 'panvas-tool-glyph' };
-  switch (tool) {
-    case 'text': return <Type {...props} />;
-    case 'select': return <MousePointer2 {...props} />;
-    case 'hand': return <Hand {...props} />;
-    case 'rectangle':
-    case 'rounded-rectangle': return <Square {...props} />;
-    case 'ellipse': return <Circle {...props} />;
-    case 'triangle': return <Triangle {...props} />;
-    case 'diamond': return <Diamond {...props} />;
-    case 'star': return <Star {...props} />;
-    case 'pentagon': return <Pentagon {...props} />;
-    case 'hexagon': return <Hexagon {...props} />;
-    case 'arrow': return <ArrowRight {...props} />;
-    case 'double-arrow': return <ArrowLeftRight {...props} />;
-    case 'line': return <Minus {...props} />;
-    case 'laser': return <Crosshair {...props} />;
-    case 'handwriting-to-text': return <Languages {...props} />;
-    default: return <WritingToolIcon tool="pen" size={size} color={color} active={active} />;
-  }
+  const Icon = GLYPH_ICONS[tool];
+  if (!Icon) return <WritingToolIcon tool={isConfigurableToolName(tool) || tool === 'eraser' ? tool : 'pen'} size={size} color={color} active={active} />;
+  const style = color ? { color, filter: color.toLowerCase() === '#ffffff' ? 'drop-shadow(0 0 1px rgba(35, 31, 24, .8))' : undefined } : undefined;
+  return <Icon size={size} style={style} strokeWidth={1.8} className="panvas-tool-glyph" />;
 }
 
 function getActiveToolColor(tool: string, settings: Record<DrawingTool, ToolSettings>): string | undefined {
@@ -196,6 +180,7 @@ interface NotebookFloatingToolbarProps {
   workspaceId?: string;
   onConvertHandwriting?: () => void;
   onConvertHandwritingToMath?: () => void;
+  onTidyHandwriting?: () => void;
   embedded?: boolean;
   hideCollapseButton?: boolean;
   fullscreenToolOnly?: boolean;
@@ -207,7 +192,7 @@ interface NotebookFloatingToolbarProps {
   holdDockVisible?: boolean;
 }
 
-export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = ({ editor, engine, saveKey, workspaceId, onConvertHandwriting, onConvertHandwritingToMath, embedded = false, hideCollapseButton = false, fullscreenToolOnly = false, availableWidth, pageUtilities, overflowActions, holdDockVisible = false }) => {
+export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = ({ editor, engine, saveKey, workspaceId, onConvertHandwriting, onConvertHandwritingToMath, onTidyHandwriting, embedded = false, hideCollapseButton = false, fullscreenToolOnly = false, availableWidth, pageUtilities, overflowActions, holdDockVisible = false }) => {
   const isPhone = useIsMobileViewport();
   const compactTouchViewport = useIsCompactTouchViewport();
   const viewportTier = useViewportTier();
@@ -293,12 +278,6 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
   const [eraserSettings, setEraserSettings] = useState<EraserSettings>(() => ({ ...DEFAULT_ERASER_SETTINGS }));
   const [laserSettings, setLaserSettings] = useState<LaserSettings>(() => ({ ...DEFAULT_LASER_SETTINGS }));
   const [handwritingSettings, setHandwritingSettings] = useState<HandwritingToolPreferences>(() => ({ ...DEFAULT_HANDWRITING_TOOL_PREFERENCES }));
-  const [scribbleToErase, setScribbleToErase] = useState(false);
-  const [circleToSelect, setCircleToSelect] = useState(false);
-  const [straightLineRecognition, setStraightLineRecognition] = useState(true);
-  const [snapRecognizedLines, setSnapRecognizedLines] = useState(true);
-  const [roughShapeRecognition, setRoughShapeRecognition] = useState(true);
-  const [snapRecognizedShapes, setSnapRecognizedShapes] = useState(true);
   const [, setSelectionRevision] = useState(0);
   const preferencesLoadedRef = useRef(false);
 
@@ -367,44 +346,37 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
           : JSON.parse(localStorage.getItem(`panvas.${workspaceId}.toolbar.presets.v1`) ?? 'null');
       } catch { raw = null; }
       if (cancelled) return;
+      const clampNum = (v: unknown, lo: number, hi: number, fb: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : fb);
       if (raw?.toolSettings && typeof raw.toolSettings === 'object') {
         setToolSettings(previous => {
           const next = { ...previous };
           for (const tool of DRAWING_TOOLS) {
-            const candidate = raw.toolSettings[tool];
-            if (!candidate || typeof candidate !== 'object') continue;
+            const c = raw.toolSettings[tool];
+            if (!c || typeof c !== 'object') continue;
             next[tool] = {
-              color: /^#[0-9a-f]{6}$/i.test(candidate.color) ? candidate.color : previous[tool].color,
-              thickness: Number.isFinite(candidate.thickness) ? Math.max(0.5, Math.min(20, candidate.thickness)) : previous[tool].thickness,
-              opacity: Number.isFinite(candidate.opacity) ? Math.max(5, Math.min(100, candidate.opacity)) : previous[tool].opacity,
-              pressureSensitivity: candidate.pressureSensitivity !== false,
-              stabilization: Number.isFinite(candidate.stabilization) ? Math.max(0, Math.min(100, candidate.stabilization)) : previous[tool].stabilization,
-              inkFamily: INK_FAMILIES.includes(candidate.inkFamily as InkFamily) ? candidate.inkFamily : undefined,
-              strokePattern: candidate.strokePattern === 'dashed' || candidate.strokePattern === 'dotted' ? candidate.strokePattern : 'solid',
+              color: /^#[0-9a-f]{6}$/i.test(c.color) ? c.color : previous[tool].color,
+              thickness: clampNum(c.thickness, 0.5, 20, previous[tool].thickness),
+              opacity: clampNum(c.opacity, 5, 100, previous[tool].opacity),
+              pressureSensitivity: c.pressureSensitivity !== false,
+              stabilization: clampNum(c.stabilization, 0, 100, previous[tool].stabilization),
+              inkFamily: INK_FAMILIES.includes(c.inkFamily as InkFamily) ? c.inkFamily : undefined,
+              strokePattern: c.strokePattern === 'dashed' || c.strokePattern === 'dotted' ? c.strokePattern : 'solid',
             };
           }
           return next;
         });
       }
       if (raw?.eraserSettings && typeof raw.eraserSettings === 'object') {
-        const savedMode: EraserSettings['mode'] =
-          raw.eraserSettings.mode === 'stroke' || raw.eraserSettings.mode === 'highlighter'
-            ? raw.eraserSettings.mode
-            : 'pixel';
+        const m = raw.eraserSettings.mode;
         setEraserSettings({
-          thickness: Number.isFinite(raw.eraserSettings.thickness) ? Math.max(2, Math.min(50, raw.eraserSettings.thickness)) : DEFAULT_ERASER_SETTINGS.thickness,
-          mode: savedMode,
+          thickness: clampNum(raw.eraserSettings.thickness, 2, 50, DEFAULT_ERASER_SETTINGS.thickness),
+          mode: m === 'stroke' || m === 'highlighter' ? m : 'pixel',
         });
       }
       if (raw?.laserSettings && typeof raw.laserSettings === 'object') {
-        const savedDuration = typeof raw.laserSettings.duration === 'number' && Number.isFinite(raw.laserSettings.duration)
-          ? Math.max(500, Math.min(10000, raw.laserSettings.duration))
-          : DEFAULT_LASER_SETTINGS.duration;
+        const savedDuration = clampNum(raw.laserSettings.duration, 500, 10000, DEFAULT_LASER_SETTINGS.duration);
         const savedConnect = raw.laserSettings.connectSeparateStrokes !== false;
-        setLaserSettings({
-          duration: savedDuration,
-          connectSeparateStrokes: savedConnect,
-        });
+        setLaserSettings({ duration: savedDuration, connectSeparateStrokes: savedConnect });
         engine.laser.setDecayMs(savedDuration);
         engine.laser.setConnectSeparateStrokes(savedConnect);
       }
@@ -424,33 +396,15 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
       const savedHandwritingSettings = sanitizeHandwritingToolPreferences(raw?.handwritingSettings);
       setHandwritingSettings(savedHandwritingSettings);
       engine.handwriting.setPreferences(savedHandwritingSettings);
-      const hasHoldSnapDefaultsV2 = Number(raw?.version ?? 1) >= 2;
-      const savedScribbleToErase = raw?.gestureSettings?.scribbleToErase === true;
-      const savedCircleToSelect = raw?.gestureSettings?.circleToSelect === true;
-      const savedStraightLineRecognition = hasHoldSnapDefaultsV2
-        ? raw?.gestureSettings?.straightLineRecognition !== false
-        : true;
-      const savedSnapRecognizedLines = raw?.gestureSettings?.snapRecognizedLines !== false;
-      const savedRoughShapeRecognition = hasHoldSnapDefaultsV2
-        ? raw?.gestureSettings?.roughShapeRecognition !== false
-        : true;
-      const savedSnapRecognizedShapes = hasHoldSnapDefaultsV2
-        ? raw?.gestureSettings?.snapRecognizedShapes !== false
-        : true;
-      const savedRulerEnabled = raw?.gestureSettings?.rulerEnabled === true;
-      setScribbleToErase(savedScribbleToErase);
-      setCircleToSelect(savedCircleToSelect);
-      setStraightLineRecognition(savedStraightLineRecognition);
-      setSnapRecognizedLines(savedSnapRecognizedLines);
-      setRoughShapeRecognition(savedRoughShapeRecognition);
-      setSnapRecognizedShapes(savedSnapRecognizedShapes);
-      engine.tools.setScribbleToErase(savedScribbleToErase);
-      engine.tools.setCircleToSelect(savedCircleToSelect);
-      engine.tools.setStraightLineRecognition(savedStraightLineRecognition);
-      engine.tools.setSnapRecognizedLines(savedSnapRecognizedLines);
-      engine.tools.setRoughShapeRecognition(savedRoughShapeRecognition);
-      engine.tools.setSnapRecognizedShapes(savedSnapRecognizedShapes);
-      engine.tools.setRulerEnabled(savedRulerEnabled);
+      const v2 = Number(raw?.version ?? 1) >= 2, gs = raw?.gestureSettings;
+      engine.tools.setScribbleToErase(gs?.scribbleToErase === true);
+      engine.tools.setCircleToSelect(gs?.circleToSelect === true);
+      engine.tools.setStraightLineRecognition(v2 ? gs?.straightLineRecognition !== false : true);
+      engine.tools.setSnapRecognizedLines(gs?.snapRecognizedLines !== false);
+      engine.tools.setRoughShapeRecognition(v2 ? gs?.roughShapeRecognition !== false : true);
+      engine.tools.setSnapRecognizedShapes(v2 ? gs?.snapRecognizedShapes !== false : true);
+      engine.tools.setRulerEnabled(gs?.rulerEnabled === true);
+      engine.tools.setAutoTidyHandwriting(gs?.autoTidyHandwriting === true);
       preferencesLoadedRef.current = true;
     };
     void load();
@@ -468,20 +422,21 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
         laserSettings,
         handwritingSettings,
         gestureSettings: {
-          scribbleToErase,
-          circleToSelect,
-          straightLineRecognition,
-          snapRecognizedLines,
-          roughShapeRecognition,
-          snapRecognizedShapes,
+          scribbleToErase: toolState.scribbleToErase,
+          circleToSelect: toolState.circleToSelect,
+          straightLineRecognition: toolState.straightLineRecognition,
+          snapRecognizedLines: toolState.snapRecognizedLines,
+          roughShapeRecognition: toolState.roughShapeRecognition,
+          snapRecognizedShapes: toolState.snapRecognizedShapes,
           rulerEnabled: toolState.rulerEnabled,
+          autoTidyHandwriting: toolState.autoTidyHandwriting,
         },
       };
       if (window.panvas) void window.panvas.settings.set(workspaceId, 'toolbar.presets.v1', value);
       else localStorage.setItem(`panvas.${workspaceId}.toolbar.presets.v1`, JSON.stringify(value));
     }, 300);
     return () => clearTimeout(timeout);
-  }, [circleToSelect, eraserSettings, handwritingSettings, laserSettings, recentToolColors, roughShapeRecognition, scribbleToErase, snapRecognizedLines, snapRecognizedShapes, straightLineRecognition, toolSettings, toolState.rulerEnabled, workspaceId]);
+  }, [eraserSettings, handwritingSettings, laserSettings, recentToolColors, toolSettings, toolState.autoTidyHandwriting, toolState.circleToSelect, toolState.roughShapeRecognition, toolState.rulerEnabled, toolState.scribbleToErase, toolState.snapRecognizedLines, toolState.snapRecognizedShapes, toolState.straightLineRecognition, workspaceId]);
 
   useEffect(() => {
     engine.laser.setDecayMs(laserSettings.duration);
@@ -591,12 +546,6 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
       engine.tools.setThickness(settings.thickness);
       engine.tools.setOpacity(settings.opacity / 100);
       engine.tools.setPressureSensitivity(settings.pressureSensitivity);
-      engine.tools.setScribbleToErase(scribbleToErase);
-      engine.tools.setCircleToSelect(circleToSelect);
-      engine.tools.setStraightLineRecognition(straightLineRecognition);
-      engine.tools.setSnapRecognizedLines(snapRecognizedLines);
-      engine.tools.setRoughShapeRecognition(roughShapeRecognition);
-      engine.tools.setSnapRecognizedShapes(snapRecognizedShapes);
       engine.tools.setStabilization(settings.stabilization);
       engine.tools.setStrokePattern(settings.strokePattern);
       engine.tools.setInkFamily(settings.inkFamily);
@@ -698,113 +647,42 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = 'image/*,.png,.jpg,.jpeg,.webp,.gif,.svg,.bmp';
-    input.style.display = 'none';
-    document.body.appendChild(input);
-
-    input.onchange = async (e) => {
-      const file = (e.target as HTMLInputElement).files?.[0];
-      if (!file) {
-        document.body.removeChild(input);
-        return;
-      }
-
-      const reader = new FileReader();
-      reader.onload = async (re) => {
-        const buffer = re.target?.result as ArrayBuffer;
-        if (!buffer) return;
-
-        const { activeWorkspaceId, activeNotebookId, activePageId } = useWorkspaceStore.getState();
-        if (!activePageId && !saveKey) return;
-
-        try {
-          const { canvasRepository } = await import('@/repositories/CanvasRepository');
-          const userId = useAuthStore.getState().user?.id || null;
-
-          const mimeType = file.type || 'image/png';
-          const effectivePageId = saveKey || activePageId;
-          if (!effectivePageId) return;
-          const imgData = await canvasRepository.storeImage(userId, effectivePageId, file.name, mimeType, buffer, workspaceId ?? activeWorkspaceId ?? undefined);
-
-          const imgUrl = URL.createObjectURL(new Blob([buffer], { type: mimeType }));
-          const img = new Image();
-          img.onload = () => {
-            let width = img.width;
-            let height = img.height;
-            const max = 450;
-            if (width > max || height > max) {
-              const ratio = Math.min(max / width, max / height);
-              width = Math.round(width * ratio);
-              height = Math.round(height * ratio);
-            }
-
-            // Center on standard A4 / page bounds
-            const pageX = 397;
-            const pageY = 300;
-
-            const newImg = {
-              type: 'image' as const,
-              id: imgData.id,
-              x: Math.max(20, pageX - width / 2),
-              y: Math.max(40, pageY - height / 2),
-              width,
-              height,
-              fileId: imgData.id,
-              rotation: 0,
-              createdAt: Date.now()
-            };
-
-            engine.images.cacheImage(imgData.id, img);
-            // Decoding owns the temporary URL; the image element keeps its
-            // decoded pixels and rendering now goes through the canvas layer.
-            URL.revokeObjectURL(imgUrl);
-            engine.images.addImage(newImg);
-            engine.drawing.redraw();
-
-            // Switch to select tool and highlight the inserted image
-            engine.tools.setMode('select');
-            engine.selection.clearSelection();
-            engine.selection.selectAt(newImg.x + 10, newImg.y + 10, false);
-
-            engine.history.pushExecuted({
-              description: 'Insert image',
-              execute: () => {
-                engine.images.addImage(newImg);
-                engine.drawing.redraw();
-              },
-              undo: () => {
-                engine.images.removeImage(imgData.id);
-                engine.drawing.redraw();
-              }
-            });
-
-            // Immediate persistence with verified owner
-            const effectivePageId = saveKey || activePageId;
-            if (effectivePageId) {
-              const { notebookPages: allPages, notebooks: allNotebooks } = useWorkspaceStore.getState();
-              const pageOwner = allPages.find(p => p.id === effectivePageId);
-              const targetNotebookId = pageOwner?.notebookId || activeNotebookId;
-              const targetNotebook = targetNotebookId ? allNotebooks.find(n => n.id === targetNotebookId) : null;
-              const targetWorkspaceId = targetNotebook?.workspaceId || activeWorkspaceId;
-              if (targetWorkspaceId && targetNotebookId) {
-                notebookRepository.saveDrawingData(targetWorkspaceId, targetNotebookId, effectivePageId, engine.getDrawingData());
-              }
-            }
-          };
-          img.onerror = (err) => {
-            URL.revokeObjectURL(imgUrl);
-            console.error('Failed to decode inserted image:', err);
-          };
-          img.src = imgUrl;
-
-        } catch (err) {
-          console.error('Failed to store inserted image:', err);
-        }
-      };
-      reader.onerror = (err) => {
-        console.error('Failed to read inserted image:', err);
-      };
-      reader.readAsArrayBuffer(file);
-      document.body.removeChild(input);
+    input.onchange = async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      const { activeWorkspaceId, activeNotebookId, activePageId } = useWorkspaceStore.getState();
+      const effectivePageId = saveKey || activePageId;
+      if (!effectivePageId) return;
+      try {
+        const buffer = await file.arrayBuffer();
+        const { canvasRepository } = await import('@/repositories/CanvasRepository');
+        const imgData = await canvasRepository.storeImage(useAuthStore.getState().user?.id || null, effectivePageId, file.name, file.type || 'image/png', buffer, workspaceId ?? activeWorkspaceId ?? undefined);
+        const imgUrl = URL.createObjectURL(file);
+        const img = new Image();
+        img.onload = () => {
+          const r = Math.min(1, 450 / Math.max(img.width, img.height, 1));
+          const width = Math.round(img.width * r), height = Math.round(img.height * r);
+          const newImg = { type: 'image' as const, id: imgData.id, x: Math.max(20, 397 - width / 2), y: Math.max(40, 300 - height / 2), width, height, fileId: imgData.id, rotation: 0, createdAt: Date.now() };
+          engine.images.cacheImage(imgData.id, img);
+          URL.revokeObjectURL(imgUrl);
+          engine.images.addImage(newImg);
+          engine.drawing.redraw();
+          engine.tools.setMode('select');
+          engine.selection.clearSelection();
+          engine.selection.selectAt(newImg.x + 10, newImg.y + 10, false);
+          engine.history.pushExecuted({
+            description: 'Insert image',
+            execute: () => { engine.images.addImage(newImg); engine.drawing.redraw(); },
+            undo: () => { engine.images.removeImage(imgData.id); engine.drawing.redraw(); },
+          });
+          const { notebookPages, notebooks } = useWorkspaceStore.getState();
+          const targetNotebookId = notebookPages.find(p => p.id === effectivePageId)?.notebookId || activeNotebookId;
+          const targetWorkspaceId = (targetNotebookId ? notebooks.find(n => n.id === targetNotebookId)?.workspaceId : null) || activeWorkspaceId;
+          if (targetWorkspaceId && targetNotebookId) notebookRepository.saveDrawingData(targetWorkspaceId, targetNotebookId, effectivePageId, engine.getDrawingData());
+        };
+        img.onerror = () => URL.revokeObjectURL(imgUrl);
+        img.src = imgUrl;
+      } catch (err) { console.error('Failed to store inserted image:', err); }
     };
     input.click();
   };
@@ -989,6 +867,8 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
             setShowPopup(false);
             setShowGesturePopup(true);
           }}
+          autoTidyHandwriting={toolState.autoTidyHandwriting}
+          onAutoTidyHandwritingChange={enabled => engine.tools.setAutoTidyHandwriting(enabled)}
         />
       </OverlayManager>
 
@@ -1007,21 +887,7 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
       </OverlayManager>
 
       <OverlayManager isOpen={showGesturePopup} onClose={() => setShowGesturePopup(false)} anchorRef={toolbarRef} placement="bottom-end">
-        <GestureSettingsPopup
-          scribbleToErase={scribbleToErase}
-          circleToSelect={circleToSelect}
-          straightLineRecognition={straightLineRecognition}
-          snapRecognizedLines={snapRecognizedLines}
-          roughShapeRecognition={roughShapeRecognition}
-          snapRecognizedShapes={snapRecognizedShapes}
-          onScribbleToEraseChange={enabled => { setScribbleToErase(enabled); engine.tools.setScribbleToErase(enabled); }}
-          onCircleToSelectChange={enabled => { setCircleToSelect(enabled); engine.tools.setCircleToSelect(enabled); }}
-          onStraightLineRecognitionChange={enabled => { setStraightLineRecognition(enabled); engine.tools.setStraightLineRecognition(enabled); }}
-          onSnapRecognizedLinesChange={enabled => { setSnapRecognizedLines(enabled); engine.tools.setSnapRecognizedLines(enabled); }}
-          onRoughShapeRecognitionChange={enabled => { setRoughShapeRecognition(enabled); engine.tools.setRoughShapeRecognition(enabled); }}
-          onSnapRecognizedShapesChange={enabled => { setSnapRecognizedShapes(enabled); engine.tools.setSnapRecognizedShapes(enabled); }}
-          onClose={() => setShowGesturePopup(false)}
-        />
+        <GestureSettingsPopup engine={engine} toolState={toolState} onClose={() => setShowGesturePopup(false)} />
       </OverlayManager>
 
       <OverlayManager
@@ -1295,10 +1161,20 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
           yield to the active pen/pencil presets instead of stacking over them. */}
       <TextFormattingStrip editor={editor} engine={engine} enabled={activeTool === 'text'} />
 
-      {hasSelectedStrokes && (onConvertHandwriting || onConvertHandwritingToMath) && (
+      {hasSelectedStrokes && (
         <div
           className={`panvas-floating-surface pointer-events-auto absolute left-1/2 top-full flex -translate-x-1/2 items-center gap-1 whitespace-nowrap p-1 ${showInlineWritingPresets || showHandwritingSettings || showSelectionGuide ? 'mt-14 max-[599px]:mt-12' : 'mt-2'}`}
         >
+          <button
+            type="button"
+            onClick={() => (onTidyHandwriting ? onTidyHandwriting() : engine.selection.tidySelectedHandwriting())}
+            className="flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium text-panvas-text-primary hover:bg-panvas-bg-hover focus-ring max-[599px]:py-1 max-[599px]:text-2xs"
+            title="Gently straighten & smooth selected handwriting strokes"
+          >
+            <Wand2 size={14} className="text-panvas-text-secondary" aria-hidden="true" />
+            Tidy
+          </button>
+          {(onConvertHandwriting || onConvertHandwritingToMath) && <div className="h-4 w-px bg-panvas-border-subtle" aria-hidden="true" />}
           {onConvertHandwriting && (
             <button
               type="button"
@@ -1310,9 +1186,7 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
               Convert to Text
             </button>
           )}
-          {onConvertHandwriting && onConvertHandwritingToMath && (
-            <div className="h-4 w-px bg-panvas-border-subtle" aria-hidden="true" />
-          )}
+          {onConvertHandwriting && onConvertHandwritingToMath && <div className="h-4 w-px bg-panvas-border-subtle" aria-hidden="true" />}
           {onConvertHandwritingToMath && (
             <button
               type="button"
@@ -1360,36 +1234,16 @@ function FormatMenuTrigger({ editor, engine }: { editor: Editor | null, engine: 
     return () => { commandEditor.off('transaction', map); };
   }, [showSlashMenu, commandEditor]);
 
-  const beginFormattingSession = () => {
-    const targetEditor = resolveFormattingEditor(editor, engine);
-    sessionEditorRef.current = targetEditor;
-    sessionSelectionRef.current = targetEditor
-      ? captureFormattingSelection(targetEditor)
-      : null;
+  const ensureSession = () => {
+    const target = resolveFormattingEditor(editor, engine);
+    sessionEditorRef.current = target;
+    sessionSelectionRef.current = target ? captureFormattingSelection(target) : null;
+    return target;
   };
-
-  const closeFormattingMenu = () => {
-    setShowSlashMenu(false);
-    sessionEditorRef.current = null;
-    sessionSelectionRef.current = null;
-  };
-
+  const closeFormattingMenu = () => { setShowSlashMenu(false); sessionEditorRef.current = null; sessionSelectionRef.current = null; };
   const applyTextCommand = (commandFn: (chain: any) => any) => {
-    let targetEditor = sessionEditorRef.current;
-    if (!isUsableFormattingEditor(targetEditor)) {
-      targetEditor = resolveFormattingEditor(editor, engine);
-      sessionEditorRef.current = targetEditor;
-      sessionSelectionRef.current = targetEditor
-        ? captureFormattingSelection(targetEditor)
-        : null;
-    }
-    if (!targetEditor) return;
-
-    sessionSelectionRef.current = runFormattingCommand(
-      targetEditor,
-      sessionSelectionRef.current,
-      commandFn,
-    );
+    const targetEditor = isUsableFormattingEditor(sessionEditorRef.current) ? sessionEditorRef.current : ensureSession();
+    if (targetEditor) sessionSelectionRef.current = runFormattingCommand(targetEditor, sessionSelectionRef.current, commandFn);
   };
 
   return (
@@ -1398,14 +1252,7 @@ function FormatMenuTrigger({ editor, engine }: { editor: Editor | null, engine: 
         ref={anchorRef}
         type="button"
         onMouseDown={(e) => e.preventDefault()}
-        onClick={() => {
-          if (showSlashMenu) {
-            closeFormattingMenu();
-          } else {
-            beginFormattingSession();
-            setShowSlashMenu(true);
-          }
-        }}
+        onClick={() => { if (showSlashMenu) closeFormattingMenu(); else { ensureSession(); setShowSlashMenu(true); } }}
         className={`flex h-10 items-center justify-center p-1.5 rounded-lg transition-colors ${
           showSlashMenu ? 'bg-panvas-bg-hover text-panvas-text-primary' : 'text-panvas-text-secondary hover:text-panvas-text-primary hover:bg-panvas-bg-hover'
         }`}
@@ -1500,11 +1347,9 @@ function TextFormatMenuContent({ engine, commandEditor, applyTextCommand, onDism
         </div>
         <div className="mb-2 text-xs font-medium text-panvas-text-secondary">Lists and blocks</div>
         <div className="flex gap-1">
-          <ToolButton icon={<List size={16} />} active={commandEditor?.isActive('bulletList') ?? false} onClick={() => applyTextCommand(c => c.toggleBulletList())} tooltip="Bullet List" />
-          <ToolButton icon={<ListOrdered size={16} />} active={commandEditor?.isActive('orderedList') ?? false} onClick={() => applyTextCommand(c => c.toggleOrderedList())} tooltip="Numbered List" />
-          <ToolButton icon={<ListChecks size={16} />} active={commandEditor?.isActive('taskList') ?? false} onClick={() => applyTextCommand(c => c.toggleTaskList())} tooltip="Checklist" />
-          <ToolButton icon={<Quote size={16} />} active={commandEditor?.isActive('blockquote') ?? false} onClick={() => applyTextCommand(c => c.toggleBlockquote())} tooltip="Quote" />
-          <ToolButton icon={<Code2 size={16} />} active={commandEditor?.isActive('codeBlock') ?? false} onClick={() => applyTextCommand(c => c.toggleCodeBlock())} tooltip="Code Block" />
+          {([['bulletList', List, 'toggleBulletList', 'Bullet List'], ['orderedList', ListOrdered, 'toggleOrderedList', 'Numbered List'], ['taskList', ListChecks, 'toggleTaskList', 'Checklist'], ['blockquote', Quote, 'toggleBlockquote', 'Quote'], ['codeBlock', Code2, 'toggleCodeBlock', 'Code Block']] as const).map(([n, Icon, fn, tip]) => (
+            <ToolButton key={n} icon={<Icon size={16} />} active={commandEditor?.isActive(n) ?? false} onClick={() => applyTextCommand(c => (c as any)[fn]())} tooltip={tip} />
+          ))}
         </div>
       </div> : <DocumentationControls editor={commandEditor} section={section} onDismiss={onDismiss} />}
       </div>
@@ -1603,34 +1448,52 @@ function TextFormattingStrip({ editor, engine, enabled }: { editor: Editor | nul
   </div>;
 }
 
-function DrawingToolPopup({ toolName, settings, onUpdate, onClose, onOpenGestures }: {
+function TogglePill({ on }: { on: boolean }) {
+  return <span className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${on ? 'bg-panvas-accent-blue' : 'bg-panvas-border-default'}`}><span className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${on ? 'translate-x-4' : 'translate-x-0.5'}`} /></span>;
+}
+
+function PopupHeader({ title, closeLabel, onClose, left }: { title: React.ReactNode; closeLabel: string; onClose: () => void; left?: React.ReactNode }) {
+  return (
+    <div className="flex items-center justify-between px-4 py-3 border-b border-panvas-border-subtle bg-panvas-bg-secondary/50">
+      <div className="flex items-center gap-2">{left}<span className="text-sm font-semibold text-panvas-text-primary">{title}</span></div>
+      <button type="button" onClick={onClose} className="text-panvas-text-secondary hover:text-panvas-text-primary transition-colors focus-ring" aria-label={closeLabel} title={closeLabel}><X size={14} /></button>
+    </div>
+  );
+}
+
+function RangeField({ label, valueLabel, min, max, step, value, onChange, ariaLabel }: { label: string; valueLabel: string; min: number; max: number; step: number; value: number; onChange: (n: number) => void; ariaLabel?: string }) {
+  return (
+    <div>
+      <div className="flex justify-between text-xs mb-1.5">
+        <span className="text-panvas-text-secondary">{label}</span>
+        <span className="text-panvas-text-tertiary">{valueLabel}</span>
+      </div>
+      <input type="range" min={min} max={max} step={step} value={value} aria-label={ariaLabel} onChange={e => onChange(parseFloat(e.target.value))} className="w-full h-1.5 rounded-full bg-panvas-border-default appearance-none cursor-pointer accent-panvas-accent-blue" />
+    </div>
+  );
+}
+
+function DrawingToolPopup({ toolName, settings, onUpdate, onClose, onOpenGestures, autoTidyHandwriting, onAutoTidyHandwritingChange }: {
   toolName: string;
   settings: ToolSettings;
   onUpdate: <K extends keyof ToolSettings>(key: K, value: ToolSettings[K]) => void;
   onClose: () => void;
   onOpenGestures: () => void;
+  autoTidyHandwriting: boolean;
+  onAutoTidyHandwritingChange: (enabled: boolean) => void;
 }) {
   const toolLabel = toolName.charAt(0).toUpperCase() + toolName.slice(1);
 
   return (
     <section role="dialog" aria-label={`${toolLabel} settings`} className="w-[min(26.25rem,calc(100vw-1.5rem))] max-h-[min(34rem,calc(100dvh-6rem))] overflow-y-auto rounded-2xl border border-panvas-border-strong bg-panvas-bg-primary text-panvas-text-primary shadow-2xl max-[599px]:max-h-[min(400px,calc(100dvh-8rem))]">
-      {/* Header */}
-      <div className="flex items-center justify-between px-4 py-3 border-b border-panvas-border-subtle bg-panvas-bg-secondary/50">
-        <div className="flex items-center gap-2">
-          {isConfigurableToolName(toolName) && (
-            <span className="grid h-7 w-7 place-items-center rounded-lg border border-panvas-border-subtle bg-panvas-bg-primary text-panvas-text-primary">
-              <WritingToolIcon tool={toolName} size={17} color={settings.color} active />
-            </span>
-          )}
-          <span className="text-sm font-semibold text-panvas-text-primary">{toolLabel} Settings</span>
-        </div>
-        <button type="button" onClick={onClose} className="text-panvas-text-secondary hover:text-panvas-text-primary transition-colors" aria-label={`Close ${toolLabel} settings`} title={`Close ${toolLabel} settings`}>
-          <X size={14} />
-        </button>
-      </div>
+      <PopupHeader
+        title={`${toolLabel} Settings`}
+        closeLabel={`Close ${toolLabel} settings`}
+        onClose={onClose}
+        left={isConfigurableToolName(toolName) && <span className="grid h-7 w-7 place-items-center rounded-lg border border-panvas-border-subtle bg-panvas-bg-primary text-panvas-text-primary"><WritingToolIcon tool={toolName} size={17} color={settings.color} active /></span>}
+      />
 
       <div className="grid grid-cols-1 gap-0 sm:grid-cols-2">
-        {/* Left: Stroke Settings */}
         <div className="space-y-4 border-b border-panvas-border-subtle p-4 sm:border-b-0 sm:border-r">
           <div className="text-2xs font-semibold uppercase tracking-widest text-panvas-text-secondary">Stroke Style</div>
 
@@ -1640,21 +1503,8 @@ function DrawingToolPopup({ toolName, settings, onUpdate, onClose, onOpenGesture
               <span className="text-2xs capitalize">{family ?? 'Classic pen'}</span>
             </button>)}
           </div>}
-          {/* Thickness */}
-          <div>
-            <div className="flex justify-between text-xs mb-1.5">
-              <span className="text-panvas-text-secondary">Thickness</span>
-              <span className="text-panvas-text-tertiary">{settings.thickness.toFixed(1)} mm</span>
-            </div>
-            <input
-              type="range" min="0.5" max="20" step="0.1"
-              value={settings.thickness}
-              onChange={e => onUpdate('thickness', parseFloat(e.target.value))}
-              className="w-full h-1.5 rounded-full bg-panvas-border-default appearance-none cursor-pointer accent-panvas-accent-blue"
-            />
-          </div>
+          <RangeField label="Thickness" valueLabel={`${settings.thickness.toFixed(1)} mm`} min={0.5} max={20} step={0.1} value={settings.thickness} onChange={v => onUpdate('thickness', v)} />
 
-          {/* Opacity */}
           <div>
             <div className="mb-1.5 text-xs text-panvas-text-secondary">Stroke pattern</div>
             <div className="grid grid-cols-3 gap-1" role="group" aria-label="Stroke pattern">
@@ -1670,33 +1520,8 @@ function DrawingToolPopup({ toolName, settings, onUpdate, onClose, onOpenGesture
             </div>
           </div>
 
-          {/* Opacity */}
-          <div>
-            <div className="flex justify-between text-xs mb-1.5">
-              <span className="text-panvas-text-secondary">Opacity</span>
-              <span className="text-panvas-text-tertiary">{settings.opacity}%</span>
-            </div>
-            <input
-              type="range" min="5" max="100" step="1"
-              value={settings.opacity}
-              onChange={e => onUpdate('opacity', parseInt(e.target.value))}
-              className="w-full h-1.5 rounded-full bg-panvas-border-default appearance-none cursor-pointer accent-panvas-accent-blue"
-            />
-          </div>
-
-          {/* Stabilization */}
-          <div>
-            <div className="flex justify-between text-xs mb-1.5">
-              <span className="text-panvas-text-secondary">Stabilization</span>
-              <span className="text-panvas-text-tertiary">{settings.stabilization}%</span>
-            </div>
-            <input
-              type="range" min="0" max="100" step="1"
-              value={settings.stabilization}
-              onChange={e => onUpdate('stabilization', parseInt(e.target.value))}
-              className="w-full h-1.5 rounded-full bg-panvas-border-default appearance-none cursor-pointer accent-panvas-accent-blue"
-            />
-          </div>
+          <RangeField label="Opacity" valueLabel={`${settings.opacity}%`} min={5} max={100} step={1} value={settings.opacity} onChange={v => onUpdate('opacity', v)} />
+          <RangeField label="Stabilization" valueLabel={`${settings.stabilization}%`} min={0} max={100} step={1} value={settings.stabilization} onChange={v => onUpdate('stabilization', v)} />
 
           {/* Brush Preview */}
           <div className="rounded-lg bg-panvas-bg-secondary p-2.5 border border-panvas-border-subtle">
@@ -1735,9 +1560,7 @@ function DrawingToolPopup({ toolName, settings, onUpdate, onClose, onOpenGesture
               }`}
             >
               <span>{settings.pressureSensitivity ? 'Enabled' : 'Disabled'}</span>
-              <div className={`w-8 h-4 rounded-full transition-colors ${settings.pressureSensitivity ? 'bg-panvas-accent-blue' : 'bg-panvas-border-strong'}`}>
-                <div className={`h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform mt-[1px] ${settings.pressureSensitivity ? 'translate-x-[17px]' : 'translate-x-[1px]'}`} />
-              </div>
+              <TogglePill on={settings.pressureSensitivity} />
             </button>
           </div>
 
@@ -1756,15 +1579,40 @@ function DrawingToolPopup({ toolName, settings, onUpdate, onClose, onOpenGesture
           </div>
 
           {(toolName === 'pen' || toolName === 'pencil') && (
-            <button
-              type="button"
-              onClick={onOpenGestures}
-              className="flex w-full items-center justify-between rounded-lg border border-panvas-border-strong bg-panvas-bg-secondary px-3 py-2.5 text-left text-xs text-panvas-text-primary transition-colors hover:bg-panvas-bg-hover focus-ring"
-              aria-label="Open ink gesture settings"
-            >
-              <span className="flex items-center gap-2 font-medium"><Spline size={16} strokeWidth={1.8} className="text-panvas-text-secondary" aria-hidden="true" />Ink gestures</span>
-              <span className="text-2xs text-panvas-text-tertiary">Scribble, select &amp; shapes</span>
-            </button>
+            <>
+              <button
+                type="button"
+                role="switch"
+                aria-label="Auto-Tidy Handwriting"
+                aria-checked={autoTidyHandwriting}
+                onClick={() => onAutoTidyHandwritingChange(!autoTidyHandwriting)}
+                className={`flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs transition-colors focus-ring ${
+                  autoTidyHandwriting
+                    ? 'border-panvas-accent-blue/30 bg-panvas-accent-blue/10 text-panvas-accent-blue'
+                    : 'border-panvas-border-subtle bg-panvas-bg-secondary text-panvas-text-primary hover:bg-panvas-bg-hover'
+                }`}
+              >
+                <span className="pr-2">
+                  <span className="flex items-center gap-1.5 font-medium">
+                    <Wand2 size={14} strokeWidth={1.75} aria-hidden="true" />
+                    Auto-Tidy Handwriting
+                  </span>
+                  <span className="mt-0.5 block text-2xs text-panvas-text-tertiary">
+                    Gently straightens baseline &amp; smooths jitter in-place
+                  </span>
+                </span>
+                <TogglePill on={autoTidyHandwriting} />
+              </button>
+              <button
+                type="button"
+                onClick={onOpenGestures}
+                className="flex w-full items-center justify-between rounded-lg border border-panvas-border-strong bg-panvas-bg-secondary px-3 py-2.5 text-left text-xs text-panvas-text-primary transition-colors hover:bg-panvas-bg-hover focus-ring"
+                aria-label="Open ink gesture settings"
+              >
+                <span className="flex items-center gap-2 font-medium"><Spline size={16} strokeWidth={1.8} className="text-panvas-text-secondary" aria-hidden="true" />Ink gestures</span>
+                <span className="text-2xs text-panvas-text-tertiary">Scribble, select &amp; shapes</span>
+              </button>
+            </>
           )}
 
           {/* Legacy duplicated in-panel gesture controls were replaced by the shared GestureSettingsPopup. */}
@@ -1953,12 +1801,7 @@ function ColorPaletteDialog({ label, color, onColor, onClose }: {
 }) {
   return (
     <section role="dialog" aria-label={`${label} palette`} className="w-52 rounded-2xl border border-panvas-border-strong bg-panvas-bg-primary text-panvas-text-primary shadow-2xl">
-      <div className="flex items-center justify-between border-b border-panvas-border-subtle px-4 py-3">
-        <span className="text-sm font-semibold">{label} colors</span>
-        <button type="button" onClick={onClose} className="text-panvas-text-secondary transition-colors hover:text-panvas-text-primary focus-ring" aria-label={`Close ${label} palette`}>
-          <X size={14} />
-        </button>
-      </div>
+      <PopupHeader title={`${label} colors`} closeLabel={`Close ${label} palette`} onClose={onClose} />
       <div className="p-4">
         <ColorPaletteControl label={label} color={color} onColor={onColor} />
       </div>
@@ -1966,35 +1809,15 @@ function ColorPaletteDialog({ label, color, onColor, onClose }: {
   );
 }
 
-function GestureSettingsPopup({
-  scribbleToErase,
-  circleToSelect,
-  straightLineRecognition,
-  snapRecognizedLines,
-  roughShapeRecognition,
-  snapRecognizedShapes,
-  onScribbleToEraseChange,
-  onCircleToSelectChange,
-  onStraightLineRecognitionChange,
-  onSnapRecognizedLinesChange,
-  onRoughShapeRecognitionChange,
-  onSnapRecognizedShapesChange,
-  onClose,
-}: {
-  scribbleToErase: boolean;
-  circleToSelect: boolean;
-  straightLineRecognition: boolean;
-  snapRecognizedLines: boolean;
-  roughShapeRecognition: boolean;
-  snapRecognizedShapes: boolean;
-  onScribbleToEraseChange: (enabled: boolean) => void;
-  onCircleToSelectChange: (enabled: boolean) => void;
-  onStraightLineRecognitionChange: (enabled: boolean) => void;
-  onSnapRecognizedLinesChange: (enabled: boolean) => void;
-  onRoughShapeRecognitionChange: (enabled: boolean) => void;
-  onSnapRecognizedShapesChange: (enabled: boolean) => void;
-  onClose: () => void;
-}) {
+function GestureSettingsPopup({ engine, toolState, onClose }: { engine: NotebookEngine; toolState: ToolState; onClose: () => void }) {
+  const rows: Array<[React.ReactNode, string, boolean, (v: boolean) => void, boolean?]> = [
+    [<Eraser size={15} />, 'Scribble to erase', toolState.scribbleToErase, v => engine.tools.setScribbleToErase(v)],
+    [<LassoSelect size={15} />, 'Circle to select', toolState.circleToSelect, v => engine.tools.setCircleToSelect(v)],
+    [<Minus size={16} />, 'Straight-line recognition', toolState.straightLineRecognition, v => engine.tools.setStraightLineRecognition(v)],
+    [<ScanLine size={15} />, 'Snap line angles', toolState.snapRecognizedLines, v => engine.tools.setSnapRecognizedLines(v), !toolState.straightLineRecognition],
+    [<Shapes size={15} />, 'Draw to shape', toolState.roughShapeRecognition, v => engine.tools.setRoughShapeRecognition(v)],
+    [<CircleDot size={15} />, 'Snap circles and squares', toolState.snapRecognizedShapes, v => engine.tools.setSnapRecognizedShapes(v), !toolState.roughShapeRecognition],
+  ];
   return (
     <section role="dialog" aria-label="Ink Gestures" className="w-[min(20rem,calc(100vw-1.5rem))] max-h-[min(30rem,calc(100vh-1.5rem))] overflow-y-auto rounded-2xl border border-panvas-border-strong bg-panvas-bg-primary text-panvas-text-primary shadow-2xl">
       <div className="flex items-center justify-between border-b border-panvas-border-subtle bg-panvas-bg-secondary/50 px-4 py-3">
@@ -2002,19 +1825,14 @@ function GestureSettingsPopup({
         <button type="button" onClick={onClose} className="panvas-icon-control focus-ring" aria-label="Close Ink Gestures"><X size={14} /></button>
       </div>
       <div className="space-y-2 p-3">
-        <GestureToggle icon={<Eraser size={15} />} label="Scribble to erase" enabled={scribbleToErase} onChange={onScribbleToEraseChange} />
-        <GestureToggle icon={<LassoSelect size={15} />} label="Circle to select" enabled={circleToSelect} onChange={onCircleToSelectChange} />
-        <GestureToggle icon={<Minus size={16} />} label="Straight-line recognition" enabled={straightLineRecognition} onChange={onStraightLineRecognitionChange} />
-        <GestureToggle icon={<ScanLine size={15} />} label="Snap line angles" enabled={snapRecognizedLines} onChange={onSnapRecognizedLinesChange} disabled={!straightLineRecognition} />
-        <GestureToggle icon={<Shapes size={15} />} label="Draw to shape" enabled={roughShapeRecognition} onChange={onRoughShapeRecognitionChange} />
-        <GestureToggle icon={<CircleDot size={15} />} label="Snap circles and squares" enabled={snapRecognizedShapes} onChange={onSnapRecognizedShapesChange} disabled={!roughShapeRecognition} />
+        {rows.map(([icon, label, enabled, onChange, disabled]) => <GestureToggle key={label} icon={icon} label={label} enabled={enabled} onChange={onChange} disabled={disabled} />)}
       </div>
     </section>
   );
 }
 
 function GestureToggle({ icon, label, enabled, disabled = false, onChange }: { icon: React.ReactNode; label: string; enabled: boolean; disabled?: boolean; onChange: (enabled: boolean) => void }) {
-  return <button type="button" role="switch" aria-label={label} aria-checked={enabled} disabled={disabled} onClick={() => onChange(!enabled)} className="flex w-full items-center justify-between rounded-xl border border-panvas-border-subtle bg-panvas-bg-secondary px-3 py-2.5 text-left text-xs text-panvas-text-primary transition-colors hover:bg-panvas-bg-hover disabled:cursor-not-allowed disabled:opacity-50 focus-ring"><span className="flex items-center gap-2.5 font-medium"><span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-panvas-border-subtle bg-panvas-bg-primary text-panvas-text-secondary">{icon}</span>{label}</span><span className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${enabled ? 'bg-panvas-accent-blue' : 'bg-panvas-border-default'}`}><span className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${enabled ? 'translate-x-4' : 'translate-x-0.5'}`} /></span></button>;
+  return <button type="button" role="switch" aria-label={label} aria-checked={enabled} disabled={disabled} onClick={() => onChange(!enabled)} className="flex w-full items-center justify-between rounded-xl border border-panvas-border-subtle bg-panvas-bg-secondary px-3 py-2.5 text-left text-xs text-panvas-text-primary transition-colors hover:bg-panvas-bg-hover disabled:cursor-not-allowed disabled:opacity-50 focus-ring"><span className="flex items-center gap-2.5 font-medium"><span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-panvas-border-subtle bg-panvas-bg-primary text-panvas-text-secondary">{icon}</span>{label}</span><TogglePill on={enabled} /></button>;
 }
 
 function LaserPopup({ settings, onUpdate, onClose }: {
@@ -2022,39 +1840,20 @@ function LaserPopup({ settings, onUpdate, onClose }: {
   onUpdate: <K extends keyof LaserSettings>(key: K, value: LaserSettings[K]) => void;
   onClose: () => void;
 }) {
-  const PRESETS = [
-    { label: '1s', value: 1000 },
-    { label: '3s', value: 3000 },
-    { label: '5s', value: 5000 },
-    { label: '10s', value: 10000 },
-  ];
-
   return (
     <div
       role="dialog"
       aria-label="Laser Pointer Settings"
       className="w-[280px] rounded-2xl bg-panvas-bg-primary border border-panvas-border-strong shadow-2xl backdrop-blur-xl overflow-hidden text-panvas-text-primary"
     >
-      <div className="flex items-center justify-between px-4 py-3 border-b border-panvas-border-subtle bg-panvas-bg-secondary/50">
-        <div className="flex items-center gap-2">
-          <span className="grid h-7 w-7 place-items-center rounded-lg border border-panvas-border-subtle bg-panvas-bg-primary text-[#ef4444]">
-            <Crosshair size={15} />
-          </span>
-          <span className="text-sm font-semibold">Laser Pointer</span>
-        </div>
-        <button
-          type="button"
-          onClick={onClose}
-          className="text-panvas-text-secondary hover:text-panvas-text-primary transition-colors focus-ring"
-          aria-label="Close Laser Pointer settings"
-          title="Close Laser Pointer settings"
-        >
-          <X size={14} />
-        </button>
-      </div>
+      <PopupHeader
+        title="Laser Pointer"
+        closeLabel="Close Laser Pointer settings"
+        onClose={onClose}
+        left={<span className="grid h-7 w-7 place-items-center rounded-lg border border-panvas-border-subtle bg-panvas-bg-primary text-[#ef4444]"><Crosshair size={15} /></span>}
+      />
 
       <div className="p-4 space-y-4">
-        {/* Duration slider */}
         <div>
           <div className="flex justify-between items-center text-xs mb-1.5">
             <span className="text-panvas-text-secondary font-medium">Trail Duration</span>
@@ -2072,27 +1871,25 @@ function LaserPopup({ settings, onUpdate, onClose }: {
             className="w-full h-1.5 rounded-full bg-panvas-border-default appearance-none cursor-pointer accent-panvas-accent-blue"
             aria-label="Laser trail duration"
           />
-          {/* Quick preset chips */}
           <div className="mt-2 grid grid-cols-4 gap-1.5" role="group" aria-label="Duration presets">
-            {PRESETS.map(preset => (
+            {[1000, 3000, 5000, 10000].map(val => (
               <button
-                key={preset.value}
+                key={val}
                 type="button"
-                onClick={() => onUpdate('duration', preset.value)}
+                onClick={() => onUpdate('duration', val)}
                 className={`rounded-lg border px-2 py-1 text-center text-xs transition-colors focus-ring ${
-                  settings.duration === preset.value
+                  settings.duration === val
                     ? 'border-panvas-accent-blue bg-panvas-accent-blue/10 text-panvas-accent-blue font-semibold'
                     : 'border-panvas-border-subtle bg-panvas-bg-secondary text-panvas-text-secondary hover:bg-panvas-bg-hover hover:text-panvas-text-primary'
                 }`}
-                aria-pressed={settings.duration === preset.value}
+                aria-pressed={settings.duration === val}
               >
-                {preset.label}
+                {val / 1000}s
               </button>
             ))}
           </div>
         </div>
 
-        {/* Connect separate strokes toggle */}
         <div>
           <button
             type="button"
@@ -2108,9 +1905,7 @@ function LaserPopup({ settings, onUpdate, onClose }: {
                 {settings.connectSeparateStrokes ? 'Continuous trail across gestures' : 'Segmented independent strokes'}
               </div>
             </div>
-            <span className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${settings.connectSeparateStrokes ? 'bg-panvas-accent-blue' : 'bg-panvas-border-default'}`}>
-              <span className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${settings.connectSeparateStrokes ? 'translate-x-4' : 'translate-x-0.5'}`} />
-            </span>
+            <TogglePill on={settings.connectSeparateStrokes} />
           </button>
         </div>
       </div>
@@ -2125,42 +1920,16 @@ function EraserPopup({ settings, onUpdate, onClose }: {
 }) {
   return (
     <div className="w-[260px] rounded-2xl bg-panvas-bg-primary border border-panvas-border-strong shadow-2xl backdrop-blur-xl overflow-hidden text-panvas-text-primary">
-      <div className="flex items-center justify-between px-4 py-3 border-b border-panvas-border-subtle bg-panvas-bg-secondary/50">
-        <span className="text-sm font-semibold">Eraser Settings</span>
-        <button type="button" onClick={onClose} className="text-panvas-text-secondary hover:text-panvas-text-primary transition-colors" aria-label="Close Eraser settings" title="Close Eraser settings">
-          <X size={14} />
-        </button>
-      </div>
+      <PopupHeader title="Eraser Settings" closeLabel="Close Eraser settings" onClose={onClose} />
       <div className="p-4 space-y-4">
-        {/* Erase Mode */}
         <div>
           <div className="text-xs mb-1.5 text-panvas-text-secondary">Mode</div>
           <div className="grid grid-cols-3 rounded-md border border-panvas-border-subtle bg-panvas-bg-secondary p-1">
-            <button
-              type="button"
-              onClick={() => onUpdate('mode', 'pixel')}
-              aria-pressed={settings.mode === 'pixel'}
-              className={`rounded px-1 py-1 text-2xs transition-colors ${settings.mode === 'pixel' ? 'bg-panvas-bg-primary shadow text-panvas-text-primary font-medium' : 'text-panvas-text-secondary'}`}
-            >
-              Pixel
-            </button>
-            <button
-              type="button"
-              onClick={() => onUpdate('mode', 'stroke')}
-              aria-pressed={settings.mode === 'stroke'}
-              className={`rounded px-1 py-1 text-2xs transition-colors ${settings.mode === 'stroke' ? 'bg-panvas-bg-primary shadow text-panvas-text-primary font-medium' : 'text-panvas-text-secondary'}`}
-            >
-              Stroke
-            </button>
-            <button
-              type="button"
-              onClick={() => onUpdate('mode', 'highlighter')}
-              aria-pressed={settings.mode === 'highlighter'}
-              className={`rounded px-1 py-1 text-2xs transition-colors ${settings.mode === 'highlighter' ? 'bg-panvas-bg-primary shadow text-panvas-text-primary font-medium' : 'text-panvas-text-secondary'}`}
-              title="Erase highlighter strokes without affecting ink or shapes"
-            >
-              Highlighter
-            </button>
+            {([['pixel', 'Pixel'], ['stroke', 'Stroke'], ['highlighter', 'Highlighter', 'Erase highlighter strokes without affecting ink or shapes']] as const).map(([m, label, tip]) => (
+              <button key={m} type="button" onClick={() => onUpdate('mode', m)} aria-pressed={settings.mode === m} title={tip} className={`rounded px-1 py-1 text-2xs transition-colors ${settings.mode === m ? 'bg-panvas-bg-primary shadow text-panvas-text-primary font-medium' : 'text-panvas-text-secondary'}`}>
+                {label}
+              </button>
+            ))}
           </div>
           {settings.mode === 'highlighter' && (
             <p className="mt-2 text-2xs leading-4 text-panvas-text-tertiary">
@@ -2169,18 +1938,7 @@ function EraserPopup({ settings, onUpdate, onClose }: {
           )}
         </div>
 
-        <div>
-          <div className="flex justify-between text-xs mb-1.5">
-            <span className="text-panvas-text-secondary">Size</span>
-            <span className="text-panvas-text-tertiary">{settings.thickness.toFixed(1)} mm</span>
-          </div>
-          <input
-            type="range" min="2" max="50" step="0.5"
-            value={settings.thickness}
-            onChange={e => onUpdate('thickness', parseFloat(e.target.value))}
-            className="w-full h-1.5 rounded-full bg-panvas-border-default appearance-none cursor-pointer accent-panvas-accent-blue"
-          />
-        </div>
+        <RangeField label="Size" valueLabel={`${settings.thickness.toFixed(1)} mm`} min={2} max={50} step={0.5} value={settings.thickness} onChange={v => onUpdate('thickness', v)} />
         <div className="rounded-lg bg-panvas-bg-secondary border border-panvas-border-subtle p-3 flex items-center justify-center">
           <div
             className="rounded-full border-2 border-panvas-border-strong bg-panvas-bg-primary"
@@ -2218,10 +1976,7 @@ function ShapePopup({ lineStyle, onLineStyle, activeShape, color, thickness, opa
   ];
   return (
     <div className="w-[310px] rounded-2xl border border-panvas-border-strong bg-panvas-bg-primary text-panvas-text-primary shadow-2xl">
-      <div className="flex items-center justify-between border-b border-panvas-border-subtle px-4 py-3">
-        <span className="text-sm font-semibold">Shape settings</span>
-        <button type="button" onClick={onClose} className="text-panvas-text-secondary hover:text-panvas-text-primary" aria-label="Close shape settings" title="Close shape settings"><X size={14} /></button>
-      </div>
+      <PopupHeader title="Shape settings" closeLabel="Close shape settings" onClose={onClose} />
       <div className="space-y-4 p-4">
         <div className="grid grid-cols-3 gap-1">
           {shapes.map(shape => <button key={shape.id} type="button" onClick={() => onShape(shape.id)} className={`flex items-center justify-center gap-1 rounded-md px-2 py-1.5 text-2xs focus-ring ${activeShape === shape.id ? 'bg-panvas-accent-blue/15 text-panvas-accent-blue ring-1 ring-panvas-accent-blue/40' : 'bg-panvas-bg-secondary text-panvas-text-secondary hover:bg-panvas-bg-hover'}`}><ToolGlyph tool={shape.id} size={12} /><span>{shape.label}</span></button>)}
@@ -2324,29 +2079,16 @@ function HandwritingSettingsStrip({ settings, onChange, onPalette }: {
           <Type size={15} />
         </button>
         <OverlayManager isOpen={isTextSettingsOpen} onClose={() => setIsTextSettingsOpen(false)} anchorRef={textSettingsAnchorRef} placement="bottom-end">
-          <div
-            role="dialog"
-            aria-label="Text output settings"
-            className="flex max-h-[min(400px,calc(100dvh-8rem))] w-[min(16rem,calc(100vw-1.5rem))] flex-col gap-2 overflow-y-auto rounded-xl border border-panvas-border-strong bg-panvas-bg-primary p-2 text-panvas-text-primary shadow-2xl"
-          >
-            {fontSelect}
-            {sizeSelect}
-            {languageSelect}
+          <div role="dialog" aria-label="Text output settings" className="flex max-h-[min(400px,calc(100dvh-8rem))] w-[min(16rem,calc(100vw-1.5rem))] flex-col gap-2 overflow-y-auto rounded-xl border border-panvas-border-strong bg-panvas-bg-primary p-2 text-panvas-text-primary shadow-2xl">
+            {fontSelect}{sizeSelect}{languageSelect}
           </div>
         </OverlayManager>
       </div>
     );
   }
-
   return (
     <div className="panvas-floating-surface flex h-10 max-w-[calc(100vw-1rem)] items-center gap-1 overflow-x-auto px-2" aria-label="Handwriting to Text settings">
-      {fontSelect}
-      <Divider />
-      {sizeSelect}
-      <Divider />
-      {presetControls}
-      <Divider />
-      {languageSelect}
+      {fontSelect}<Divider />{sizeSelect}<Divider />{presetControls}<Divider />{languageSelect}
     </div>
   );
 }

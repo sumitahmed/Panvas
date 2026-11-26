@@ -241,6 +241,8 @@ export interface ToolState {
   lineStyle?: LineStyle;
   /** Selection drag shape while the select tool is active. */
   selectionShape: SelectionShape;
+  /** Opt-in offline vector handwriting smoothing & baseline alignment. STRICT OFF by default. */
+  autoTidyHandwriting: boolean;
 }
 
 export type SelectionShape = 'freeform' | 'rectangle';
@@ -269,6 +271,7 @@ export const DEFAULT_TOOL_STATE: ToolState = {
   stabilization: 50,
   shapeFillEnabled: false,
   selectionShape: 'freeform',
+  autoTidyHandwriting: false,
 };
 
 // ---- Unified History ----
