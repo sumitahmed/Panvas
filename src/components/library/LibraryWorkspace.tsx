@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
-import { Archive, BookMarked, BookOpen, BriefcaseBusiness, ChevronDown, Clock3, Cloud, Download, FileText, Folder, FolderOpen, Grid2X2, List, Palette, Plus, RotateCcw, Search, Star, Trash2, Upload, X, type LucideIcon } from 'lucide-react';
+import { Archive, BarChart3, BookMarked, BookOpen, BriefcaseBusiness, ChevronDown, Clock3, Cloud, Download, FileText, Folder, FolderOpen, Grid2X2, List, Palette, Plus, RotateCcw, Search, Star, Trash2, Upload, X, type LucideIcon } from 'lucide-react';
 import { useLocation } from 'wouter';
 import { useWorkspaceStore } from '@/stores/workspaceStore';
 import { useUIStore } from '@/stores/uiStore';
@@ -19,11 +19,14 @@ import { readLastLibraryView, rememberLibraryView } from '@/services/library/lib
 import { useIsMobileViewport } from '@/hooks/useIsMobileViewport';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { getNotebookPosition } from '@/lib/readingPosition';
+import { computeDailyGoalProgress, toLocalDateKey } from '@/lib/studyStatsAnalytics';
+import { loadStudyDashboardSnapshot, subscribeStudyStats } from '@/services/studyStatsService';
 import '../../styles/bookshelf.css';
 
 const NotebookCoverPicker = lazy(() =>
   import('./NotebookCoverPicker').then(module => ({ default: module.NotebookCoverPicker })),
 );
+const StudyStatsDashboard = lazy(() => import('./StudyStatsDashboard'));
 
 const VIEW_MODE_STORAGE_KEY = 'panvas.library.viewMode';
 type LibraryViewMode = 'shelf' | 'grid' | 'list';
@@ -47,6 +50,7 @@ const VIEWS: Array<{ id: LibraryView; label: string; icon: LucideIcon; sub: stri
   { id: 'recent', label: 'Recent', icon: Clock3, sub: 'Recently opened items.', sec: 'Recently opened', emptyT: 'No recent activity', emptyD: 'Opened items will appear here.' },
   { id: 'favorites', label: 'Favorites', icon: Star, sub: 'Starred workspace items.', sec: 'Favorites', emptyT: 'No favorites yet', emptyD: 'Star items to pin them here.' },
   { id: 'library', label: 'Library', icon: FolderOpen, sub: 'Notebooks, canvases, PDFs, folders.', sec: 'All files', emptyT: 'No matching items', emptyD: 'Adjust search, folder, tags, or filters.' },
+  { id: 'study', label: 'Study & Stats', icon: BarChart3, sub: 'Focus vs. break analytics, daily subject goals, and study reminders.', sec: 'Study & Stats', emptyT: '', emptyD: '' },
   { id: 'trash', label: 'Trash', icon: Trash2, sub: 'Deleted items ready to restore.', sec: 'Deleted items', emptyT: 'Trash is empty', emptyD: 'Deleted items appear here.' },
   { id: 'cloud', label: 'Cloud Sync', icon: Cloud, sub: '', sec: '', emptyT: '', emptyD: '' },
 ];
@@ -88,6 +92,7 @@ export function LibraryWorkspace() {
   const [customizingFolderId, setCustomizingFolderId] = useState<string | null>(null);
   const [customizingNotebookId, setCustomizingNotebookId] = useState<string | null>(null);
   const [isCreateMenuOpen, setIsCreateMenuOpen] = useState(false);
+  const [studyPendingCount, setStudyPendingCount] = useState(0);
   const [confirmDialog, setConfirmDialog] = useState<{
     title: string;
     description: string;
@@ -99,6 +104,29 @@ export function LibraryWorkspace() {
     if (store.activeWorkspaceId) void store.loadWorkspaceContents(store.activeWorkspaceId);
     void store.loadTrash();
   }, [store.activeWorkspaceId, store.loadTrash, store.loadWorkspaceContents]);
+
+  useEffect(() => {
+    let active = true;
+    const refreshPendingStudy = () => {
+      void loadStudyDashboardSnapshot()
+        .then((snap) => {
+          if (!active) return;
+          const todayKey = toLocalDateKey();
+          const goalSummary = computeDailyGoalProgress(snap.subjectGoals, snap.sessions, todayKey);
+          const pendingTodayTasks = snap.studyTasks.filter(
+            (t) => !t.completed && (!t.dueDate || t.dueDate <= todayKey),
+          ).length;
+          setStudyPendingCount(goalSummary.pendingCount + pendingTodayTasks);
+        })
+        .catch(() => {});
+    };
+    refreshPendingStudy();
+    const unsub = subscribeStudyStats(refreshPendingStudy);
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, []);
 
   useEffect(() => {
     const handleSetView = (e: Event) => {
@@ -354,7 +382,15 @@ export function LibraryWorkspace() {
           return (
             <button key={item.id} type="button" onClick={() => selectView(item.id)} aria-current={isActive ? 'page' : undefined} className={`panvas-lib-nav-btn ${isActive ? 'panvas-lib-nav-btn--active' : ''}`}>
               <item.icon size={14} className={isActive ? 'text-panvas-text-primary' : 'text-panvas-text-tertiary'} />
-              <span>{item.label}</span>
+              <span className="flex-1 text-left truncate">{item.label}</span>
+              {item.id === 'study' && studyPendingCount > 0 && (
+                <span
+                  aria-label={`${studyPendingCount} remaining today`}
+                  className="ml-auto rounded-full border border-panvas-accent-blue/30 bg-panvas-accent-blue/10 px-1.5 py-0 font-mono text-[10px] font-medium tabular-nums text-panvas-accent-blue"
+                >
+                  {studyPendingCount}
+                </span>
+              )}
             </button>
           );
         })}
@@ -423,6 +459,16 @@ export function LibraryWorkspace() {
         <div className="mt-2 sm:mt-4">
           <CloudSyncPanel />
         </div>
+      ) : view === 'study' ? (
+        <Suspense
+          fallback={
+            <div className="mt-4 rounded-xl border border-panvas-border-subtle bg-panvas-bg-elevated p-6 text-center text-xs text-panvas-text-tertiary">
+              Loading Study &amp; Stats…
+            </div>
+          }
+        >
+          <StudyStatsDashboard />
+        </Suspense>
       ) : (
         <>
           <div className="panvas-lw-toolbar">

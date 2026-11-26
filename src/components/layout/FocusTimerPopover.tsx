@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { Pause, Play, RotateCcw, SkipForward, Volume2, VolumeX } from 'lucide-react';
+import { BookOpen, Pause, Play, RotateCcw, SkipForward, Volume2, VolumeX } from 'lucide-react';
 import { OverlayManager } from '@/components/ui/OverlayManager';
 import {
+  DEFAULT_STUDY_SUBJECT,
   FOCUS_TIMER_PRESETS,
   FOCUS_TIMER_SOUNDS,
   formatTimerClock,
@@ -12,6 +13,7 @@ import {
   type FocusTimerSoundId,
   type FocusTimerState,
 } from '@/lib/focusTimer';
+import type { FocusSubjectOption } from './FocusTimerControl';
 
 export interface FocusTimerPopoverProps {
   isOpen: boolean;
@@ -19,6 +21,9 @@ export interface FocusTimerPopoverProps {
   anchorRef: React.RefObject<HTMLElement | null>;
   prefs: FocusTimerPreferences;
   timerState: FocusTimerState;
+  activeSubject?: FocusSubjectOption;
+  subjectOptions?: ReadonlyArray<FocusSubjectOption>;
+  onSelectSubject?: (option: FocusSubjectOption) => void;
   onSelectPreset: (presetId: FocusTimerPresetId) => void;
   onSelectPhase: (phase: FocusTimerPhase) => void;
   onUpdateCustomMinutes: (focusMinutes: number, breakMinutes: number) => void;
@@ -36,6 +41,9 @@ export function FocusTimerPopover({
   anchorRef,
   prefs,
   timerState,
+  activeSubject,
+  subjectOptions,
+  onSelectSubject,
   onSelectPreset,
   onSelectPhase,
   onUpdateCustomMinutes,
@@ -127,6 +135,39 @@ export function FocusTimerPopover({
             Sessions: {timerState.completedSessions}
           </span>
         </div>
+
+        {/* Compact Subject Tag Selector */}
+        {onSelectSubject && (
+          <div className="mt-2.5 flex items-center gap-1.5 rounded-lg border border-panvas-border-subtle bg-panvas-bg-secondary/75 px-2 py-1">
+            <BookOpen size={12} strokeWidth={1.75} className="shrink-0 text-panvas-text-tertiary" aria-hidden="true" />
+            <label htmlFor="focus-timer-subject" className="sr-only">
+              Study subject tag
+            </label>
+            <select
+              id="focus-timer-subject"
+              aria-label="Study subject tag"
+              value={activeSubject?.subjectName ?? DEFAULT_STUDY_SUBJECT}
+              onChange={(e) => {
+                const chosen = (subjectOptions ?? []).find((opt) => opt.subjectName === e.target.value);
+                onSelectSubject(chosen ?? { subjectName: e.target.value || DEFAULT_STUDY_SUBJECT });
+              }}
+              className="min-w-0 flex-1 truncate bg-transparent text-[11px] font-medium text-panvas-text-primary focus:outline-none"
+            >
+              {(subjectOptions && subjectOptions.length > 0
+                ? subjectOptions
+                : [{ subjectName: activeSubject?.subjectName ?? DEFAULT_STUDY_SUBJECT }]
+              ).map((opt) => (
+                <option
+                  key={`${opt.notebookId ?? 'sub'}:${opt.subjectName}`}
+                  value={opt.subjectName}
+                  className="bg-panvas-bg-elevated text-panvas-text-primary"
+                >
+                  {opt.subjectName}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
 
         {/* Segmented preset pills */}
         <div

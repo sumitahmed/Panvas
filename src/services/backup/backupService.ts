@@ -2,8 +2,10 @@ import type { CanvasData } from '@/types/canvas';
 import type { Workspace, Folder, CanvasFile } from '@/types/workspace';
 import type { CustomPageTemplateRecord, Notebook, NotebookSection, NotebookPage } from '@/types/notebook';
 import { pdfAnnotationStorageId } from '../../lib/pdfAnnotationStorage.ts';
+import type { StudyBackupPayload } from '../../lib/studyStatsDb.ts';
 import { MAX_BACKUP_BYTES, collectBackupAssetReferences, collectBackupBlockIds, isBackupId, remapBackupReferences, validateBackupAssetManifest, type BackupAsset } from './backupAssets.ts';
 import { validateCustomTemplateRecord } from '../templates/customTemplateService.ts';
+import { validateStudyBackupPayload } from '../../lib/studyStatsAnalytics.ts';
 
 export const BACKUP_VERSION = 2 as const;
 export const BACKUP_TYPE = 'panvas/workspace-backup' as const;
@@ -34,6 +36,7 @@ export interface WorkspaceBackup {
   assets?: Record<string, BackupAsset>;
   annotationPayloads?: Record<string, BackupAnnotationPayload>;
   customPageTemplates?: CustomPageTemplateRecord[];
+  studyData?: StudyBackupPayload;
 }
 
 export interface BackupExportResult {
@@ -60,6 +63,7 @@ export interface BackupSource {
   assets?: Record<string, BackupAsset>;
   annotationPayloads?: Record<string, BackupAnnotationPayload>;
   customPageTemplates?: CustomPageTemplateRecord[];
+  studyData?: StudyBackupPayload;
 }
 
 export interface BackupRemapOptions {
@@ -176,6 +180,16 @@ export function validateWorkspaceBackup(input: unknown): WorkspaceBackup {
         });
       })();
 
+  const studyData = input.studyData === undefined
+    ? undefined
+    : (() => {
+        try {
+          return validateStudyBackupPayload(input.studyData);
+        } catch (error) {
+          invalid(error instanceof Error ? error.message : 'studyData is invalid');
+        }
+      })();
+
   const normalized: WorkspaceBackup = {
     header: {
       version: header.version,
@@ -194,6 +208,7 @@ export function validateWorkspaceBackup(input: unknown): WorkspaceBackup {
     assets,
     annotationPayloads,
     ...(customPageTemplates ? { customPageTemplates } : {}),
+    ...(studyData ? { studyData } : {}),
   };
   return clone(normalized);
 }
@@ -238,6 +253,7 @@ export function buildWorkspaceBackup(source: BackupSource, exportedAt = Date.now
     assets: source.assets ?? {},
     annotationPayloads: source.annotationPayloads ?? {},
     ...(source.customPageTemplates?.length ? { customPageTemplates: source.customPageTemplates } : {}),
+    ...(source.studyData ? { studyData: source.studyData } : {}),
   } satisfies WorkspaceBackup;
   return validateWorkspaceBackup(backup);
 }
@@ -276,10 +292,27 @@ export function remapWorkspaceBackup(input: WorkspaceBackup, options: BackupRema
     pdfAnnotationStorageId(pageIds.get(annotation.ownerPageId)!, annotation.sourcePage), remapBackupReferences(annotation, entities, assets, blocks),
   ]));
   const assetManifest = Object.fromEntries(Object.entries(backup.assets ?? {}).map(([id, asset]) => [assets.get(id)!, { ...asset, id: assets.get(id)!, ownerId: entities.get(asset.ownerId)! }]));
+  const remappedStudyData = backup.studyData
+    ? {
+        sessions: backup.studyData.sessions.map((s) => ({
+          ...clone(s),
+          ...(s.notebookId && notebookIds.has(s.notebookId) ? { notebookId: notebookIds.get(s.notebookId)! } : {}),
+        })),
+        subjectGoals: backup.studyData.subjectGoals.map((g) => ({
+          ...clone(g),
+          ...(g.notebookId && notebookIds.has(g.notebookId) ? { notebookId: notebookIds.get(g.notebookId)! } : {}),
+        })),
+        studyTasks: backup.studyData.studyTasks.map((t) => ({
+          ...clone(t),
+          ...(t.notebookId && notebookIds.has(t.notebookId) ? { notebookId: notebookIds.get(t.notebookId)! } : {}),
+        })),
+      }
+    : undefined;
   return validateWorkspaceBackup({ header: { ...backup.header, exportedAt: now, workspaceName: workspace.name }, workspace,
     folders, notebooks, sections, pages, canvases,
     pagePayloads, canvasPayloads, annotationPayloads, assets: assetManifest,
-    ...(backup.customPageTemplates ? { customPageTemplates: clone(backup.customPageTemplates) } : {}) });
+    ...(backup.customPageTemplates ? { customPageTemplates: clone(backup.customPageTemplates) } : {}),
+    ...(remappedStudyData ? { studyData: remappedStudyData } : {}) });
 }
 
 export async function exportWorkspaceBackup(workspaceId: string, userId: string | null = null): Promise<BackupExportResult> {
@@ -290,6 +323,9 @@ export async function exportWorkspaceBackup(workspaceId: string, userId: string 
   const { listCustomTemplates } = await import('../templates/customTemplateService');
   const customPageTemplates = await listCustomTemplates();
   if (customPageTemplates.length > 0) backup.customPageTemplates = customPageTemplates;
+  const { exportStudyBackupData } = await import('../studyStatsService');
+  const studyData = await exportStudyBackupData();
+  if (studyData) backup.studyData = studyData;
   return { backup };
 }
 
@@ -302,6 +338,10 @@ export async function importWorkspaceBackup(input: string | WorkspaceBackup, use
   if (backup.customPageTemplates?.length) {
     const { importCustomTemplates } = await import('../templates/customTemplateService');
     await importCustomTemplates(backup.customPageTemplates);
+  }
+  if (backup.studyData) {
+    const { importStudyBackupData } = await import('../studyStatsService');
+    await importStudyBackupData(backup.studyData);
   }
   return result;
 }

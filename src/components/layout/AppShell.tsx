@@ -20,6 +20,7 @@ import { useViewportTier } from '@/hooks/useViewportTier';
 import { useMobileVisualViewport } from '@/hooks/useMobileVisualViewport';
 import { useHasTouchInput } from '@/hooks/useHasTouchInput';
 import { PanvasAiHost } from '@/ai/PanvasAiHost';
+import { StudyReminderWatcher } from './StudyReminderWatcher';
 
 interface AppShellProps {
   children: React.ReactNode;
@@ -148,6 +149,7 @@ export function AppShell({ children }: AppShellProps) {
           {children}
         </div>
         <PanvasAiHost hideAppChrome={hideAppChrome} />
+        <StudyReminderWatcher />
       </div>
 
       {/* Status Bar. Phones and landscape touch sessions read documents

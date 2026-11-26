@@ -35,8 +35,14 @@ export function readLastLibraryView(): LibraryView {
       }
     }
     const stored = window.localStorage.getItem(LAST_LIBRARY_VIEW_KEY);
-    if (stored === 'recent' || stored === 'favorites' || stored === 'trash' || stored === 'cloud') return stored;
-    if (stored === 'recent' || stored === 'favorites' || stored === 'trash' || stored === 'cloud' || stored === 'library') {
+    if (
+      stored === 'recent'
+      || stored === 'favorites'
+      || stored === 'library'
+      || stored === 'study'
+      || stored === 'trash'
+      || stored === 'cloud'
+    ) {
       return stored;
     }
   } catch {

@@ -69,11 +69,18 @@ function getTestServer(): Promise<ViteDevServer> {
         resolveId(id) {
           const norm = id.replaceAll('\\', '/');
           if (norm.includes('OverlayManager')) return '\0mock-overlay-manager';
+          if (norm.includes('stores/workspaceStore')) return '\0mock-workspace-store';
           return null;
         },
         load(id) {
           if (id === '\0mock-overlay-manager') {
             return 'export function OverlayManager({ isOpen, children }) { return isOpen ? children : null; }';
+          }
+          if (id === '\0mock-workspace-store') {
+            return `
+              const state = { activeWorkspaceId: 'ws-1', activePageId: null, activeNotebookId: 'nb-1', notebooks: [{ id: 'nb-1', workspaceId: 'ws-1', name: 'Linear Algebra', deletedAt: null }], notebookPages: [] };
+              export const useWorkspaceStore = { getState: () => state, subscribe: () => () => {} };
+            `;
           }
           return null;
         },

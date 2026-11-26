@@ -237,6 +237,56 @@ export function tickFocusTimer(
   };
 }
 
+export const DEFAULT_STUDY_SUBJECT = 'General Study';
+export const MIN_LOGGABLE_SESSION_SECONDS = 60;
+
+export interface StartFocusRequest {
+  subjectName: string;
+  notebookId?: string;
+  durationMinutes?: number;
+}
+
+const startFocusListeners = new Set<(req: StartFocusRequest) => void>();
+
+/**
+ * Lightweight event bridge allowing Daily Subject Goals, Study To-Dos, and Reminders
+ * to launch the TopBar Focus Timer tagged to an exact subject without coupling stores.
+ */
+export function startFocusForSubject(request: StartFocusRequest): void {
+  const normalized: StartFocusRequest = {
+    subjectName: request.subjectName.trim() || DEFAULT_STUDY_SUBJECT,
+    ...(request.notebookId?.trim() ? { notebookId: request.notebookId.trim() } : {}),
+    ...(typeof request.durationMinutes === 'number' && Number.isFinite(request.durationMinutes) && request.durationMinutes >= 1
+      ? { durationMinutes: Math.round(request.durationMinutes) }
+      : {}),
+  };
+  for (const listener of [...startFocusListeners]) {
+    try {
+      listener(normalized);
+    } catch {
+      // Isolate listener errors
+    }
+  }
+}
+
+export function subscribeStartFocusRequests(listener: (req: StartFocusRequest) => void): () => void {
+  startFocusListeners.add(listener);
+  return () => {
+    startFocusListeners.delete(listener);
+  };
+}
+
+export function computeElapsedSessionSeconds(
+  state: Pick<FocusTimerState, 'remainingSeconds' | 'totalSeconds'>,
+  completedNaturally = false,
+): number {
+  if (completedNaturally) {
+    return Number.isFinite(state.totalSeconds) ? Math.max(0, Math.round(state.totalSeconds)) : 0;
+  }
+  const elapsed = state.totalSeconds - state.remainingSeconds;
+  return Number.isFinite(elapsed) ? Math.max(0, Math.round(elapsed)) : 0;
+}
+
 export function formatTimerClock(seconds: number): string {
   const safe = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
   if (safe >= 3600) {
