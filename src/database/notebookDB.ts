@@ -124,7 +124,8 @@ export async function deleteNotebook(id: string): Promise<void> {
       markDeletedByAncestor(page, now, id);
       await db.notebookPages.put(page);
     }
-    const canvases = await db.canvasFiles.where('notebookId').equals(id).toArray();
+    // canvasFiles does not index notebookId in schema.ts, so use filter() instead of where().
+    const canvases = await db.canvasFiles.filter(canvas => canvas.notebookId === id).toArray();
     for (const canvas of canvases) {
       markDeletedByAncestor(canvas, now, id);
       await db.canvasFiles.put(canvas);
@@ -144,7 +145,8 @@ export async function deleteSection(id: string): Promise<void> {
       markDeletedByAncestor(page, now, id);
       await db.notebookPages.put(page);
     }
-    const canvases = await db.canvasFiles.where('sectionId').equals(id).toArray();
+    // canvasFiles does not index sectionId in schema.ts, so use filter() instead of where().
+    const canvases = await db.canvasFiles.filter(canvas => canvas.sectionId === id).toArray();
     for (const canvas of canvases) {
       markDeletedByAncestor(canvas, now, id);
       await db.canvasFiles.put(canvas);

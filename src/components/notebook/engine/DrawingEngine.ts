@@ -14,7 +14,8 @@ import { DEFAULT_PAGE_LAYER_ID } from './drawingTypes.ts';
  * hundreds of strokes, and rasterizing that batch blocks the renderer main
  * thread for 40-100 ms. Bound each preview slice by stroke count as well.
  */
-const MAX_PREVIEW_STROKES_PER_SLICE = 32;
+const MAX_PREVIEW_STROKES_PER_SLICE = 160;
+const MAX_PREVIEW_SLICE_BUDGET_MS = 6;
 import { MAX_ACTIVE_CANVAS_PIXELS, ViewportManager } from './ViewportManager.ts';
 import { ShapeManager } from './ShapeManager.ts';
 import type { ImageManager } from './ImageManager.ts';
@@ -111,6 +112,7 @@ export class DrawingEngine {
   private redrawScheduled = false;
   private redrawCompletion: (() => void) | null = null;
   private progressivePaintFrame: number | null = null;
+  private progressivePaintTimer: ReturnType<typeof setTimeout> | null = null;
   private progressivePaintToken = 0;
   private progressivePaintRestart = false;
   /** Pixels prepared by a page-owned preview for adoption at the next mount. */
@@ -601,6 +603,10 @@ export class DrawingEngine {
     return this.viewport.configureCanvas(canvas, cssWidth, cssHeight, this._scaleMultiplier);
   }
 
+  private hasProgressivePaintInFlight(): boolean {
+    return this.progressivePaintFrame !== null || this.progressivePaintTimer !== null;
+  }
+
   private scheduleDeferredLayerRedraw(): void {
     if (this.layerRedrawMicrotask || !this.canvas || this.isSurfaceDetached()) return;
     this.layerRedrawMicrotask = true;
@@ -611,7 +617,7 @@ export class DrawingEngine {
         return;
       }
       this.pendingLayerRedraw = false;
-      if (this.redrawScheduled || this.progressivePaintFrame !== null) return;
+      if (this.redrawScheduled || this.hasProgressivePaintInFlight()) return;
       if (!this.coalesceRedraws) this.invalidateRenderedSurface();
       this.requestRedraw();
     });
@@ -630,6 +636,9 @@ export class DrawingEngine {
           return;
         }
         if (this.canvas) {
+          if (this.hasProgressivePaintInFlight()) {
+            this.progressivePaintRestart = true;
+          }
           this.pendingLayerRedraw = true;
           this.scheduleDeferredLayerRedraw();
         }
@@ -672,6 +681,11 @@ export class DrawingEngine {
       return;
     }
     if (this.canvas) {
+      // configureCanvas resized/cleared the layer backing buffer; any sliced
+      // progressive paint already in flight must restart cleanly from step 0.
+      if (this.hasProgressivePaintInFlight()) {
+        this.progressivePaintRestart = true;
+      }
       this.pendingLayerRedraw = true;
       this.scheduleDeferredLayerRedraw();
     }
@@ -881,7 +895,12 @@ export class DrawingEngine {
 
   /** True while a redraw is queued, slicing, or waiting to report completion. */
   isSurfacePaintPending(): boolean {
-    return this.redrawScheduled || this.progressivePaintFrame !== null || this.redrawCompletion !== null;
+    return (
+      this.redrawScheduled
+      || this.progressivePaintFrame !== null
+      || this.progressivePaintTimer !== null
+      || this.redrawCompletion !== null
+    );
   }
 
   hasPendingSurfaceAdoption(): boolean {
@@ -996,7 +1015,7 @@ export class DrawingEngine {
     // pages repaint in dozens of slices; cancelling for every image decode
     // restarts the raster from scratch and multiplies GPU work. Mark the pass
     // dirty and repaint once more after it completes instead.
-    if (this.progressivePaintFrame !== null) {
+    if (this.hasProgressivePaintInFlight()) {
       this.progressivePaintRestart = true;
       return;
     }
@@ -1017,12 +1036,15 @@ export class DrawingEngine {
     });
   }
 
-  /** Stop any queued or sliced paint without repainting this surface. */
+  /** Stop any queued or sliced paint without marking partial pixels current. */
   cancelPaint(): void {
     this.cancelProgressivePaint();
     this.redrawScheduled = false;
     this.redrawCompletion = null;
     this.progressivePaintRestart = false;
+    this.pendingPaintKey = null;
+    this.pendingPaintObjects = null;
+    this.pendingPaintRevision = null;
   }
 
   /**
@@ -1046,6 +1068,10 @@ export class DrawingEngine {
       cancelAnimationFrame(this.progressivePaintFrame);
       this.progressivePaintFrame = null;
     }
+    if (this.progressivePaintTimer !== null) {
+      clearTimeout(this.progressivePaintTimer);
+      this.progressivePaintTimer = null;
+    }
   }
 
   /**
@@ -1061,6 +1087,10 @@ export class DrawingEngine {
       cancelAnimationFrame(this.progressivePaintFrame);
       this.progressivePaintFrame = null;
     }
+    if (this.progressivePaintTimer !== null) {
+      clearTimeout(this.progressivePaintTimer);
+      this.progressivePaintTimer = null;
+    }
     flush();
     return true;
   }
@@ -1075,14 +1105,17 @@ export class DrawingEngine {
   private paintStaticPreview(): void {
     if (!this.ctx || !this.canvas || this.isSurfaceDetached()) {
       this.cancelPaint();
-      const complete = this.redrawCompletion;
-      this.redrawCompletion = null;
-      complete?.();
       return;
     }
     this.cancelProgressivePaint();
     const completion = this.redrawCompletion;
+    const paintKey = this.pendingPaintKey;
+    const paintObjects = this.pendingPaintObjects;
+    const paintRevision = this.pendingPaintRevision;
     this.invalidateRenderedSurface();
+    this.pendingPaintKey = paintKey;
+    this.pendingPaintObjects = paintObjects;
+    this.pendingPaintRevision = paintRevision;
     this.redrawCompletion = completion;
     const token = ++this.progressivePaintToken;
     const mainCtx = this.ctx;
@@ -1119,9 +1152,40 @@ export class DrawingEngine {
     }
     steps.push({ kind: 'overlays' });
     let index = 0;
+
+    let batchCtx: CanvasRenderingContext2D | null = null;
+    const beginBatchCtx = (ctx: CanvasRenderingContext2D) => {
+      if (batchCtx === ctx) return;
+      if (batchCtx) batchCtx.restore();
+      batchCtx = ctx;
+      ctx.save();
+      this.viewport.applyTransform(ctx);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+    };
+    const endBatchCtx = () => {
+      if (!batchCtx) return;
+      batchCtx.restore();
+      batchCtx = null;
+    };
+
+    const scheduleNextSlice = (cb: () => void) => {
+      if (typeof requestAnimationFrame === 'function') {
+        this.progressivePaintFrame = requestAnimationFrame(cb);
+      } else {
+        this.progressivePaintTimer = setTimeout(cb, 0);
+      }
+    };
+
     const finish = () => {
+      endBatchCtx();
       this.progressivePaintFrame = null;
+      this.progressivePaintTimer = null;
       this.progressivePaintFlush = null;
+      if (token !== this.progressivePaintToken || !this.ctx || !this.canvas || this.isSurfaceDetached()) {
+        this.cancelPaint();
+        return;
+      }
       if (this.progressivePaintRestart) {
         this.progressivePaintRestart = false;
         // Keep the completion callback for the pass that includes the new
@@ -1129,6 +1193,10 @@ export class DrawingEngine {
         // live engine: a coalesced redraw here would replay the whole scene
         // synchronously inside the finishing animation frame.
         this.paintStaticPreview();
+        return;
+      }
+      if (index < steps.length) {
+        scheduleNextSlice(run);
         return;
       }
       if (this.pendingPaintKey) {
@@ -1140,32 +1208,36 @@ export class DrawingEngine {
     };
     const paintStep = (step: PaintStep) => {
       if (step.kind === 'overlays') {
+        endBatchCtx();
         const surfaces = this.selectionSurfaces();
         this.renderTransientOverlays(surfaces[surfaces.length - 1]?.ctx ?? this.ctx);
         return;
       }
       const ctx = step.ctx;
+      beginBatchCtx(ctx);
       ctx.save();
-      this.viewport.applyTransform(ctx);
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-      if (step.kind === 'image') this.imageManager.renderImage(ctx, step.image);
-      else if (step.kind === 'shapes') this.shapeManager.renderShapes(ctx, step.layerId, undefined, windowBounds);
-      else if (step.kind === 'stroke') this.renderStroke(ctx, step.stroke);
-      ctx.restore();
+      try {
+        if (step.kind === 'image') this.imageManager.renderImage(ctx, step.image);
+        else if (step.kind === 'shapes') this.shapeManager.renderShapes(ctx, step.layerId, undefined, windowBounds);
+        else if (step.kind === 'stroke') this.renderStroke(ctx, step.stroke);
+      } finally {
+        ctx.restore();
+      }
     };
     const flush = () => {
       if (token !== this.progressivePaintToken) return;
       if (!this.ctx || !this.canvas || this.isSurfaceDetached()) {
         this.cancelPaint();
-        const complete = this.redrawCompletion;
-        this.redrawCompletion = null;
-        complete?.();
         return;
       }
       this.progressivePaintFrame = null;
+      this.progressivePaintTimer = null;
       this.progressivePaintFlush = null;
-      while (index < steps.length) paintStep(steps[index++]);
+      try {
+        while (index < steps.length) paintStep(steps[index++]);
+      } finally {
+        endBatchCtx();
+      }
       finish();
     };
     this.progressivePaintFlush = flush;
@@ -1173,30 +1245,32 @@ export class DrawingEngine {
       if (token !== this.progressivePaintToken) return;
       if (!this.ctx || !this.canvas || this.isSurfaceDetached()) {
         this.cancelPaint();
-        const complete = this.redrawCompletion;
-        this.redrawCompletion = null;
-        complete?.();
         return;
       }
       this.progressivePaintFrame = null;
+      this.progressivePaintTimer = null;
       const started = performance.now();
       let strokesThisSlice = 0;
-      do {
-        const step = steps[index++];
-        if (!step) { finish(); return; }
-        if (step.kind === 'stroke') strokesThisSlice++;
-        else if (step.kind === 'image') strokesThisSlice += 4;
-        paintStep(step);
-      } while (strokesThisSlice < MAX_PREVIEW_STROKES_PER_SLICE
-        && performance.now() - started < 3
-        && index < steps.length);
+      try {
+        do {
+          const step = steps[index++];
+          if (!step) { finish(); return; }
+          if (step.kind === 'stroke') strokesThisSlice++;
+          else if (step.kind === 'image') strokesThisSlice += 4;
+          paintStep(step);
+        } while (strokesThisSlice < MAX_PREVIEW_STROKES_PER_SLICE
+          && performance.now() - started < MAX_PREVIEW_SLICE_BUDGET_MS
+          && index < steps.length);
+      } finally {
+        endBatchCtx();
+      }
       if (index >= steps.length) { finish(); return; }
-      this.progressivePaintFrame = requestAnimationFrame(run);
+      scheduleNextSlice(run);
     };
     // Yield initial slice of coalesced off-focus page previews to the next
     // animation frame so React page mounts never race raster work in the same frame.
-    if (this.coalesceRedraws && typeof requestAnimationFrame === 'function') {
-      this.progressivePaintFrame = requestAnimationFrame(run);
+    if (this.coalesceRedraws) {
+      scheduleNextSlice(run);
     } else {
       // Paint live fallback synchronously so the first slice has ink before its
       // first composited frame; the remaining slices yield to animation frames.

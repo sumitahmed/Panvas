@@ -389,7 +389,8 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
       if (residentDrawingEnginesRef.current.size > maxTotalEngines || totalSamples > 1_000_000) {
         for (const [id, engine] of [...residentDrawingEnginesRef.current.entries()]) {
           if (residentDrawingEnginesRef.current.size <= maxTotalEngines && totalSamples <= 1_000_000) break;
-          if (id === pageId || id === focusedPageIdRef.current) continue;
+          // Never detach or zero canvases that belong to currently mounted resident pages.
+          if (id === pageId || id === focusedPageIdRef.current || residentIdsRef.current.has(id)) continue;
           totalSamples -= sampleCount(id, engine);
           residentDrawingEnginesRef.current.delete(id);
           if (engine !== notebookEngine.drawing) {
@@ -2449,37 +2450,55 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
   });
   residentIdsRef.current = residentIds;
 
-  // On-demand resident loader: ensure scrolling into any evicted range fetches
-  // full drawing payloads for visible/resident pages (plus immediate upcoming
-  // neighbors) in a single coalesced cache batch.
+  // On-demand resident loader: ensure scrolling or jumping to any page fetches
+  // full drawing payloads for active/focused/resident pages first, plus nearby
+  // prefetch neighbors in a single coalesced cache batch.
   useEffect(() => {
     if (!workspace || !notebook || currentSectionPages.length === 0) return;
     const sectionKey = `${workspace.id}:${notebook.id}:${activeNotebookSectionId ?? ''}`;
     let minIdx = Infinity;
     let maxIdx = -1;
-    const targetIds = new Set<string>();
+    const priorityIds = new Set<string>();
+    const activePageIdState = useWorkspaceStore.getState().activePageId;
+    if (activePageIdState && currentSectionPageById.has(activePageIdState)) {
+      priorityIds.add(activePageIdState);
+    }
+    if (focusedPageIdRef.current && currentSectionPageById.has(focusedPageIdRef.current)) {
+      priorityIds.add(focusedPageIdRef.current);
+    }
     for (let i = 0; i < currentSectionPages.length; i += 1) {
       const id = currentSectionPages[i].id;
       if (residentIds.has(id)) {
-        targetIds.add(id);
+        priorityIds.add(id);
         if (i < minIdx) minIdx = i;
         if (i > maxIdx) maxIdx = i;
       }
     }
+
+    const prefetchIds = new Set<string>();
     if (maxIdx >= minIdx) {
       const prefetchStart = Math.max(0, minIdx - 2);
       const prefetchEnd = Math.min(currentSectionPages.length - 1, maxIdx + 8);
       for (let i = prefetchStart; i <= prefetchEnd; i += 1) {
-        targetIds.add(currentSectionPages[i].id);
+        const id = currentSectionPages[i].id;
+        if (!priorityIds.has(id)) prefetchIds.add(id);
       }
     }
 
     const missingIds: string[] = [];
-    for (const id of targetIds) {
+    for (const id of priorityIds) {
       if (sectionDataCacheRef.current[id] || loadingSectionPagesRef.current.has(id)) continue;
       if (currentSectionPageById.has(id)) {
         missingIds.push(id);
-        if (missingIds.length >= 10) break;
+      }
+    }
+    let prefetchCount = 0;
+    for (const id of prefetchIds) {
+      if (prefetchCount >= 10) break;
+      if (sectionDataCacheRef.current[id] || loadingSectionPagesRef.current.has(id)) continue;
+      if (currentSectionPageById.has(id)) {
+        missingIds.push(id);
+        prefetchCount += 1;
       }
     }
     if (missingIds.length === 0) return;
@@ -2514,7 +2533,17 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
         return next ?? prev;
       }, touchesMounted);
     });
-  }, [residentIds, workspace?.id, notebook?.id, activeNotebookSectionId, currentSectionPages, currentSectionPageById, updateSectionDataCache]);
+  }, [residentIds, activePageId, workspace?.id, notebook?.id, activeNotebookSectionId, currentSectionPages, currentSectionPageById, updateSectionDataCache]);
+
+  // Complete pending page activation when switching via sidebar to an uncached page
+  // whose drawing payload just arrived from the on-demand resident loader.
+  useEffect(() => {
+    if (!sectionAppearanceReady || !activePageId) return;
+    if (drawingGestureActiveRef.current) return;
+    if (notebookEngine.getDrawingOwnership().pageId === activePageId) return;
+    if (!sectionDataCacheRef.current[activePageId]) return;
+    handleActivatePage(activePageId);
+  }, [sectionAppearanceReady, sectionDataRevision, activePageId, notebookEngine, handleActivatePage]);
 
   const savePositionTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingPositionWriteRef = useRef<{ notebookId: string; pageId: string; scrollX: number; scrollY: number } | null>(null);

@@ -1,5 +1,24 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { Bookmark, ChevronDown, ChevronRight, ChevronUp, Download, ExternalLink, ListFilter, PanelLeftClose, PanelLeftOpen, RotateCcw, RotateCw } from 'lucide-react';
+import {
+  Bookmark,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
+  Copy,
+  Download,
+  ExternalLink,
+  FilePlus2,
+  FileUp,
+  GripVertical,
+  LayoutGrid,
+  ListFilter,
+  PanelLeftClose,
+  PanelLeftOpen,
+  RotateCcw,
+  RotateCw,
+  Trash2,
+  X,
+} from 'lucide-react';
 import type { PdfPageRotation } from '@/types/notebook';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import type { NotebookEngine } from '@/components/notebook/engine/NotebookEngine';
@@ -15,19 +34,62 @@ import {
 } from './pdfLinksAndOutline';
 
 interface Props {
-  pdfDocument: PDFDocumentProxy | null; numPages: number; currentPage: number; onPageChange: (page: number) => void;
-  isSidebarOpen: boolean; setIsSidebarOpen: React.Dispatch<React.SetStateAction<boolean>>; engine: NotebookEngine;
-  documentId?: string; pageOrder?: number[]; rotations?: Record<number, PdfPageRotation>;
-  onRotatePage?: (p: number, d: 1 | -1) => void; onExtractPage?: (p: number) => void; onMovePage?: (a: number, b: number) => void;
+  pdfDocument: PDFDocumentProxy | null;
+  numPages: number;
+  currentPage: number;
+  onPageChange: (page: number) => void;
+  isSidebarOpen: boolean;
+  setIsSidebarOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  engine: NotebookEngine;
+  documentId?: string;
+  pageOrder?: number[];
+  rotations?: Record<number, PdfPageRotation>;
+  onRotatePage?: (p: number, d: 1 | -1) => void;
+  onExtractPage?: (p: number) => void;
+  onMovePage?: (a: number, b: number) => void;
+  onReorderPage?: (fromIndex: number, toIndex: number) => void;
+  onInsertBlankPage?: (pageNumber: number, position: 'before' | 'after') => void;
+  onInsertPdfFile?: (pageNumber: number, position: 'before' | 'after', file: File) => void;
+  onDuplicatePage?: (pageNumber: number) => void;
+  onDeletePage?: (pageNumber: number) => void;
+  isEditingPages?: boolean;
 }
 
-export function PdfThumbnailSidebar({ pdfDocument, numPages, currentPage, onPageChange, isSidebarOpen, setIsSidebarOpen, documentId, pageOrder, rotations = {}, onRotatePage, onExtractPage, onMovePage }: Props) {
+export function PdfThumbnailSidebar({
+  pdfDocument,
+  numPages,
+  currentPage,
+  onPageChange,
+  isSidebarOpen,
+  setIsSidebarOpen,
+  documentId,
+  pageOrder,
+  rotations = {},
+  onRotatePage,
+  onExtractPage,
+  onMovePage,
+  onReorderPage,
+  onInsertBlankPage,
+  onInsertPdfFile,
+  onDuplicatePage,
+  onDeletePage,
+  isEditingPages = false,
+}: Props) {
   const [tab, setTab] = useState<'Thumbnails' | 'Outline'>('Thumbnails');
   const [bmOnly, setBmOnly] = useState(false);
   const [outline, setOutline] = useState<PdfOutlineNode[] | null>(null);
   const [expandedOutlineIds, setExpandedOutlineIds] = useState<Set<string>>(() => new Set());
+  const [organizeOpen, setOrganizeOpen] = useState(false);
+  const [dragFromIdx, setDragFromIdx] = useState<number | null>(null);
+  const [dropTarget, setDropTarget] = useState<{ idx: number; pos: 'before' | 'after' } | null>(null);
+  const [insertAnchor, setInsertAnchor] = useState<{ pageNumber: number; position: 'before' | 'after' }>({
+    pageNumber: currentPage,
+    position: 'after',
+  });
+
   const refs = useRef(new Map<number, HTMLDivElement>());
   const scroller = useRef<HTMLDivElement>(null);
+  const pdfInsertInputRef = useRef<HTMLInputElement>(null);
   const bookmarks = useBookmarkStore(s => (documentId ? s.bookmarks : []));
   const bmSet = useMemo(() => {
     const s = new Set<number>();
@@ -36,17 +98,22 @@ export function PdfThumbnailSidebar({ pdfDocument, numPages, currentPage, onPage
   }, [bookmarks, documentId]);
   const [visible, setVisible] = useState(() => new Set<number>());
 
-  useEffect(() => { if (isSidebarOpen && tab === 'Thumbnails') refs.current.get(currentPage)?.scrollIntoView({ block: 'nearest' }); }, [tab, currentPage, isSidebarOpen]);
+  useEffect(() => {
+    if (isSidebarOpen && tab === 'Thumbnails') refs.current.get(currentPage)?.scrollIntoView({ block: 'nearest' });
+  }, [tab, currentPage, isSidebarOpen]);
+
   useEffect(() => {
     const root = scroller.current;
     if (tab !== 'Thumbnails' || !root || typeof IntersectionObserver === 'undefined') return;
     const obs = new IntersectionObserver(entries => {
       setVisible(prev => {
-        const next = new Set(prev); let dirty = false;
+        const next = new Set(prev);
+        let dirty = false;
         for (const e of entries) {
           const p = Number((e.target as HTMLElement).dataset.thumbnailPage);
           if (Number.isFinite(p) && e.isIntersecting !== next.has(p)) {
-            if (e.isIntersecting) next.add(p); else next.delete(p);
+            if (e.isIntersecting) next.add(p);
+            else next.delete(p);
             dirty = true;
           }
         }
@@ -132,6 +199,31 @@ export function PdfThumbnailSidebar({ pdfDocument, numPages, currentPage, onPage
 
   const ordered = pageOrder?.length === numPages ? pageOrder : Array.from({ length: numPages }, (_, i) => i + 1);
   const list = bmOnly ? ordered.filter(p => bmSet.has(p)) : ordered;
+  const reorderHandler = onReorderPage ?? onMovePage;
+  const canDragReorder = !bmOnly && Boolean(reorderHandler) && !isEditingPages && ordered.length > 1;
+  const hasPageEditTools = Boolean(onInsertBlankPage || onInsertPdfFile || onDuplicatePage || onDeletePage || reorderHandler);
+
+  const openInsertPdfPicker = (pageNumber: number, position: 'before' | 'after') => {
+    setInsertAnchor({ pageNumber, position });
+    pdfInsertInputRef.current?.click();
+  };
+
+  const handleInsertPdfInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !onInsertPdfFile) return;
+    onInsertPdfFile(insertAnchor.pageNumber, insertAnchor.position, file);
+  };
+
+  const commitDropReorder = (fromIdx: number, targetIdx: number, pos: 'before' | 'after') => {
+    if (!reorderHandler || fromIdx < 0 || targetIdx < 0) return;
+    let destination = pos === 'before' ? targetIdx : targetIdx + 1;
+    if (fromIdx < destination) destination -= 1;
+    destination = Math.max(0, Math.min(ordered.length - 1, destination));
+    if (destination !== fromIdx) {
+      reorderHandler(fromIdx, destination);
+    }
+  };
 
   const renderOutline = (items: readonly PdfOutlineNode[], lvl: number): React.ReactNode => items.map((node) => {
     const hasChildren = node.items.length > 0;
@@ -175,6 +267,14 @@ export function PdfThumbnailSidebar({ pdfDocument, numPages, currentPage, onPage
 
   return (
     <aside className="panvas-pdf-sidebar-aside" aria-label="PDF page thumbnails">
+      <input
+        ref={pdfInsertInputRef}
+        type="file"
+        accept=".pdf,application/pdf"
+        className="hidden"
+        onChange={handleInsertPdfInputChange}
+        aria-label="Insert pages from another PDF"
+      />
       <div className="panvas-pdf-sidebar-head">
         <div className="flex items-center gap-1">
           <button type="button" onClick={() => setTab('Thumbnails')} className={`panvas-pdf-tab ${tab === 'Thumbnails' ? 'panvas-pdf-tab--active' : ''}`}>Thumbnails</button>
@@ -187,30 +287,128 @@ export function PdfThumbnailSidebar({ pdfDocument, numPages, currentPage, onPage
           <button type="button" onClick={() => setIsSidebarOpen(!isSidebarOpen)} className="panvas-pdf-mini-btn h-7 w-7" aria-label="Toggle Sidebar">{isSidebarOpen ? <PanelLeftClose size={15} /> : <PanelLeftOpen size={15} />}</button>
         </div>
       </div>
+
       {tab === 'Thumbnails' ? (
-        <div ref={scroller} className="panvas-pdf-sidebar-list">
-          {!list.length ? <div className="panvas-pdf-empty-msg">{bmOnly ? 'No bookmarked pages yet.' : 'No pages available.'}</div>
-            : list.map(p => {
-              const idx = ordered.indexOf(p), active = currentPage === p;
-              return (
-                <div ref={el => { if (el) refs.current.set(p, el); else refs.current.delete(p); }} key={p} data-thumbnail-page={p} className={`group panvas-pdf-thumb-item ${active ? 'bg-panvas-bg-active' : 'hover:bg-panvas-bg-hover'}`}>
-                  <button type="button" onClick={() => onPageChange(p)} aria-pressed={active} className="panvas-pdf-thumb-trigger">
-                    <Thumbnail page={p} pdfDocument={pdfDocument} rotation={rotations[p] ?? 0} documentId={documentId} isVisible={isSidebarOpen && (visible.has(p) || Math.abs(p - currentPage) <= 3)} />
-                    <span className={`panvas-pdf-thumb-label ${active ? 'panvas-pdf-thumb-label--active' : ''}`}>Page {idx + 1}</span>
-                  </button>
-                  {(onRotatePage || onExtractPage || onMovePage) && (
-                    <div className="panvas-pdf-thumb-actions">
-                      <button type="button" aria-label="Rotate counter-clockwise" onClick={() => onRotatePage?.(p, -1)} className="panvas-pdf-mini-btn"><RotateCcw size={12} /></button>
-                      <button type="button" aria-label="Rotate clockwise" onClick={() => onRotatePage?.(p, 1)} className="panvas-pdf-mini-btn"><RotateCw size={12} /></button>
-                      <button type="button" aria-label="Extract page" onClick={() => onExtractPage?.(p)} className="panvas-pdf-mini-btn"><Download size={12} /></button>
-                      <button type="button" aria-label="Move page earlier" disabled={idx === 0} onClick={() => onMovePage?.(idx, idx - 1)} className="panvas-pdf-mini-btn"><ChevronUp size={12} /></button>
-                      <button type="button" aria-label="Move page later" disabled={idx === ordered.length - 1} onClick={() => onMovePage?.(idx, idx + 1)} className="panvas-pdf-mini-btn"><ChevronDown size={12} /></button>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-        </div>
+        <>
+          {hasPageEditTools && numPages > 0 && (
+            <div className="panvas-pdf-sidebar-editbar" role="toolbar" aria-label="PDF page editing">
+              {onInsertBlankPage && (
+                <button
+                  type="button"
+                  disabled={isEditingPages}
+                  onClick={() => onInsertBlankPage(currentPage, 'after')}
+                  className="panvas-pdf-sidebar-editbtn"
+                  title="Insert blank page after current page"
+                  aria-label="Insert blank page"
+                >
+                  <FilePlus2 size={12} />
+                  <span>Blank</span>
+                </button>
+              )}
+              {onInsertPdfFile && (
+                <button
+                  type="button"
+                  disabled={isEditingPages}
+                  onClick={() => openInsertPdfPicker(currentPage, 'after')}
+                  className="panvas-pdf-sidebar-editbtn"
+                  title="Insert pages from another PDF after current page"
+                  aria-label="Insert pages from PDF"
+                >
+                  <FileUp size={12} />
+                  <span>PDF</span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={isEditingPages}
+                onClick={() => setOrganizeOpen(true)}
+                className="panvas-pdf-sidebar-editbtn"
+                title="Open Organize Pages grid"
+                aria-label="Organize pages"
+              >
+                <LayoutGrid size={12} />
+                <span>Organize</span>
+              </button>
+            </div>
+          )}
+
+          <div ref={scroller} className="panvas-pdf-sidebar-list">
+            {!list.length ? <div className="panvas-pdf-empty-msg">{bmOnly ? 'No bookmarked pages yet.' : 'No pages available.'}</div>
+              : list.map(p => {
+                const idx = ordered.indexOf(p);
+                const active = currentPage === p;
+                const isDragging = dragFromIdx === idx;
+                const isDropBefore = dropTarget?.idx === idx && dropTarget.pos === 'before' && dragFromIdx !== idx;
+                const isDropAfter = dropTarget?.idx === idx && dropTarget.pos === 'after' && dragFromIdx !== idx;
+                return (
+                  <div
+                    ref={el => { if (el) refs.current.set(p, el); else refs.current.delete(p); }}
+                    key={p}
+                    data-thumbnail-page={p}
+                    draggable={canDragReorder}
+                    onDragStart={e => {
+                      if (!canDragReorder) return;
+                      setDragFromIdx(idx);
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', String(idx));
+                    }}
+                    onDragOver={e => {
+                      if (!canDragReorder || dragFromIdx === null) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const pos = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                      setDropTarget(prev => (prev?.idx === idx && prev.pos === pos ? prev : { idx, pos }));
+                    }}
+                    onDrop={e => {
+                      if (!canDragReorder) return;
+                      e.preventDefault();
+                      const from = dragFromIdx ?? Number.parseInt(e.dataTransfer.getData('text/plain'), 10);
+                      const pos = dropTarget?.idx === idx ? dropTarget.pos : 'after';
+                      setDragFromIdx(null);
+                      setDropTarget(null);
+                      if (Number.isInteger(from)) commitDropReorder(from, idx, pos);
+                    }}
+                    onDragEnd={() => {
+                      setDragFromIdx(null);
+                      setDropTarget(null);
+                    }}
+                    className={`group panvas-pdf-thumb-item ${active ? 'bg-panvas-bg-active' : 'hover:bg-panvas-bg-hover'} ${isDragging ? 'panvas-pdf-thumb-item--dragging' : ''} ${isDropBefore ? 'panvas-pdf-thumb-item--drop-before' : ''} ${isDropAfter ? 'panvas-pdf-thumb-item--drop-after' : ''}`}
+                  >
+                    <button type="button" onClick={() => onPageChange(p)} aria-pressed={active} className="panvas-pdf-thumb-trigger">
+                      <Thumbnail page={p} pdfDocument={pdfDocument} rotation={rotations[p] ?? 0} documentId={documentId} isVisible={isSidebarOpen && (visible.has(p) || Math.abs(p - currentPage) <= 3)} />
+                      <span className={`panvas-pdf-thumb-label ${active ? 'panvas-pdf-thumb-label--active' : ''}`}>
+                        {canDragReorder && <GripVertical size={10} className="mr-0.5 inline-block align-middle text-panvas-text-tertiary opacity-60" aria-hidden="true" />}
+                        Page {idx + 1}
+                      </span>
+                    </button>
+                    {(onRotatePage || onExtractPage || reorderHandler || onDuplicatePage || onDeletePage) && (
+                      <div className="panvas-pdf-thumb-actions">
+                        {onRotatePage && <button type="button" disabled={isEditingPages} aria-label="Rotate counter-clockwise" title="Rotate 90° CCW" onClick={() => onRotatePage(p, -1)} className="panvas-pdf-mini-btn"><RotateCcw size={12} /></button>}
+                        {onRotatePage && <button type="button" disabled={isEditingPages} aria-label="Rotate clockwise" title="Rotate 90° CW" onClick={() => onRotatePage(p, 1)} className="panvas-pdf-mini-btn"><RotateCw size={12} /></button>}
+                        {onDuplicatePage && <button type="button" disabled={isEditingPages} aria-label="Duplicate page" title="Duplicate page" onClick={() => onDuplicatePage(p)} className="panvas-pdf-mini-btn"><Copy size={12} /></button>}
+                        {reorderHandler && <button type="button" disabled={isEditingPages || idx === 0} aria-label="Move page earlier" title="Move page up" onClick={() => reorderHandler(idx, idx - 1)} className="panvas-pdf-mini-btn"><ChevronUp size={12} /></button>}
+                        {reorderHandler && <button type="button" disabled={isEditingPages || idx === ordered.length - 1} aria-label="Move page later" title="Move page down" onClick={() => reorderHandler(idx, idx + 1)} className="panvas-pdf-mini-btn"><ChevronDown size={12} /></button>}
+                        {onExtractPage && <button type="button" disabled={isEditingPages} aria-label="Extract page" title="Extract page as new PDF" onClick={() => onExtractPage(p)} className="panvas-pdf-mini-btn"><Download size={12} /></button>}
+                        {onDeletePage && (
+                          <button
+                            type="button"
+                            disabled={isEditingPages || numPages <= 1}
+                            aria-label="Delete page"
+                            title={numPages <= 1 ? 'Cannot delete the last page' : 'Delete page'}
+                            onClick={() => onDeletePage(p)}
+                            className="panvas-pdf-mini-btn panvas-pdf-mini-btn--danger"
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+          </div>
+        </>
       ) : (
         <div className="panvas-pdf-outline-list" role="tree" aria-label="Document outline">
           {!pdfDocument ? (
@@ -228,7 +426,186 @@ export function PdfThumbnailSidebar({ pdfDocument, numPages, currentPage, onPage
           ) : renderOutline(outline, 0)}
         </div>
       )}
+
+      {organizeOpen && (
+        <OrganizePagesModal
+          pdfDocument={pdfDocument}
+          ordered={ordered}
+          currentPage={currentPage}
+          rotations={rotations}
+          documentId={documentId}
+          isEditingPages={isEditingPages}
+          onClose={() => setOrganizeOpen(false)}
+          onSelectPage={(p) => {
+            onPageChange(p);
+            setOrganizeOpen(false);
+          }}
+          onRotatePage={onRotatePage}
+          onDuplicatePage={onDuplicatePage}
+          onDeletePage={onDeletePage}
+          onInsertBlankPage={onInsertBlankPage}
+          onInsertPdfPicker={onInsertPdfFile ? openInsertPdfPicker : undefined}
+          onReorderPage={reorderHandler}
+        />
+      )}
     </aside>
+  );
+}
+
+function OrganizePagesModal({
+  pdfDocument,
+  ordered,
+  currentPage,
+  rotations,
+  documentId,
+  isEditingPages,
+  onClose,
+  onSelectPage,
+  onRotatePage,
+  onDuplicatePage,
+  onDeletePage,
+  onInsertBlankPage,
+  onInsertPdfPicker,
+  onReorderPage,
+}: {
+  pdfDocument: PDFDocumentProxy | null;
+  ordered: number[];
+  currentPage: number;
+  rotations: Record<number, PdfPageRotation>;
+  documentId?: string;
+  isEditingPages: boolean;
+  onClose: () => void;
+  onSelectPage: (page: number) => void;
+  onRotatePage?: (p: number, d: 1 | -1) => void;
+  onDuplicatePage?: (p: number) => void;
+  onDeletePage?: (p: number) => void;
+  onInsertBlankPage?: (p: number, pos: 'before' | 'after') => void;
+  onInsertPdfPicker?: (p: number, pos: 'before' | 'after') => void;
+  onReorderPage?: (fromIndex: number, toIndex: number) => void;
+}) {
+  const [dragIdx, setDragIdx] = useState<number | null>(null);
+  const [overIdx, setOverIdx] = useState<number | null>(null);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  return (
+    <div className="panvas-pdf-organize-overlay" role="presentation" onClick={onClose}>
+      <section
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="panvas-pdf-organize-title"
+        className="panvas-pdf-organize-dialog"
+        onClick={e => e.stopPropagation()}
+      >
+        <div className="panvas-pdf-organize-head">
+          <div>
+            <h2 id="panvas-pdf-organize-title" className="text-sm font-semibold text-panvas-text-primary">
+              Organize Pages
+            </h2>
+            <p className="text-xs text-panvas-text-tertiary">
+              {ordered.length} {ordered.length === 1 ? 'page' : 'pages'} · Drag cards to reorder; annotations stay synced.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {onInsertBlankPage && (
+              <button
+                type="button"
+                disabled={isEditingPages}
+                onClick={() => onInsertBlankPage(currentPage, 'after')}
+                className="panvas-pdf-pill-btn border border-panvas-border-subtle bg-panvas-bg-secondary"
+              >
+                <FilePlus2 size={13} />
+                <span>Add Blank Page</span>
+              </button>
+            )}
+            {onInsertPdfPicker && (
+              <button
+                type="button"
+                disabled={isEditingPages}
+                onClick={() => onInsertPdfPicker(currentPage, 'after')}
+                className="panvas-pdf-pill-btn border border-panvas-border-subtle bg-panvas-bg-secondary"
+              >
+                <FileUp size={13} />
+                <span>Insert PDF…</span>
+              </button>
+            )}
+            <button type="button" onClick={onClose} className="panvas-pdf-btn" aria-label="Close Organize Pages">
+              <X size={16} />
+            </button>
+          </div>
+        </div>
+
+        <div className="panvas-pdf-organize-grid">
+          {ordered.map((p, idx) => {
+            const active = p === currentPage;
+            return (
+              <div
+                key={p}
+                draggable={Boolean(onReorderPage) && !isEditingPages && ordered.length > 1}
+                onDragStart={e => {
+                  setDragIdx(idx);
+                  e.dataTransfer.effectAllowed = 'move';
+                  e.dataTransfer.setData('text/plain', String(idx));
+                }}
+                onDragOver={e => {
+                  if (!onReorderPage || dragIdx === null) return;
+                  e.preventDefault();
+                  setOverIdx(idx);
+                }}
+                onDrop={e => {
+                  e.preventDefault();
+                  const from = dragIdx ?? Number.parseInt(e.dataTransfer.getData('text/plain'), 10);
+                  setDragIdx(null);
+                  setOverIdx(null);
+                  if (Number.isInteger(from) && from !== idx) {
+                    onReorderPage?.(from, idx);
+                  }
+                }}
+                onDragEnd={() => {
+                  setDragIdx(null);
+                  setOverIdx(null);
+                }}
+                className={`panvas-pdf-organize-card ${active ? 'panvas-pdf-organize-card--active' : ''} ${overIdx === idx && dragIdx !== idx ? 'panvas-pdf-organize-card--drop' : ''}`}
+              >
+                <button
+                  type="button"
+                  onClick={() => onSelectPage(p)}
+                  className="panvas-pdf-thumb-trigger"
+                >
+                  <Thumbnail page={p} pdfDocument={pdfDocument} rotation={rotations[p] ?? 0} documentId={documentId} isVisible />
+                </button>
+                <div className="mt-2 flex items-center justify-between gap-1">
+                  <span className="text-[11px] font-medium tabular-nums text-panvas-text-secondary">Page {idx + 1}</span>
+                  <div className="flex items-center gap-0.5">
+                    {onRotatePage && <button type="button" disabled={isEditingPages} aria-label={`Rotate page ${idx + 1} counter-clockwise`} onClick={() => onRotatePage(p, -1)} className="panvas-pdf-mini-btn"><RotateCcw size={12} /></button>}
+                    {onRotatePage && <button type="button" disabled={isEditingPages} aria-label={`Rotate page ${idx + 1} clockwise`} onClick={() => onRotatePage(p, 1)} className="panvas-pdf-mini-btn"><RotateCw size={12} /></button>}
+                    {onInsertBlankPage && <button type="button" disabled={isEditingPages} aria-label={`Insert blank page after ${idx + 1}`} title="Insert blank after" onClick={() => onInsertBlankPage(p, 'after')} className="panvas-pdf-mini-btn"><FilePlus2 size={12} /></button>}
+                    {onDuplicatePage && <button type="button" disabled={isEditingPages} aria-label={`Duplicate page ${idx + 1}`} onClick={() => onDuplicatePage(p)} className="panvas-pdf-mini-btn"><Copy size={12} /></button>}
+                    {onDeletePage && (
+                      <button
+                        type="button"
+                        disabled={isEditingPages || ordered.length <= 1}
+                        aria-label={`Delete page ${idx + 1}`}
+                        onClick={() => onDeletePage(p)}
+                        className="panvas-pdf-mini-btn panvas-pdf-mini-btn--danger"
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+    </div>
   );
 }
 
@@ -241,14 +618,19 @@ export function Thumbnail({ page, pdfDocument, rotation, documentId, isVisible =
     if (!pdfDocument || !isVisible) return zero();
     (async () => {
       try {
-        const pg = await pdfDocument.getPage(page); loaded = pg;
+        const pg = await pdfDocument.getPage(page);
+        loaded = pg;
         if (!on) return;
-        const vp = pg.getViewport({ scale: 150 / pg.getViewport({ scale: 1, rotation }).width, rotation });
+        const effectiveRotation = (((pg.rotate ?? 0) + rotation) % 360 + 360) % 360;
+        const baseVp = pg.getViewport({ scale: 1, rotation: effectiveRotation });
+        const vp = pg.getViewport({ scale: 150 / Math.max(1, baseVp.width), rotation: effectiveRotation });
         const canvas = canvasRef.current, ctx = canvas?.getContext('2d');
         if (!canvas || !ctx) return;
         const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-        canvas.width = Math.max(1, Math.floor(vp.width * dpr)); canvas.height = Math.max(1, Math.floor(vp.height * dpr));
-        canvas.style.width = `${Math.floor(vp.width)}px`; canvas.style.height = `${Math.floor(vp.height)}px`;
+        canvas.width = Math.max(1, Math.floor(vp.width * dpr));
+        canvas.height = Math.max(1, Math.floor(vp.height * dpr));
+        canvas.style.width = `${Math.floor(vp.width)}px`;
+        canvas.style.height = `${Math.floor(vp.height)}px`;
         task = pg.render({ canvasContext: ctx, transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined, viewport: vp });
         await task.promise;
       } catch (e) { if (on && !isPdfCancel(e)) console.error('[Thumbnail] Render error:', e); }

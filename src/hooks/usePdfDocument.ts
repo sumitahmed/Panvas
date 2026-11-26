@@ -10,17 +10,18 @@ if (!pdfjsLib.GlobalWorkerOptions.workerSrc) {
   pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorkerUrl;
 }
 
-export function usePdfDocument(pdfDataId?: string) {
+export function usePdfDocument(pdfDataId?: string, revision = 0) {
   const [pdfDocument, setPdfDocument] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
   const [numPages, setNumPages] = useState<number>(0);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [error, setError] = useState<Error | null>(null);
-  
+
   const userId = useAuthStore(state => state.user?.id) || null;
 
   useEffect(() => {
     let isMounted = true;
     let loadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
+    let loadedDoc: pdfjsLib.PDFDocumentProxy | null = null;
 
     const loadPdf = async () => {
       if (!pdfDataId) {
@@ -29,27 +30,34 @@ export function usePdfDocument(pdfDataId?: string) {
         return;
       }
 
+      // Clear any previous document handle before tearing it down and reloading
+      // so renderers never call getPage() on a destroyed PDFDocumentProxy.
+      setPdfDocument(null);
       setIsLoading(true);
       setError(null);
 
       try {
         const pdfData = await canvasRepository.getPdf(userId, pdfDataId);
-        if (!pdfData) {
+        if (!pdfData || !pdfData.data || pdfData.data.byteLength === 0) {
           throw new Error(`PDF data not found for id: ${pdfDataId}`);
         }
 
-        // Pass the bytes directly. A blob object URL would require the worker
-        // to fetch() it, and fetch is unavailable on the file:// origin the
-        // packaged Electron app runs on ("Failed to load PDF").
-        // slice(0) copies: pdf.js takes ownership of the buffer it receives.
-        const bytes = new Uint8Array(pdfData.data.slice(0));
-        loadingTask = pdfjsLib.getDocument({ data: bytes });
+        // Pass a fresh copy of the bytes directly: pdf.js transfers/detaches the
+        // buffer it receives when posting to the worker.
+        const rawSrc = pdfData.data as ArrayBuffer | Uint8Array;
+        const rawBytes = rawSrc instanceof Uint8Array
+          ? rawSrc.slice()
+          : new Uint8Array(rawSrc.slice(0));
+        loadingTask = pdfjsLib.getDocument({ data: rawBytes });
 
         const doc = await loadingTask.promise;
+        loadedDoc = doc;
 
         if (isMounted) {
           setPdfDocument(doc);
           setNumPages(doc.numPages);
+        } else {
+          await doc.destroy().catch(() => {});
         }
       } catch (err: any) {
         if (isMounted && err.name !== 'RenderingCancelledException' && err.name !== 'PromiseCancelledException') {
@@ -63,15 +71,19 @@ export function usePdfDocument(pdfDataId?: string) {
       }
     };
 
-    loadPdf();
+    void loadPdf();
 
     return () => {
       isMounted = false;
-      if (loadingTask && !loadingTask.destroyed) {
-        loadingTask.destroy().catch(() => {});
+      const docToDestroy = loadedDoc;
+      loadedDoc = null;
+      if (docToDestroy) {
+        void docToDestroy.destroy().catch(() => {});
+      } else if (loadingTask && !loadingTask.destroyed) {
+        void loadingTask.destroy().catch(() => {});
       }
     };
-  }, [pdfDataId, userId]);
+  }, [pdfDataId, userId, revision]);
 
   return { pdfDocument, numPages, isLoading, error };
 }

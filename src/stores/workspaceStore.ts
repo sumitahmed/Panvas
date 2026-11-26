@@ -1274,23 +1274,59 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     await get().loadWorkspaceContents(wsId);
   },
   deleteNotebook: async (id: string) => {
-    const wsId = get().notebooks.find(item => item.id === id)?.workspaceId;
+    const state = get();
+    const notebook = state.notebooks.find(item => item.id === id);
+    const wsId = notebook?.workspaceId ?? state.activeWorkspaceId;
     if (!wsId) return;
+    const childPages = state.notebookPages.filter(p => p.notebookId === id);
+    for (const p of childPages) cancelQueuedPageDrawing(p.id);
     await notebookRepository.delete(wsId, id);
     journalChange({ entityType: 'notebook', entityId: id, workspaceId: wsId, operation: 'delete', deletedAt: Date.now() });
-    if (get().activeNotebookId === id) {
-      set({ activeNotebookId: null, activePageId: null });
+    const latest = get();
+    const activePage = latest.activePageId ? latest.notebookPages.find(p => p.id === latest.activePageId) : undefined;
+    const activeCanvas = latest.activeCanvasId ? latest.canvasFiles.find(c => c.id === latest.activeCanvasId) : undefined;
+    const nextPatch: Partial<WorkspaceState> = {};
+    if (latest.activeNotebookId === id || activePage?.notebookId === id) {
+      nextPatch.activeNotebookId = null;
+      nextPatch.activeNotebookSectionId = null;
+      nextPatch.activePageId = null;
+      writeStoredId(ACTIVE_PAGE_KEY, null);
     }
+    if (activeCanvas?.notebookId === id) {
+      nextPatch.activeCanvasId = null;
+      writeStoredId(ACTIVE_CANVAS_KEY, null);
+    }
+    if (Object.keys(nextPatch).length > 0) set(nextPatch);
     await get().loadWorkspaceContents(wsId);
+    await get().loadRecentFiles();
     await get().loadTrash();
   },
   deleteNotebookSection: async (id: string) => {
-    const section = get().notebookSections.find(item => item.id === id);
-    const wsId = section ? get().notebooks.find(item => item.id === section.notebookId)?.workspaceId : undefined;
+    const state = get();
+    const section = state.notebookSections.find(item => item.id === id);
+    const wsId = (section ? state.notebooks.find(item => item.id === section.notebookId)?.workspaceId : undefined)
+      ?? state.activeWorkspaceId;
     if (!wsId) return;
+    const childPages = state.notebookPages.filter(p => p.sectionId === id);
+    for (const p of childPages) cancelQueuedPageDrawing(p.id);
     await notebookRepository.deleteSection(wsId, id);
     journalChange({ entityType: 'notebookSection', entityId: id, workspaceId: wsId, operation: 'delete', deletedAt: Date.now() });
+    const latest = get();
+    const activePage = latest.activePageId ? latest.notebookPages.find(p => p.id === latest.activePageId) : undefined;
+    const activeCanvas = latest.activeCanvasId ? latest.canvasFiles.find(c => c.id === latest.activeCanvasId) : undefined;
+    const nextPatch: Partial<WorkspaceState> = {};
+    if (latest.activeNotebookSectionId === id || activePage?.sectionId === id) {
+      nextPatch.activeNotebookSectionId = null;
+      nextPatch.activePageId = null;
+      writeStoredId(ACTIVE_PAGE_KEY, null);
+    }
+    if (activeCanvas?.sectionId === id) {
+      nextPatch.activeCanvasId = null;
+      writeStoredId(ACTIVE_CANVAS_KEY, null);
+    }
+    if (Object.keys(nextPatch).length > 0) set(nextPatch);
     await get().loadWorkspaceContents(wsId);
+    await get().loadRecentFiles();
     await get().loadTrash();
   },
   deleteNotebookPage: async (id: string) => {

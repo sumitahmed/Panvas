@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
-import { Archive, BarChart3, BookMarked, BookOpen, BriefcaseBusiness, ChevronDown, Clock3, Cloud, Download, FileText, Folder, FolderOpen, Grid2X2, List, Palette, Plus, RotateCcw, Search, Star, Trash2, Upload, X, type LucideIcon } from 'lucide-react';
+import { Archive, BarChart3, BookMarked, BookOpen, BriefcaseBusiness, ChevronDown, Clock3, Cloud, Download, FileEdit, FileText, Folder, FolderOpen, Grid2X2, List, Palette, Plus, RotateCcw, Search, Star, Trash2, Upload, X, type LucideIcon } from 'lucide-react';
 import { useLocation } from 'wouter';
 import { useWorkspaceStore } from '@/stores/workspaceStore';
 import { useUIStore } from '@/stores/uiStore';
@@ -27,6 +27,7 @@ const NotebookCoverPicker = lazy(() =>
   import('./NotebookCoverPicker').then(module => ({ default: module.NotebookCoverPicker })),
 );
 const StudyStatsDashboard = lazy(() => import('./StudyStatsDashboard'));
+const ConvertPdfToNotebookModal = lazy(() => import('@/components/pdf/ConvertPdfToNotebookModal'));
 
 const VIEW_MODE_STORAGE_KEY = 'panvas.library.viewMode';
 type LibraryViewMode = 'shelf' | 'grid' | 'list';
@@ -91,6 +92,13 @@ export function LibraryWorkspace() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [customizingFolderId, setCustomizingFolderId] = useState<string | null>(null);
   const [customizingNotebookId, setCustomizingNotebookId] = useState<string | null>(null);
+  const [convertingPdf, setConvertingPdf] = useState<{
+    pdfDataId: string;
+    pdfTitle: string;
+    pageId?: string;
+    notebookId?: string;
+    workspaceId?: string;
+  } | null>(null);
   const [isCreateMenuOpen, setIsCreateMenuOpen] = useState(false);
   const [studyPendingCount, setStudyPendingCount] = useState(0);
   const [confirmDialog, setConfirmDialog] = useState<{
@@ -135,8 +143,24 @@ export function LibraryWorkspace() {
         selectView(customEvent.detail);
       }
     };
+    const handleConvertPdf = (e: Event) => {
+      const detail = (e as CustomEvent<{ pageId?: string; pdfDataId?: string; pdfTitle?: string; notebookId?: string }>).detail;
+      if (!detail?.pdfDataId) return;
+      const nb = detail.notebookId ? useWorkspaceStore.getState().notebooks.find(n => n.id === detail.notebookId) : undefined;
+      setConvertingPdf({
+        pdfDataId: detail.pdfDataId,
+        pdfTitle: detail.pdfTitle || 'PDF Document',
+        pageId: detail.pageId,
+        notebookId: detail.notebookId,
+        workspaceId: nb?.workspaceId ?? useWorkspaceStore.getState().activeWorkspaceId ?? undefined,
+      });
+    };
     window.addEventListener('panvas:set-library-view', handleSetView);
-    return () => window.removeEventListener('panvas:set-library-view', handleSetView);
+    window.addEventListener('panvas:convert-pdf-to-notebook', handleConvertPdf);
+    return () => {
+      window.removeEventListener('panvas:set-library-view', handleSetView);
+      window.removeEventListener('panvas:convert-pdf-to-notebook', handleConvertPdf);
+    };
   }, []);
 
   useEffect(() => {
@@ -359,12 +383,25 @@ export function LibraryWorkspace() {
     openCreateDialog(type);
   };
 
+  const openConvertPdf = (file: LibraryFile) => {
+    if (file.type !== 'pdf' || !file.pdfDataId) return;
+    const targetPage = store.notebookPages.find(item => item.id === file.id);
+    setConvertingPdf({
+      pdfDataId: file.pdfDataId,
+      pdfTitle: file.title,
+      pageId: targetPage?.id ?? file.id,
+      notebookId: targetPage?.notebookId,
+      workspaceId: file.workspaceId ?? store.activeWorkspaceId ?? undefined,
+    });
+  };
+
   const itemProps = (file: LibraryFile) => ({
     file,
     selected: selectedId === file.id,
     onSelect: () => setSelectedId(file.id),
     onTagClick: setTag,
     onOpen: view === 'trash' ? undefined : () => void openFile(file),
+    onConvertPdf: view !== 'trash' && file.type === 'pdf' && file.pdfDataId ? () => openConvertPdf(file) : undefined,
     onContextMenu: (e: React.MouseEvent) => handleContextMenu(e, file),
     onToggleFavorite: () => void toggleFavorite(file),
     onRestore: view === 'trash' ? () => void handleRestore(file) : undefined,
@@ -523,6 +560,7 @@ export function LibraryWorkspace() {
                   onContextMenu={handleContextMenu}
                   onToggleFavorite={file => void toggleFavorite(file)}
                   onCustomizeCover={file => { if (file.type === 'notebook') setCustomizingNotebookId(file.id); }}
+                  onConvertPdf={openConvertPdf}
                 />
               ) : activeViewMode === 'grid' || effectiveViewMode === 'grid' ? (
                 <div className="panvas-lw-grid">
@@ -556,6 +594,30 @@ export function LibraryWorkspace() {
       )}
     </section>
     {customizingNotebookId && (() => { const notebook = store.notebooks.find(item => item.id === customizingNotebookId); return notebook ? <NotebookCoverDialog notebook={notebook} onClose={() => setCustomizingNotebookId(null)} /> : null; })()}
+    {convertingPdf && (
+      <Suspense fallback={null}>
+        <ConvertPdfToNotebookModal
+          open
+          onClose={() => setConvertingPdf(null)}
+          pdfDataId={convertingPdf.pdfDataId}
+          pdfTitle={convertingPdf.pdfTitle}
+          sourcePageId={convertingPdf.pageId}
+          sourceNotebookId={convertingPdf.notebookId}
+          sourceWorkspaceId={convertingPdf.workspaceId}
+          onOpenConvertedNotebook={async (res) => {
+            if (convertingPdf.workspaceId && convertingPdf.workspaceId !== store.activeWorkspaceId) {
+              await store.setActiveWorkspace(convertingPdf.workspaceId);
+            }
+            if (store.activeWorkspaceId) await store.loadWorkspaceContents(store.activeWorkspaceId);
+            await store.setActiveNotebook(res.notebookId);
+            await store.setActiveNotebookSection(res.sectionId);
+            if (res.firstPageId) await store.setActivePage(res.firstPageId);
+            navigate('/app');
+            showToast(`Opened "${res.notebookName}".`, 'success');
+          }}
+        />
+      </Suspense>
+    )}
     {confirmDialog && (
       <ConfirmDialog
         open
@@ -603,10 +665,10 @@ function LibraryListRowLeadingIcon({ file }: { file: LibraryFile }) {
 }
 
 function LibraryListRow({
-  file, folders, selected = false, onSelect, onTagClick, onOpen, onContextMenu, onToggleFavorite, onRestore, onPermanentDelete,
+  file, folders, selected = false, onSelect, onTagClick, onOpen, onConvertPdf, onContextMenu, onToggleFavorite, onRestore, onPermanentDelete,
 }: {
   file: LibraryFile; folders: WorkspaceFolder[]; selected?: boolean; onSelect?: () => void; onTagClick: (tag: string) => void;
-  onOpen?: () => void; onContextMenu?: (event: React.MouseEvent) => void; onToggleFavorite?: () => void; onRestore?: () => void; onPermanentDelete?: () => void;
+  onOpen?: () => void; onConvertPdf?: () => void; onContextMenu?: (event: React.MouseEvent) => void; onToggleFavorite?: () => void; onRestore?: () => void; onPermanentDelete?: () => void;
 }) {
   const folder = folders.find(item => item.id === file.folderId);
   const isTrash = Boolean(onRestore || onPermanentDelete);
@@ -640,7 +702,21 @@ function LibraryListRow({
             {onPermanentDelete && <button type="button" onClick={stop(onPermanentDelete)} className="panvas-lw-trash-del focus-ring" aria-label={`Delete ${file.title} permanently`}><Trash2 size={12} /></button>}
           </>
         ) : onOpen ? (
-          <button type="button" onClick={stop(onOpen)} className="panvas-lw-open-btn focus-ring">Open</button>
+          <div className="flex items-center gap-1.5">
+            {onConvertPdf && (
+              <button
+                type="button"
+                onClick={stop(onConvertPdf)}
+                className="panvas-lw-open-btn focus-ring inline-flex items-center gap-1"
+                title="Convert PDF to editable Panvas notebook"
+                aria-label={`Convert ${file.title} to editable notebook`}
+              >
+                <FileEdit size={12} />
+                <span>Convert</span>
+              </button>
+            )}
+            <button type="button" onClick={stop(onOpen)} className="panvas-lw-open-btn focus-ring">Open</button>
+          </div>
         ) : <span className="panvas-lw-eyebrow">In trash</span>}
       </div>
     </div>

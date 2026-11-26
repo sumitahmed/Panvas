@@ -397,14 +397,67 @@
 }
 
 .panvas-pdf-thumb-item {
+  position: relative;
   border-radius: 0.5rem;
   padding: 0.375rem;
-  transition: background-color 140ms ease;
+  border: 1px solid transparent;
+  transition: background-color 140ms ease, border-color 140ms ease, opacity 140ms ease;
+}
+
+.panvas-pdf-thumb-item--dragging {
+  opacity: 0.45;
+}
+
+.panvas-pdf-thumb-item--drop-before {
+  box-shadow: inset 0 2px 0 0 rgb(var(--accent-blue));
+}
+
+.panvas-pdf-thumb-item--drop-after {
+  box-shadow: inset 0 -2px 0 0 rgb(var(--accent-blue));
+}
+
+.panvas-pdf-sidebar-editbar {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.25rem 0.625rem 0.5rem;
+  border-bottom: 1px solid rgb(var(--border-subtle) / 0.7);
+  margin-bottom: 0.25rem;
+}
+
+.panvas-pdf-sidebar-editbtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  flex: 1 1 0%;
+  min-width: 0;
+  height: 1.625rem;
+  padding-inline: 0.375rem;
+  border-radius: 0.375rem;
+  border: 1px solid rgb(var(--border-subtle));
+  background: rgb(var(--bg-secondary) / 0.7);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  color: rgb(var(--text-secondary));
+  white-space: nowrap;
+  transition: background-color 130ms ease, color 130ms ease, border-color 130ms ease;
+}
+
+.panvas-pdf-sidebar-editbtn:hover:not(:disabled) {
+  background: rgb(var(--bg-hover));
+  border-color: rgb(var(--border-default));
+  color: rgb(var(--text-primary));
+}
+
+.panvas-pdf-sidebar-editbtn:disabled {
+  opacity: 0.45;
 }
 
 .panvas-pdf-thumb-actions {
   margin-top: 0.25rem;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
   gap: 0.125rem;
@@ -415,6 +468,108 @@
 .group:hover .panvas-pdf-thumb-actions,
 .group:focus-within .panvas-pdf-thumb-actions {
   opacity: 1;
+}
+
+.panvas-pdf-mini-btn--danger:hover:not(:disabled) {
+  color: rgb(var(--accent-rose));
+  background: rgb(var(--accent-rose) / 0.12);
+}
+
+/* Organize Pages Modal */
+.panvas-pdf-organize-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.25rem;
+  background: rgb(14 15 17 / 0.46);
+  backdrop-filter: blur(4px);
+}
+
+.panvas-pdf-organize-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(960px, 100%);
+  max-height: min(84vh, 760px);
+  border-radius: 0.875rem;
+  border: 1px solid rgb(var(--border-default));
+  background: rgb(var(--bg-elevated));
+  color: rgb(var(--text-primary));
+  box-shadow: var(--shadow-overlay, 0 24px 60px rgb(0 0 0 / 0.28));
+  overflow: hidden;
+}
+
+.panvas-pdf-organize-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.875rem 1.125rem;
+  border-bottom: 1px solid rgb(var(--border-subtle));
+  background: rgb(var(--bg-primary));
+}
+
+.panvas-pdf-organize-grid {
+  flex: 1 1 0%;
+  overflow-y: auto;
+  padding: 1rem 1.125rem;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  gap: 0.875rem;
+}
+
+.panvas-pdf-organize-card {
+  display: flex;
+  flex-direction: column;
+  border-radius: 0.625rem;
+  border: 1px solid rgb(var(--border-subtle));
+  background: rgb(var(--bg-primary));
+  padding: 0.5rem;
+  transition: border-color 140ms ease, background-color 140ms ease, opacity 140ms ease;
+}
+
+.panvas-pdf-organize-card--active {
+  border-color: rgb(var(--accent-blue) / 0.65);
+  background: rgb(var(--bg-active) / 0.6);
+}
+
+.panvas-pdf-organize-card--drop {
+  border-color: rgb(var(--accent-blue));
+  box-shadow: 0 0 0 2px rgb(var(--accent-blue) / 0.25);
+}
+
+/* Quiet Session Undo Chip for PDF Page Edits */
+.panvas-pdf-undo-banner {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.375rem 0.625rem 0.375rem 0.75rem;
+  border-radius: 9999px;
+  border: 1px solid rgb(var(--border-default));
+  background: rgb(var(--bg-elevated) / 0.96);
+  color: rgb(var(--text-primary));
+  font-size: 0.75rem;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.14);
+}
+
+.panvas-pdf-undo-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.1875rem 0.5rem;
+  border-radius: 9999px;
+  background: rgb(var(--accent-blue) / 0.14);
+  color: rgb(var(--accent-blue));
+  font-weight: 600;
+  transition: background-color 120ms ease;
+}
+
+.panvas-pdf-undo-action:hover:not(:disabled) {
+  background: rgb(var(--accent-blue) / 0.24);
 }
 
 .panvas-pdf-reopen-btn {
@@ -442,11 +597,13 @@
   z-index: 25;
   flex-shrink: 0;
   height: 40px;
+  min-width: 0;
+  max-width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem;
-  padding-inline: 0.75rem;
+  gap: 0.5rem;
+  padding-inline: 0.625rem;
   border-top: 1px solid rgb(var(--border-subtle));
   background: rgb(var(--bg-primary) / 0.96);
   color: rgb(var(--text-secondary));
@@ -467,9 +624,18 @@
   font-size: 0.75rem;
 }
 
+/* Keep the docked footer clear of the right 18rem (w-72) Page & view inspector panel on desktop */
+@media (min-width: 600px) {
+  .panvas-pdf-footer--inspector-open {
+    width: calc(100% - 18rem);
+    margin-right: 18rem;
+  }
+}
+
 .panvas-pdf-footer-collapsed-row {
   display: flex;
   width: 100%;
+  min-width: 0;
   align-items: center;
   justify-content: space-between;
   font-size: 0.75rem;
@@ -479,9 +645,11 @@
 .panvas-pdf-footer-nav {
   display: flex;
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   align-items: center;
   justify-content: space-between;
-  gap: 0.5rem;
+  gap: 0.375rem;
 }
 
 .panvas-pdf-footer-nav--sheet {
@@ -492,8 +660,55 @@
 
 .panvas-pdf-footer-cluster {
   display: inline-flex;
+  min-width: 0;
+  flex-shrink: 0;
   align-items: center;
   gap: 0.125rem;
+}
+
+.panvas-pdf-more-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.panvas-pdf-more-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 0.5rem);
+  z-index: 60;
+  min-width: 12.5rem;
+  padding: 0.3rem;
+  border-radius: 0.625rem;
+  border: 1px solid rgb(var(--border-default));
+  background: rgb(var(--bg-elevated));
+  color: rgb(var(--text-primary));
+  box-shadow: var(--shadow-overlay, 0 12px 28px rgb(0 0 0 / 0.2));
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+
+.panvas-pdf-more-item {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 0.5rem;
+  border-radius: 0.375rem;
+  padding: 0.4rem 0.625rem;
+  font-size: 0.75rem;
+  color: rgb(var(--text-primary));
+  text-align: left;
+  white-space: nowrap;
+  transition: background-color 120ms ease;
+}
+
+.panvas-pdf-more-item:hover:not(:disabled) {
+  background: rgb(var(--bg-hover));
+}
+
+.panvas-pdf-more-item:disabled {
+  opacity: 0.45;
 }
 
 .panvas-pdf-divider {

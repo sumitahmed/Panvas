@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, FileText, LayoutDashboard, Palette, Star } from 'lucide-react';
+import { ArrowLeft, ArrowRight, FileEdit, FileText, LayoutDashboard, Palette, Star } from 'lucide-react';
 import type { LibraryFile } from './libraryModel';
 import { getNotebookSpineStyle } from './notebookCovers';
 import { NotebookCoverThumbnail } from './NotebookCoverThumbnail';
@@ -15,6 +15,7 @@ interface LibraryBookshelf3DProps {
   onContextMenu: (event: React.MouseEvent, file: LibraryFile) => void;
   onToggleFavorite: (file: LibraryFile) => void;
   onCustomizeCover: (file: LibraryFile) => void;
+  onConvertPdf?: (file: LibraryFile) => void;
 }
 
 function PdfShelfCover({ title, pdfDataId, visible }: { title: string; pdfDataId?: string; visible: boolean }) {
@@ -122,7 +123,7 @@ function ShelfBook({ file, index, focusedIndex, rowHasFocus, onFocus, onOpen, on
   );
 }
 
-export function LibraryBookshelf3D({ files, selectedId, onSelect, onOpen, onContextMenu, onToggleFavorite, onCustomizeCover }: LibraryBookshelf3DProps) {
+export function LibraryBookshelf3D({ files, selectedId, onSelect, onOpen, onContextMenu, onToggleFavorite, onCustomizeCover, onConvertPdf }: LibraryBookshelf3DProps) {
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const initialAnimatedRef = useRef(false);
 
@@ -227,6 +228,11 @@ export function LibraryBookshelf3D({ files, selectedId, onSelect, onOpen, onCont
             {focusedFile.type === 'notebook' && (
               <button type="button" onClick={() => onCustomizeCover(focusedFile)} className="panvas-control panvas-shelf-pill panvas-shelf-cov-btn focus-ring" aria-label={`Customize ${focusedFile.title} cover`}>
                 <Palette size={13} strokeWidth={1.75} /><span className="hidden sm:inline">Cover</span>
+              </button>
+            )}
+            {focusedFile.type === 'pdf' && focusedFile.pdfDataId && onConvertPdf && (
+              <button type="button" onClick={() => onConvertPdf(focusedFile)} className="panvas-control panvas-shelf-pill panvas-shelf-cov-btn focus-ring" aria-label={`Convert ${focusedFile.title} to editable notebook`}>
+                <FileEdit size={13} strokeWidth={1.75} /><span className="hidden sm:inline">Convert</span>
               </button>
             )}
             <div className="panvas-shelf-div">

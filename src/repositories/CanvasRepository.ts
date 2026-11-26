@@ -362,6 +362,35 @@ export class CanvasRepository {
     return pdfFile;
   }
 
+  /** Persist updated PDF bytes in-place under an existing pdfDataId across Electron and Web Dexie. */
+  async savePdf(
+    userId: string | null,
+    id: string,
+    fileName: string,
+    data: ArrayBuffer,
+    ownerPageOrCanvasId?: string,
+    workspaceId?: string,
+  ): Promise<PdfFileData> {
+    const copy = data.slice(0);
+    const pdfFile = await canvasDB.savePdfFile(userId, id, fileName, copy, ownerPageOrCanvasId);
+    if (typeof window !== 'undefined' && window.panvas) {
+      await window.panvas.binary.storePdf(id, pdfFile.fileName, copy);
+    }
+    const resolvedWorkspaceId = ownerPageOrCanvasId
+      ? await this.resolveAssetWorkspaceId(ownerPageOrCanvasId, workspaceId)
+      : (workspaceId ?? null);
+    if (resolvedWorkspaceId) {
+      recordLocalChangeDetached({
+        entityType: 'asset',
+        entityId: id,
+        workspaceId: resolvedWorkspaceId,
+        operation: 'update',
+        payload: { ownerId: ownerPageOrCanvasId ?? pdfFile.canvasFileId, fileName: pdfFile.fileName },
+      });
+    }
+    return pdfFile;
+  }
+
   async getPdf(userId: string | null, id: string): Promise<PdfFileData | undefined> {
     const startedAt = gate0Profiler.isEnabled() ? performance.now() : 0;
     const finishProfile = (source: string) => {

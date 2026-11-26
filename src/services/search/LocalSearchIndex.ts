@@ -323,3 +323,10 @@ export class LocalSearchIndex {
 }
 
 export const localSearchIndex = new LocalSearchIndex();
+
+/** Invalidate cached PDF embedded text & force search index refresh after PDF page edits. */
+export function invalidatePdfSearchCache(pdfDataId?: string): void {
+  if (pdfDataId) pdfTextCache.delete(pdfDataId);
+  else pdfTextCache.clear();
+  localSearchIndex.clear();
+}

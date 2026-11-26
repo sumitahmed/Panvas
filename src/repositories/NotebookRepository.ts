@@ -96,7 +96,7 @@ export class NotebookRepository {
         for (const section of sections) { clearAncestorDeletion(section, id, now, notebookDeletedAt); await db.notebookSections.put(section); }
         const pages = await db.notebookPages.where('notebookId').equals(id).toArray();
         for (const page of pages) { clearAncestorDeletion(page, id, now, notebookDeletedAt); await db.notebookPages.put(page); }
-        const canvases = await db.canvasFiles.where('notebookId').equals(id).toArray();
+        const canvases = await db.canvasFiles.filter(canvas => canvas.notebookId === id).toArray();
         for (const canvas of canvases) { clearAncestorDeletion(canvas, id, now, notebookDeletedAt); await db.canvasFiles.put(canvas); }
       } else if (kind === 'section') {
         const section = await db.notebookSections.get(id);
@@ -108,7 +108,7 @@ export class NotebookRepository {
         await db.notebookSections.put(section);
         const pages = await db.notebookPages.where('sectionId').equals(id).toArray();
         for (const page of pages) { clearAncestorDeletion(page, id, now, sectionDeletedAt); await db.notebookPages.put(page); }
-        const canvases = await db.canvasFiles.where('sectionId').equals(id).toArray();
+        const canvases = await db.canvasFiles.filter(canvas => canvas.sectionId === id).toArray();
         for (const canvas of canvases) { clearAncestorDeletion(canvas, id, now, sectionDeletedAt); await db.canvasFiles.put(canvas); }
       } else {
         const page = await db.notebookPages.get(id);
@@ -142,7 +142,7 @@ export class NotebookRepository {
           await db.notebookPageDrawings.delete(page.id);
           await db.notebookPages.delete(page.id);
         }
-        const canvases = await db.canvasFiles.where('notebookId').equals(id).toArray();
+        const canvases = await db.canvasFiles.filter(canvas => canvas.notebookId === id).toArray();
         for (const canvas of canvases) {
           await db.canvasData.delete(canvas.id);
           await db.customBlocks.where('canvasFileId').equals(canvas.id).delete();
@@ -158,7 +158,7 @@ export class NotebookRepository {
           await db.notebookPageDrawings.delete(page.id);
           await db.notebookPages.delete(page.id);
         }
-        const canvases = await db.canvasFiles.where('sectionId').equals(id).toArray();
+        const canvases = await db.canvasFiles.filter(canvas => canvas.sectionId === id).toArray();
         for (const canvas of canvases) {
           await db.canvasData.delete(canvas.id);
           await db.customBlocks.where('canvasFileId').equals(canvas.id).delete();

@@ -15,6 +15,7 @@ import {
   Plus,
   MoveRight,
   FileText,
+  FileEdit,
   Download,
   Printer,
 } from 'lucide-react';
@@ -22,7 +23,7 @@ import { useUIStore } from '@/stores/uiStore';
 import { useWorkspaceStore } from '@/stores/workspaceStore';
 
 export function ContextMenu() {
-  const { contextMenu, closeContextMenu, setRenamingId, openCreateDialog } = useUIStore();
+  const { contextMenu, closeContextMenu, setRenamingId, openCreateDialog, showToast } = useUIStore();
   const {
     deleteWorkspace,
     deleteFolder,
@@ -38,6 +39,7 @@ export function ContextMenu() {
     workspaces,
     canvasFiles,
     notebooks,
+    notebookPages,
   } = useWorkspaceStore();
   const ref = useRef<HTMLDivElement>(null);
 
@@ -174,6 +176,26 @@ export function ContextMenu() {
   }
 
   if (targetType === 'page') {
+    const targetPage = notebookPages.find(p => p.id === targetId);
+    if (targetPage?.type === 'pdf' && targetPage.pdfDataId) {
+      menuItems.push({
+        label: 'Convert to Editable Notebook',
+        icon: <FileEdit size={13} />,
+        action: () => {
+          closeContextMenu();
+          window.dispatchEvent(
+            new CustomEvent('panvas:convert-pdf-to-notebook', {
+              detail: {
+                pageId: targetPage.id,
+                pdfDataId: targetPage.pdfDataId,
+                pdfTitle: targetPage.title,
+                notebookId: targetPage.notebookId,
+              },
+            }),
+          );
+        },
+      });
+    }
     menuItems.push({
       label: 'Export Page to PDF',
       icon: <Download size={13} />,
@@ -273,13 +295,18 @@ export function ContextMenu() {
       icon: <Trash2 size={13} />,
       danger: true,
       action: () => {
-        if (targetType === 'workspace') deleteWorkspace(targetId);
-        else if (targetType === 'folder') deleteFolder(targetId);
-        else if (targetType === 'canvas') deleteCanvas(targetId);
-        else if (targetType === 'notebook') deleteNotebook(targetId);
-        else if (targetType === 'section') deleteNotebookSection(targetId);
-        else if (targetType === 'page') deleteNotebookPage(targetId);
         closeContextMenu();
+        const op =
+          targetType === 'workspace' ? deleteWorkspace(targetId)
+          : targetType === 'folder' ? deleteFolder(targetId)
+          : targetType === 'canvas' ? deleteCanvas(targetId)
+          : targetType === 'notebook' ? deleteNotebook(targetId)
+          : targetType === 'section' ? deleteNotebookSection(targetId)
+          : deleteNotebookPage(targetId);
+        void Promise.resolve(op).catch((err) => {
+          console.error(`[ContextMenu] Failed to delete ${targetType}:`, err);
+          showToast(`Could not delete ${targetType}.`, 'error');
+        });
       },
     });
   }

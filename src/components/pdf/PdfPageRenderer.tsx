@@ -51,7 +51,8 @@ export const PdfPageRenderer = React.memo(function PdfPageRenderer({
         const page = await pdfDocument.getPage(pageNumber);
         loadedPage = page;
         if (!isMounted) { try { page.cleanup(); } catch { /* ignore */ } return; }
-        const base = page.getViewport({ scale: 1, rotation }), viewport = page.getViewport({ scale, rotation }), canvas = canvasRef.current;
+        const effectiveRotation = (((page.rotate ?? 0) + rotation) % 360 + 360) % 360;
+        const base = page.getViewport({ scale: 1, rotation: effectiveRotation }), viewport = page.getViewport({ scale, rotation: effectiveRotation }), canvas = canvasRef.current;
         if (!canvas) return;
 
         nextCanvas = document.createElement('canvas');
@@ -63,7 +64,7 @@ export const PdfPageRenderer = React.memo(function PdfPageRenderer({
           scale, base.width, base.height, 1,
           isCompactOrTouch ? MAX_MOBILE_ACTIVE_CANVAS_PIXELS : MAX_ACTIVE_CANVAS_PIXELS,
         );
-        const renderViewport = page.getViewport({ scale: backingScale, rotation });
+        const renderViewport = page.getViewport({ scale: backingScale, rotation: effectiveRotation });
         nextCanvas.width = Math.max(1, Math.floor(renderViewport.width));
         nextCanvas.height = Math.max(1, Math.floor(renderViewport.height));
 
