@@ -4,8 +4,10 @@
 
 import React, { useEffect, useRef } from 'react';
 import { flushSync } from 'react-dom';
+import { Minimize2 } from 'lucide-react';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { applyFullDarkViewClass } from '@/lib/theme';
+import { isAnyWorkspaceFullscreen } from '@/lib/splitScreenState';
 import { useLocation } from 'wouter';
 import { Sidebar } from './Sidebar';
 import { TopBar } from './TopBar';
@@ -13,6 +15,7 @@ import { StatusBar } from './StatusBar';
 import { useUIStore } from '@/stores/uiStore';
 import { useLayoutStore } from '@/stores/layoutStore';
 import { useWorkspaceStore } from '@/stores/workspaceStore';
+import { exitFullscreenSession } from '@/components/workspace/workspaceFullscreenActions';
 import { useShallow } from 'zustand/react/shallow';
 import { useIsMobileViewport } from '@/hooks/useIsMobileViewport';
 import { useIsCompactTouchViewport } from '@/hooks/useIsCompactTouchViewport';
@@ -33,9 +36,11 @@ export function AppShell({ children }: AppShellProps) {
     isFullDarkViewChoiceOpen: state.isFullDarkViewChoiceOpen,
     setFullDarkView: state.setFullDarkView,
   })));
-  const { notebookModeLevel, workspaceViewMode } = useLayoutStore(useShallow(state => ({
+  const { notebookModeLevel, workspaceViewMode, splitFullscreenSnapshot, isBrowserFullscreen } = useLayoutStore(useShallow(state => ({
     notebookModeLevel: state.notebookModeLevel,
     workspaceViewMode: state.workspaceViewMode,
+    splitFullscreenSnapshot: state.splitFullscreenSnapshot,
+    isBrowserFullscreen: state.isBrowserFullscreen,
   })));
   const isMobileViewport = useIsMobileViewport();
   const hasTouchInput = useHasTouchInput();
@@ -51,8 +56,64 @@ export function AppShell({ children }: AppShellProps) {
     document.documentElement.dataset.panvasCompactTouch = compactTouchViewport ? 'true' : 'false';
   }, [compactTouchViewport]);
 
-  const [location] = useLocation();
+  const [location, setLocation] = useLocation();
   const hideAppChrome = notebookModeLevel > 0 || workspaceViewMode === 'present';
+  const isFullscreenActive = isAnyWorkspaceFullscreen({
+    notebookModeLevel,
+    workspaceViewMode,
+    splitFullscreenSnapshot,
+    isBrowserFullscreen,
+  });
+  const wasBrowserFullscreenRef = useRef(
+    typeof document !== 'undefined' ? Boolean(document.fullscreenElement) : false,
+  );
+
+  // Keep native browser fullscreen (F11 / requestFullscreen) in sync with Panvas UI & Split View state.
+  useEffect(() => {
+    const syncNativeFullscreen = () => {
+      const active = Boolean(document.fullscreenElement);
+      const wasActive = wasBrowserFullscreenRef.current;
+      wasBrowserFullscreenRef.current = active;
+      useLayoutStore.getState().setBrowserFullscreen(active);
+      if (wasActive && !active) {
+        const state = useLayoutStore.getState();
+        if (
+          state.notebookModeLevel > 0 ||
+          state.workspaceViewMode === 'present' ||
+          state.splitFullscreenSnapshot !== null
+        ) {
+          exitFullscreenSession(setLocation);
+        }
+      }
+    };
+    syncNativeFullscreen();
+    document.addEventListener('fullscreenchange', syncNativeFullscreen);
+    return () => document.removeEventListener('fullscreenchange', syncNativeFullscreen);
+  }, [setLocation]);
+
+  // Allow Escape to exit fullscreen / focus / present / promoted split pane cleanly.
+  useEffect(() => {
+    if (!isFullscreenActive) return undefined;
+    const handleFullscreenEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+      if (document.querySelector('[role="dialog"][aria-modal="true"]:not([aria-label="Presentation mode"])')) {
+        return;
+      }
+      event.preventDefault();
+      exitFullscreenSession(setLocation);
+    };
+    window.addEventListener('keydown', handleFullscreenEscape);
+    return () => window.removeEventListener('keydown', handleFullscreenEscape);
+  }, [isFullscreenActive, setLocation]);
   useEffect(() => {
     const printing = (active: boolean) => {
       document.documentElement.classList[active ? 'add' : 'remove']('panvas-printing');
@@ -157,6 +218,21 @@ export function AppShell({ children }: AppShellProps) {
       <div className={hideAppChrome || compactTouchViewport ? 'hidden' : 'max-[599px]:hidden'}>
         <StatusBar />
       </div>
+
+      {/* Always-visible Exit Fullscreen floating pill across Focus, Present, Browser Fullscreen, and Promoted Split Panes */}
+      {isFullscreenActive && (typeof document === 'undefined' || !document.fullscreenElement || document.fullscreenElement === document.documentElement) && (
+        <button
+          type="button"
+          data-testid="exit-fullscreen-pill"
+          onClick={() => exitFullscreenSession(setLocation)}
+          aria-label="Exit Fullscreen"
+          title={splitFullscreenSnapshot ? 'Exit Fullscreen and restore Split View (Esc)' : 'Exit Fullscreen (Esc)'}
+          className={`panvas-layer-sheet fixed right-3 ${hideAppChrome ? 'top-3' : 'top-12'} z-50 inline-flex h-8 items-center gap-1.5 rounded-full border border-panvas-border-default bg-panvas-bg-elevated/95 px-3 text-xs font-medium text-panvas-text-primary shadow-floating backdrop-blur-md transition-colors hover:bg-panvas-bg-hover active:scale-[0.97] motion-reduce:active:scale-100 focus-ring`}
+        >
+          <Minimize2 size={13} className="shrink-0 text-panvas-text-secondary" aria-hidden="true" />
+          <span>{splitFullscreenSnapshot ? 'Exit Fullscreen · Return to Split' : 'Exit Fullscreen'}</span>
+        </button>
+      )}
     </div>
   );
 }

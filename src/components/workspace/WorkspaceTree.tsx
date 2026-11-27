@@ -574,6 +574,8 @@ const PageNode = React.memo(function PageNode({ page, depth }: { page: NotebookP
     await reorderItems('page', reorderedIds);
   };
 
+  const isPdf = page.type === 'pdf';
+
   return (
     <TreeRow
       itemId={page.id}
@@ -593,10 +595,25 @@ const PageNode = React.memo(function PageNode({ page, depth }: { page: NotebookP
       draggable
       onDragStart={(event) => event.dataTransfer.setData('application/json', JSON.stringify({ type: 'page', id: page.id, sectionId: page.sectionId }))}
       onDropItem={handleDropItem}
-      icon={<FileText size={15} className="text-panvas-text-tertiary" />}
-      trailing={isBookmarked ? (
-        <Bookmark size={12} className="text-panvas-accent-blue fill-panvas-accent-blue shrink-0" aria-label="Bookmarked page" />
-      ) : undefined}
+      icon={
+        isPdf
+          ? <FileText size={14} className="text-panvas-accent-rose" />
+          : <FileText size={15} className="text-panvas-text-tertiary" />
+      }
+      trailing={
+        isPdf || isBookmarked ? (
+          <span className="flex shrink-0 items-center gap-1">
+            {isBookmarked && (
+              <Bookmark size={12} className="text-panvas-accent-blue fill-panvas-accent-blue shrink-0" aria-label="Bookmarked page" />
+            )}
+            {isPdf && (
+              <span className="shrink-0 rounded px-1 font-mono text-[9px] font-semibold tracking-wider bg-panvas-accent-rose/15 text-panvas-accent-rose">
+                PDF
+              </span>
+            )}
+          </span>
+        ) : undefined
+      }
       label={isRenaming ? <input autoFocus value={value} onChange={event => setValue(event.target.value)} onBlur={save} onKeyDown={event => { if (event.key === 'Enter') save(); if (event.key === 'Escape') setRenamingId(null); }} onClick={event => event.stopPropagation()} className="w-full bg-transparent outline-none" /> : page.title}
     />
   );

@@ -23,6 +23,7 @@ import { NotebookPageView } from './NotebookPageView';
 import { LOGICAL_SCROLL_WINDOW } from './logicalScrollWindow';
 import { residentPageIds, reuseResidentPageIds, dominantPageId, resolveNotebookResidencyLimits } from './pageVisualWindow';
 import { NotebookContextMenu, type ContextMenuState } from './NotebookContextMenu';
+import { enterPrimaryWorkspaceFullscreen, exitFullscreenSession } from '@/components/workspace/workspaceFullscreenActions';
 import type { Editor } from '@tiptap/react';
 import { notebookRepository } from '@/repositories/NotebookRepository';
 
@@ -504,9 +505,8 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
     isPropertiesPanelOpen: state.isPropertiesPanelOpen,
     isSidebarOpen: state.isSidebarOpen,
   })));
-  const { notebookModeLevel, setNotebookModeLevel, workspaceViewMode, setWorkspaceViewMode, isToolbarCollapsed, setToolbarCollapsed, isNotebookPaneVisible } = useLayoutStore(useShallow(state => ({
+  const { notebookModeLevel, workspaceViewMode, setWorkspaceViewMode, isToolbarCollapsed, setToolbarCollapsed, isNotebookPaneVisible } = useLayoutStore(useShallow(state => ({
     notebookModeLevel: state.notebookModeLevel,
-    setNotebookModeLevel: state.setNotebookModeLevel,
     workspaceViewMode: state.workspaceViewMode,
     setWorkspaceViewMode: state.setWorkspaceViewMode,
     isToolbarCollapsed: state.isToolbarCollapsed,
@@ -3615,12 +3615,17 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
 
       if (e.key === 'F11') {
         e.preventDefault();
-        setNotebookModeLevel(notebookModeLevel === 2 ? 0 : 2);
+        const st = useLayoutStore.getState();
+        if (notebookModeLevel === 2 || st.splitFullscreenSnapshot !== null || st.isBrowserFullscreen) {
+          exitFullscreenSession();
+        } else {
+          enterPrimaryWorkspaceFullscreen('/app');
+        }
         return;
       }
 
-      if (e.key === 'Escape' && notebookModeLevel > 0) {
-        setNotebookModeLevel(0);
+      if (e.key === 'Escape' && (notebookModeLevel > 0 || useLayoutStore.getState().splitFullscreenSnapshot !== null)) {
+        exitFullscreenSession();
       }
 
       const isMod = e.ctrlKey || e.metaKey;
@@ -3750,7 +3755,7 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [notebookEngine, notebookModeLevel, setNotebookModeLevel, handlePanelZoom, executeCommand, setWorkspaceViewMode, workspaceViewMode]);
+  }, [notebookEngine, notebookModeLevel, handlePanelZoom, executeCommand, setWorkspaceViewMode, workspaceViewMode]);
 
   // Window paste event listener
   useEffect(() => {
@@ -4035,11 +4040,6 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
         <NotebookPageUtilities {...pageUtilProps} compact />
         <NotebookWorkspaceControls focusOnly embedded />
       </div>}
-      {useCompactDocumentChrome && workspaceViewMode !== 'present' && notebookModeLevel === 2 && (
-        <div className="panvas-layer-toolbar absolute right-2 top-2 z-40 pointer-events-auto">
-          <NotebookWorkspaceControls focusOnly />
-        </div>
-      )}
       {!useCompactDocumentChrome && workspaceViewMode !== 'present' && notebookModeLevel === 2 && (
         isToolbarCollapsed ? (
           <button

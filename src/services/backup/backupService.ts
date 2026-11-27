@@ -7,7 +7,12 @@ import { MAX_BACKUP_BYTES, collectBackupAssetReferences, collectBackupBlockIds, 
 import { validateCustomTemplateRecord } from '../templates/customTemplateService.ts';
 import { validateStudyBackupPayload } from '../../lib/studyStatsAnalytics.ts';
 import { wouldCreateNotebookCycle, wouldCreateSectionCycle } from '../../lib/hierarchyTree.ts';
-import { getSlideDeckBackupAdapter, getWordDocBackupAdapter } from './backupExtensions.ts';
+import {
+  getFlashcardsBackupAdapter,
+  getSlideDeckBackupAdapter,
+  getVideoBackupAdapter,
+  getWordDocBackupAdapter,
+} from './backupExtensions.ts';
 
 export const BACKUP_VERSION = 2 as const;
 export const BACKUP_TYPE = 'panvas/workspace-backup' as const;
@@ -41,6 +46,8 @@ export interface WorkspaceBackup {
   studyData?: StudyBackupPayload;
   slideDecks?: unknown[];
   wordDocs?: unknown[];
+  flashcards?: { decks: unknown[]; cards: unknown[] };
+  videoLectures?: { videos: unknown[]; timestamps: unknown[] };
 }
 
 export interface BackupExportResult {
@@ -70,6 +77,8 @@ export interface BackupSource {
   studyData?: StudyBackupPayload;
   slideDecks?: unknown[];
   wordDocs?: unknown[];
+  flashcards?: { decks: unknown[]; cards: unknown[] };
+  videoLectures?: { videos: unknown[]; timestamps: unknown[] };
 }
 
 export interface BackupRemapOptions {
@@ -254,6 +263,54 @@ export function validateWorkspaceBackup(input: unknown): WorkspaceBackup {
         return clone(input.wordDocs);
       })();
 
+  const flashcardsAdapter = getFlashcardsBackupAdapter();
+  const flashcards = input.flashcards === undefined
+    ? undefined
+    : (() => {
+        if (!isRecord(input.flashcards) || !Array.isArray(input.flashcards.decks) || !Array.isArray(input.flashcards.cards)) {
+          invalid('flashcards must contain decks and cards arrays');
+        }
+        if (flashcardsAdapter) {
+          try {
+            return flashcardsAdapter.validate(input.flashcards);
+          } catch (error) {
+            invalid(error instanceof Error ? error.message : 'flashcards is invalid');
+          }
+        }
+        for (const deck of input.flashcards.decks) {
+          if (!isRecord(deck)) invalid('flashcards.decks contains an invalid record');
+        }
+        for (const card of input.flashcards.cards) {
+          if (!isRecord(card)) invalid('flashcards.cards contains an invalid record');
+        }
+        return clone({ decks: input.flashcards.decks, cards: input.flashcards.cards });
+      })();
+
+  const videoAdapter = getVideoBackupAdapter();
+  const videoLectures = input.videoLectures === undefined
+    ? undefined
+    : (() => {
+        if (!isRecord(input.videoLectures) || !Array.isArray(input.videoLectures.videos) || !Array.isArray(input.videoLectures.timestamps)) {
+          invalid('videoLectures must contain videos and timestamps arrays');
+        }
+        if (videoAdapter) {
+          try {
+            return videoAdapter.validate(input.videoLectures);
+          } catch (error) {
+            invalid(error instanceof Error ? error.message : 'videoLectures is invalid');
+          }
+        }
+        const strippedVideos = input.videoLectures.videos.map((video) => {
+          if (!isRecord(video)) invalid('videoLectures.videos contains an invalid record');
+          const { blob: _ignored, ...meta } = video;
+          return meta;
+        });
+        for (const ts of input.videoLectures.timestamps) {
+          if (!isRecord(ts)) invalid('videoLectures.timestamps contains an invalid record');
+        }
+        return clone({ videos: strippedVideos, timestamps: input.videoLectures.timestamps });
+      })();
+
   const normalized: WorkspaceBackup = {
     header: {
       version: header.version,
@@ -275,6 +332,8 @@ export function validateWorkspaceBackup(input: unknown): WorkspaceBackup {
     ...(studyData ? { studyData } : {}),
     ...(slideDecks ? { slideDecks } : {}),
     ...(wordDocs ? { wordDocs } : {}),
+    ...(flashcards ? { flashcards } : {}),
+    ...(videoLectures ? { videoLectures } : {}),
   };
   return clone(normalized);
 }
@@ -322,6 +381,8 @@ export function buildWorkspaceBackup(source: BackupSource, exportedAt = Date.now
     ...(source.studyData ? { studyData: source.studyData } : {}),
     ...(source.slideDecks?.length ? { slideDecks: source.slideDecks } : {}),
     ...(source.wordDocs?.length ? { wordDocs: source.wordDocs } : {}),
+    ...(source.flashcards ? { flashcards: source.flashcards } : {}),
+    ...(source.videoLectures ? { videoLectures: source.videoLectures } : {}),
   } satisfies WorkspaceBackup;
   return validateWorkspaceBackup(backup);
 }
@@ -377,7 +438,7 @@ export function remapWorkspaceBackup(input: WorkspaceBackup, options: BackupRema
       }
     : undefined;
   const workspaceIdMap = new Map([[backup.workspace.id, workspaceId]]);
-  const entityMaps = { notebooks: notebookIds, sections: sectionIds };
+  const entityMaps = { notebooks: notebookIds, sections: sectionIds, pages: pageIds };
   const slideDeckAdapter = getSlideDeckBackupAdapter();
   const remappedSlideDecks = backup.slideDecks
     ? (slideDeckAdapter
@@ -390,13 +451,27 @@ export function remapWorkspaceBackup(input: WorkspaceBackup, options: BackupRema
         ? wordDocAdapter.remap(backup.wordDocs, workspaceIdMap, idFactory, now, entityMaps)
         : remapBackupReferences(clone(backup.wordDocs), entities, assets, blocks))
     : undefined;
+  const flashcardsAdapter = getFlashcardsBackupAdapter();
+  const remappedFlashcards = backup.flashcards
+    ? (flashcardsAdapter
+        ? flashcardsAdapter.remap(backup.flashcards, workspaceIdMap, idFactory, now, entityMaps)
+        : remapBackupReferences(clone(backup.flashcards), entities, assets, blocks))
+    : undefined;
+  const videoAdapter = getVideoBackupAdapter();
+  const remappedVideoLectures = backup.videoLectures
+    ? (videoAdapter
+        ? videoAdapter.remap(backup.videoLectures, workspaceIdMap, idFactory, now, entityMaps)
+        : remapBackupReferences(clone(backup.videoLectures), entities, assets, blocks))
+    : undefined;
   return validateWorkspaceBackup({ header: { ...backup.header, exportedAt: now, workspaceName: workspace.name }, workspace,
     folders, notebooks, sections, pages, canvases,
     pagePayloads, canvasPayloads, annotationPayloads, assets: assetManifest,
     ...(backup.customPageTemplates ? { customPageTemplates: clone(backup.customPageTemplates) } : {}),
     ...(remappedStudyData ? { studyData: remappedStudyData } : {}),
     ...(remappedSlideDecks ? { slideDecks: remappedSlideDecks } : {}),
-    ...(remappedWordDocs ? { wordDocs: remappedWordDocs } : {}) });
+    ...(remappedWordDocs ? { wordDocs: remappedWordDocs } : {}),
+    ...(remappedFlashcards ? { flashcards: remappedFlashcards } : {}),
+    ...(remappedVideoLectures ? { videoLectures: remappedVideoLectures } : {}) });
 }
 
 async function exportRawWorkspaceBackup(workspaceId: string, userId: string | null): Promise<BackupExportResult> {
@@ -431,6 +506,16 @@ export async function exportWorkspaceBackup(workspaceId: string, userId: string 
     if (wordDocAdapter) {
       const docs = await wordDocAdapter.exportForWorkspace(workspaceId);
       if (docs.length > 0) exported.backup.wordDocs = docs;
+    }
+    const flashcardsAdapter = getFlashcardsBackupAdapter();
+    if (flashcardsAdapter) {
+      const fc = await flashcardsAdapter.exportForWorkspace(workspaceId);
+      if (fc && (fc.decks.length > 0 || fc.cards.length > 0)) exported.backup.flashcards = fc;
+    }
+    const videoAdapter = getVideoBackupAdapter();
+    if (videoAdapter) {
+      const vl = await videoAdapter.exportForWorkspace(workspaceId);
+      if (vl && (vl.videos.length > 0 || vl.timestamps.length > 0)) exported.backup.videoLectures = vl;
     }
   }
   return exported;
@@ -487,6 +572,28 @@ export async function importWorkspaceBackup(input: string | WorkspaceBackup, use
       Date.now(),
     );
     await wordDocAdapter.importForWorkspace(remappedDocs);
+  }
+  const flashcardsAdapter = getFlashcardsBackupAdapter();
+  if (backup.flashcards && flashcardsAdapter && result?.workspaceId) {
+    let seq = 0;
+    const remappedFlashcards = flashcardsAdapter.remap(
+      backup.flashcards,
+      new Map([[backup.workspace.id, result.workspaceId]]),
+      (prefix) => `${prefix}-${result.workspaceId}-${++seq}`,
+      Date.now(),
+    );
+    await flashcardsAdapter.importForWorkspace(remappedFlashcards);
+  }
+  const videoAdapter = getVideoBackupAdapter();
+  if (backup.videoLectures && videoAdapter && result?.workspaceId) {
+    let seq = 0;
+    const remappedVideos = videoAdapter.remap(
+      backup.videoLectures,
+      new Map([[backup.workspace.id, result.workspaceId]]),
+      (prefix) => `${prefix}-${result.workspaceId}-${++seq}`,
+      Date.now(),
+    );
+    await videoAdapter.importForWorkspace(remappedVideos);
   }
   return result;
 }

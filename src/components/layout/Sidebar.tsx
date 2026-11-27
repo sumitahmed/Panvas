@@ -18,6 +18,8 @@ import {
   Library,
   ChevronRight,
   Presentation,
+  Layers,
+  Video,
 } from 'lucide-react';
 import { useWorkspaceStore } from '@/stores/workspaceStore';
 import { useUIStore } from '@/stores/uiStore';
@@ -42,6 +44,7 @@ export function Sidebar() {
     expandedWorkspaceIds,
     activeNotebookId,
     activeNotebookSectionId,
+    activePageId,
     notebooks,
     canvasFiles,
     deletedWorkspaces,
@@ -55,6 +58,7 @@ export function Sidebar() {
     expandedWorkspaceIds: state.expandedWorkspaceIds,
     activeNotebookId: state.activeNotebookId,
     activeNotebookSectionId: state.activeNotebookSectionId,
+    activePageId: state.activePageId,
     notebooks: state.notebooks,
     canvasFiles: state.canvasFiles,
     deletedWorkspaces: state.deletedWorkspaces,
@@ -256,6 +260,9 @@ export function Sidebar() {
               <NewItemAction icon={<FileUp size={14} strokeWidth={1.75} />} label="Import PDF (.pdf)" description="Annotate, edit pages & convert" onClick={() => window.dispatchEvent(new CustomEvent('panvas:import-pdf-file', { detail: { notebookId: activeNotebookId ?? undefined, sectionId: activeNotebookSectionId ?? undefined } }))} close={() => setIsNewMenuOpen(false)} />
               <NewItemAction icon={<FileUp size={14} strokeWidth={1.75} />} label="Import OneNote (.one, .onepkg)" description="Sections, ink, outlines, and images" onClick={() => window.dispatchEvent(new CustomEvent('panvas:open-onenote-import', { detail: { targetNotebookId: activeNotebookId ?? undefined } }))} close={() => setIsNewMenuOpen(false)} />
               <NewItemAction icon={<FileUp size={14} strokeWidth={1.75} />} label="Import Word / PowerPoint" description="Import .docx or .pptx files" onClick={() => window.dispatchEvent(new CustomEvent('panvas:import-office-file', { detail: { accept: '.docx,.pptx', notebookId: activeNotebookId ?? undefined, sectionId: activeNotebookSectionId ?? undefined } }))} close={() => setIsNewMenuOpen(false)} />
+              <div className="my-1 h-px bg-panvas-border-subtle" />
+              <NewItemAction icon={<Layers size={14} strokeWidth={1.75} />} label="New Flashcard" description="Create an active-recall card" onClick={() => window.dispatchEvent(new CustomEvent('panvas:create-flashcard', { detail: { notebookId: activeNotebookId ?? undefined, pageId: activePageId ?? undefined } }))} close={() => setIsNewMenuOpen(false)} />
+              <NewItemAction icon={<Video size={14} strokeWidth={1.75} />} label="Add Lecture Video" description="Local video or YouTube lecture" onClick={() => window.dispatchEvent(new CustomEvent('panvas:open-video-player', { detail: { mode: 'add-modal', notebookId: activeNotebookId ?? undefined, sectionId: activeNotebookSectionId ?? undefined } }))} close={() => setIsNewMenuOpen(false)} />
             </div>
           )}
         </div>

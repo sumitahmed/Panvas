@@ -4,8 +4,11 @@
 
 import React, { useEffect, useRef } from 'react';
 import { motion } from 'framer-motion';
+import { useLocation } from 'wouter';
 import {
   BookOpen,
+  Columns2,
+  Layers,
   Pencil,
   Trash2,
   Star,
@@ -21,11 +24,14 @@ import {
   Presentation,
   Printer,
 } from 'lucide-react';
+import { dispatchOpenInSplit, type SplitPaneTarget } from '@/lib/splitScreenState';
+import { useLayoutStore } from '@/stores/layoutStore';
 import { useUIStore } from '@/stores/uiStore';
 import { useWorkspaceStore } from '@/stores/workspaceStore';
 import { MAX_HIERARCHY_DEPTH, getNestingDepth } from '@/lib/hierarchyTree';
 
 export function ContextMenu() {
+  const [location, setLocation] = useLocation();
   const { contextMenu, closeContextMenu, setRenamingId, openCreateDialog, showToast } = useUIStore();
   const {
     deleteWorkspace,
@@ -44,8 +50,21 @@ export function ContextMenu() {
     notebooks,
     notebookSections,
     notebookPages,
+    activePageId,
+    activeCanvasId,
   } = useWorkspaceStore();
   const ref = useRef<HTMLDivElement>(null);
+
+  const openTargetInSplit = (target: SplitPaneTarget) => {
+    closeContextMenu();
+    useLayoutStore.getState().openInSplitPane(target);
+    dispatchOpenInSplit(target);
+    if (location !== '/app' && (activePageId || activeCanvasId)) {
+      setLocation('/app');
+    } else if (location !== '/app' && !activePageId && !activeCanvasId) {
+      showToast('Open a notebook, PDF, or canvas first to view side-by-side.', 'info');
+    }
+  };
 
   useEffect(() => {
     const handleClick = (e: MouseEvent) => {
@@ -202,6 +221,19 @@ export function ContextMenu() {
       },
     });
     menuItems.push({
+      label: 'Add Flashcard',
+      icon: <Layers size={13} />,
+      action: () => {
+        const nb = notebooks.find(n => n.id === targetId);
+        closeContextMenu();
+        window.dispatchEvent(
+          new CustomEvent('panvas:create-flashcard', {
+            detail: { notebookId: targetId, deckName: nb?.name },
+          }),
+        );
+      },
+    });
+    menuItems.push({
       label: 'Print Notebook',
       icon: <Printer size={13} />,
       action: () => {
@@ -215,6 +247,34 @@ export function ContextMenu() {
 
   if (targetType === 'page') {
     const targetPage = notebookPages.find(p => p.id === targetId);
+    const targetNotebook = targetPage ? notebooks.find(n => n.id === targetPage.notebookId) : undefined;
+    menuItems.push({
+      label: 'Open in Split View',
+      icon: <Columns2 size={13} />,
+      action: () => {
+        openTargetInSplit({
+          kind: targetPage?.type === 'pdf' ? 'pdf' : 'notebook-page',
+          id: targetId,
+          ...(targetPage?.title ? { title: targetPage.title } : {}),
+        });
+      },
+    });
+    menuItems.push({
+      label: 'Add Flashcard',
+      icon: <Layers size={13} />,
+      action: () => {
+        closeContextMenu();
+        window.dispatchEvent(
+          new CustomEvent('panvas:create-flashcard', {
+            detail: {
+              notebookId: targetPage?.notebookId,
+              pageId: targetId,
+              deckName: targetNotebook?.name,
+            },
+          }),
+        );
+      },
+    });
     if (targetPage?.type === 'pdf' && targetPage.pdfDataId) {
       menuItems.push({
         label: 'Convert to Editable Notebook',
@@ -377,6 +437,16 @@ export function ContextMenu() {
   }
 
   if (targetType === 'document' || targetType === 'presentation') {
+    menuItems.push({
+      label: 'Open in Split View',
+      icon: <Columns2 size={13} />,
+      action: () => {
+        openTargetInSplit({
+          kind: targetType === 'document' ? 'word-doc' : 'slide-deck',
+          id: targetId,
+        });
+      },
+    });
     menuItems.push({
       label: targetType === 'document' ? 'Export (.docx)' : 'Export (.pptx)',
       icon: <Download size={13} />,

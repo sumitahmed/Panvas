@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState, useMemo, useCallback } from 'react';
 import { flushSync } from 'react-dom';
+import { useLocation } from 'wouter';
 import { Bookmark, BookOpen, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Download, FileEdit, Hand, Maximize2, Minus, MoreHorizontal, PanelLeftOpen, PanelRight, Pencil, Plus, RotateCcw, Scan, X } from 'lucide-react';
 import '@/styles/pdf-reader.css';
 import { PdfThumbnailSidebar } from './PdfThumbnailSidebar';
@@ -28,6 +29,8 @@ import { NotebookPageUtilities } from '@/components/notebook/NotebookPageUtiliti
 import { NotebookWorkspaceControls } from '@/components/notebook/NotebookWorkspaceControls';
 import { PresentationOverlay } from '@/components/workspace/PresentationOverlay';
 import { WorkspaceViewInspectorPanel } from '@/components/workspace/WorkspaceViewControls';
+import { enterPrimaryWorkspaceFullscreen, exitFullscreenSession } from '@/components/workspace/workspaceFullscreenActions';
+import { isAnyWorkspaceFullscreen } from '@/lib/splitScreenState';
 import { canvasRepository } from '@/repositories/CanvasRepository';
 import { extractPdfSourcePage, normalizePdfPageState } from '@/services/pdf/pdfPageOperations';
 import type { PdfPageEditOperation, PdfPageEditUndoSnapshot } from '@/services/pdf/pdfPageEditor';
@@ -138,7 +141,14 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
 
   const { pdfDocument, numPages, isLoading, error } = usePdfDocument(page?.pdfDataId, pdfRevision);
   const workspaces = useWorkspaceStore(s => s.workspaces), notebooks = useWorkspaceStore(s => s.notebooks), { loadWorkspaceContents, setActiveNotebook, setActiveNotebookSection, setActivePage } = useWorkspaceStore.getState();
-  const notebookModeLevel = useLayoutStore(s => s.notebookModeLevel), workspaceViewMode = useLayoutStore(s => s.workspaceViewMode), paneLayout = useLayoutStore(s => s.paneLayout), { setNotebookModeLevel, setWorkspaceViewMode } = useLayoutStore.getState();
+  const [location, setLocation] = useLocation();
+  const notebookModeLevel = useLayoutStore(s => s.notebookModeLevel), workspaceViewMode = useLayoutStore(s => s.workspaceViewMode), paneLayout = useLayoutStore(s => s.paneLayout), splitFullscreenSnapshot = useLayoutStore(s => s.splitFullscreenSnapshot), isBrowserFullscreen = useLayoutStore(s => s.isBrowserFullscreen), { setWorkspaceViewMode } = useLayoutStore.getState();
+  const isFullscreenActive = isAnyWorkspaceFullscreen({
+    notebookModeLevel,
+    workspaceViewMode,
+    splitFullscreenSnapshot,
+    isBrowserFullscreen,
+  });
   const useToolDock = isPhone || compactTouchViewport;
   const pdfResidentRadius = resolvePdfResidentRadius({ isCompactViewport: useToolDock, hasTouchInput });
   const isPropertiesPanelOpen = useUIStore(s => s.isPropertiesPanelOpen), { togglePropertiesPanel } = useUIStore.getState();
@@ -714,10 +724,15 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
     const onKey = (e: KeyboardEvent) => {
       if (isEventOrSelectionInsideAi(e.target)) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || (e.target as HTMLElement).isContentEditable) return;
-      if (e.key === 'F11') { e.preventDefault(); setNotebookModeLevel(notebookModeLevel === 2 ? 0 : 2); return; }
+      if (e.key === 'F11') {
+        e.preventDefault();
+        if (isFullscreenActive) exitFullscreenSession(setLocation);
+        else enterPrimaryWorkspaceFullscreen(location);
+        return;
+      }
       if (e.key === 'Escape') {
         if (useToolDock && (isSidebarOpen || mobileControlsOpen)) { e.preventDefault(); isSidebarOpen ? setIsSidebarOpen(false) : setMobileControlsOpen(false); return; }
-        if (notebookModeLevel > 0) setNotebookModeLevel(0);
+        if (isFullscreenActive) { e.preventDefault(); exitFullscreenSession(setLocation); return; }
       }
       const mod = e.ctrlKey || e.metaKey, key = e.key.toLowerCase();
       const zoomDelta = (e.key === '=' || e.key === '+' || e.code === 'Equal' || e.code === 'NumpadAdd') ? 0.25 : (e.key === '-' || e.code === 'Minus' || e.code === 'NumpadSubtract') ? -0.25 : 0;
@@ -750,7 +765,7 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [currentOrderIndex, currentPage, isSidebarOpen, mobileControlsOpen, navigateToPage, notebookEngine, notebookModeLevel, pdfPageState.pageOrder, setZoomStable, useToolDock, workspaceViewMode]);
+  }, [currentOrderIndex, currentPage, isFullscreenActive, isSidebarOpen, location, mobileControlsOpen, navigateToPage, notebookEngine, pdfPageState.pageOrder, setLocation, setZoomStable, useToolDock, workspaceViewMode]);
 
   // Load and Save PDF Page Data
   useLayoutEffect(() => {
@@ -1036,6 +1051,11 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
     if (page && storagePageId === pdfAnnotationStorageId(page.id, currentPage)) notebookEngine.audio.setAll(data.audioNotes);
   };
 
+  const handleToggleFullscreen = useCallback(() => {
+    if (isFullscreenActive) exitFullscreenSession(setLocation);
+    else enterPrimaryWorkspaceFullscreen(location);
+  }, [isFullscreenActive, location, setLocation]);
+
   if (isLoading || error || !pdfDocument) {
     return (
       <main className="panvas-pdf-status-screen">
@@ -1061,18 +1081,19 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
     ? Math.max(240, containerSize.width - (desktopInspectorDocked ? 288 : 0))
     : 0;
   const renderBottomNav = (isSheet?: boolean) => (
-    <BottomNavigation page={currentOrderIndex + 1} totalPages={numPages} onPageChange={goToOrderPage} engine={notebookEngine} zoom={viewport.scale} onZoom={setZoomStable} onFitWidth={handleFitWidth} onFitPage={handleFitPage} onExport={handleExport} isExporting={isExporting} onConvertToNotebook={page?.pdfDataId ? () => setConvertModalOpen(true) : undefined} documentId={documentSessionId ?? undefined} currentPage={currentPage} workspaceId={workspace?.id} onToggleBookmark={handleToggleBookmark} onCollapse={isSheet ? undefined : () => setIsBottomNavCollapsed(true)} variant={isSheet ? 'sheet' : 'footer'} containerWidth={effectiveFooterWidth} />
+    <BottomNavigation page={currentOrderIndex + 1} totalPages={numPages} onPageChange={goToOrderPage} engine={notebookEngine} zoom={viewport.scale} onZoom={setZoomStable} onFitWidth={handleFitWidth} onFitPage={handleFitPage} onExport={handleExport} isExporting={isExporting} onConvertToNotebook={page?.pdfDataId ? () => setConvertModalOpen(true) : undefined} documentId={documentSessionId ?? undefined} currentPage={currentPage} workspaceId={workspace?.id} onToggleBookmark={handleToggleBookmark} onCollapse={isSheet ? undefined : () => setIsBottomNavCollapsed(true)} onToggleFullscreen={isSheet ? undefined : handleToggleFullscreen} isFullscreen={isFullscreenActive} variant={isSheet ? 'sheet' : 'footer'} containerWidth={effectiveFooterWidth} />
   );
 
   return (
     <main className={`panvas-pdf-workspace ${useToolDock ? 'panvas-mobile-docked' : ''}`} ref={containerRef}>
-      {useToolDock && notPresent && isFocus && <div className="panvas-layer-toolbar panvas-pdf-fullpage-exit"><NotebookWorkspaceControls focusOnly /></div>}
       {!useToolDock && notPresent && isFocus && (
-        <div className="panvas-pdf-fullpage-controls panvas-layer-toolbar panvas-floating-surface">
+        <div
+          className="panvas-pdf-fullpage-controls panvas-layer-toolbar panvas-floating-surface"
+          style={{ left: 'max(12px, env(safe-area-inset-left))', right: 'auto' }}
+        >
           <button type="button" aria-label="PDF pages" className="panvas-icon-control" onClick={toggleSidebar}><PanelLeftOpen size={18} /></button>
           <span className="panvas-pdf-header-fit-btn">{currentOrderIndex + 1} / {numPages}</span>
           <button type="button" aria-label="Open page and view inspector" className="panvas-icon-control" onClick={togglePropertiesPanel}><PanelRight size={18} /></button>
-          <NotebookWorkspaceControls focusOnly embedded />
         </div>
       )}
       {useToolDock && mobileControlsOpen && (
@@ -1331,13 +1352,15 @@ export interface BottomNavigationProps {
   workspaceId?: string | null;
   onToggleBookmark?: () => void;
   onCollapse?: () => void;
+  onToggleFullscreen?: () => void;
+  isFullscreen?: boolean;
   variant?: 'footer' | 'sheet';
   containerWidth?: number;
 }
 
 export function BottomNavigation({
   page, totalPages, onPageChange, engine, zoom, onZoom, onFitWidth, onFitPage, onExport, isExporting,
-  onConvertToNotebook, documentId, currentPage, workspaceId, onToggleBookmark, onCollapse, variant = 'footer',
+  onConvertToNotebook, documentId, currentPage, workspaceId, onToggleBookmark, onCollapse, onToggleFullscreen, isFullscreen = false, variant = 'footer',
   containerWidth,
 }: BottomNavigationProps) {
   const total = totalPages > 0 ? totalPages : 1;
@@ -1504,6 +1527,19 @@ export function BottomNavigation({
               <Download size={14} />
               {!isCompactLabels && <span>Export</span>}
             </button>
+            {onToggleFullscreen && !isFullscreen && (
+              <button
+                type="button"
+                onClick={onToggleFullscreen}
+                aria-pressed={false}
+                data-testid="pdf-footer-fullscreen-button"
+                className={iconButtonClass}
+                aria-label="Enter Fullscreen"
+                title="Enter Fullscreen"
+              >
+                <Maximize2 size={14} />
+              </button>
+            )}
             {onCollapse && (
               <>
                 <span className="panvas-pdf-divider" aria-hidden="true" />
@@ -1547,6 +1583,11 @@ export function BottomNavigation({
                 <button type="button" role="menuitem" disabled={isExporting} onClick={() => { setMoreOpen(false); onExport(); }} className="panvas-pdf-more-item">
                   <Download size={14} /><span>Export annotated PDF</span>
                 </button>
+                {onToggleFullscreen && !isFullscreen && (
+                  <button type="button" role="menuitem" onClick={() => { setMoreOpen(false); onToggleFullscreen(); }} className="panvas-pdf-more-item">
+                    <Maximize2 size={14} /><span>Enter Fullscreen</span>
+                  </button>
+                )}
                 {onCollapse && (
                   <button type="button" role="menuitem" onClick={() => { setMoreOpen(false); onCollapse(); }} className="panvas-pdf-more-item">
                     <ChevronDown size={14} /><span>Collapse controls</span>

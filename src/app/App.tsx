@@ -60,6 +60,15 @@ const PptxSlideWorkspace = React.lazy(() => import('@/components/slides/PptxSlid
 const DocxDocumentWorkspace = React.lazy(() => import('@/components/office/DocxDocumentWorkspace').then(({ DocxDocumentWorkspace }) => ({ default: DocxDocumentWorkspace })));
 const OneNoteImportHost = React.lazy(() => import('@/components/import/OneNoteImportHost').then(({ OneNoteImportHost }) => ({ default: OneNoteImportHost })));
 const OfficeActionHost = React.lazy(() => import('@/components/office/OfficeActionHost').then(({ OfficeActionHost }) => ({ default: OfficeActionHost })));
+const FlashcardsHost = React.lazy(() =>
+  import('@/components/flashcards/FlashcardsHost').then((m) => ({
+    default: (m as { default?: React.ComponentType; FlashcardsHost?: React.ComponentType }).default
+      ?? (m as { FlashcardsHost: React.ComponentType }).FlashcardsHost,
+  })),
+);
+const VideoPlayerHost = React.lazy(() =>
+  import('@/components/video/VideoPlayerHost').then(({ VideoPlayerHost }) => ({ default: VideoPlayerHost })),
+);
 
 function LibraryWorkspace() {
   return (
@@ -293,6 +302,8 @@ export function App() {
       <React.Suspense fallback={null}>
         <OneNoteImportHost />
         <OfficeActionHost />
+        <FlashcardsHost />
+        <VideoPlayerHost />
       </React.Suspense>
       <CreateDialog />
       <ContextMenu />

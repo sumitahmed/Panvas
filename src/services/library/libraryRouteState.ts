@@ -40,6 +40,8 @@ export function readLastLibraryView(): LibraryView {
       || stored === 'favorites'
       || stored === 'library'
       || stored === 'study'
+      || stored === 'flashcards'
+      || stored === 'videos'
       || stored === 'trash'
       || stored === 'cloud'
     ) {

@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
-import { Archive, ArrowLeft, BarChart3, BookMarked, BookOpen, BriefcaseBusiness, ChevronDown, Clock3, Cloud, Download, FileEdit, FileSpreadsheet, FileText, Folder, FolderOpen, FolderTree, Grid2X2, List, Palette, Plus, Presentation, RotateCcw, Search, Star, Trash2, Upload, X, type LucideIcon } from 'lucide-react';
+import { Archive, ArrowLeft, BarChart3, BookMarked, BookOpen, BriefcaseBusiness, ChevronDown, Clock3, Cloud, Download, FileEdit, FileSpreadsheet, FileText, Folder, FolderOpen, FolderTree, Grid2X2, Layers, List, Palette, Plus, Presentation, RotateCcw, Search, Star, Trash2, Upload, Video, X, type LucideIcon } from 'lucide-react';
 import { useLocation } from 'wouter';
 import { useWorkspaceStore } from '@/stores/workspaceStore';
 import { useUIStore } from '@/stores/uiStore';
@@ -30,6 +30,13 @@ const NotebookCoverPicker = lazy(() =>
   import('./NotebookCoverPicker').then(module => ({ default: module.NotebookCoverPicker })),
 );
 const StudyStatsDashboard = lazy(() => import('./StudyStatsDashboard'));
+const FlashcardsDashboard = lazy(() =>
+  import('@/components/flashcards/FlashcardsDashboard').then(m => ({
+    default: (m as { default?: React.ComponentType; FlashcardsDashboard?: React.ComponentType }).default
+      ?? (m as { FlashcardsDashboard: React.ComponentType }).FlashcardsDashboard,
+  })),
+);
+const VideoLibraryView = lazy(() => import('@/components/video/VideoLibraryView'));
 const ConvertPdfToNotebookModal = lazy(() => import('@/components/pdf/ConvertPdfToNotebookModal'));
 
 const VIEW_MODE_STORAGE_KEY = 'panvas.library.viewMode';
@@ -56,6 +63,8 @@ const VIEWS: Array<{ id: LibraryView; label: string; icon: LucideIcon; sub: stri
   { id: 'favorites', label: 'Favorites', icon: Star, sub: 'Starred workspace items.', sec: 'Favorites', emptyT: 'No favorites yet', emptyD: 'Star items to pin them here.' },
   { id: 'library', label: 'Library', icon: FolderOpen, sub: 'Notebooks, canvases, PDFs, folders.', sec: 'All files', emptyT: 'No matching items', emptyD: 'Adjust search, folder, tags, or filters.' },
   { id: 'study', label: 'Study & Stats', icon: BarChart3, sub: 'Focus vs. break analytics, daily subject goals, and study reminders.', sec: 'Study & Stats', emptyT: '', emptyD: '' },
+  { id: 'flashcards', label: 'Flashcards', icon: Layers, sub: 'Spaced repetition decks, SM-2 review queues, and source-linked active recall.', sec: 'Flashcards', emptyT: '', emptyD: '' },
+  { id: 'videos', label: 'Videos', icon: Video, sub: 'Local lecture recordings and YouTube embeds with timestamped notes.', sec: 'Lecture Videos', emptyT: '', emptyD: '' },
   { id: 'trash', label: 'Trash', icon: Trash2, sub: 'Deleted items ready to restore.', sec: 'Deleted items', emptyT: 'Trash is empty', emptyD: 'Deleted items appear here.' },
   { id: 'cloud', label: 'Cloud Sync', icon: Cloud, sub: '', sec: '', emptyT: '', emptyD: '' },
 ];
@@ -105,6 +114,7 @@ export function LibraryWorkspace() {
   } | null>(null);
   const [isCreateMenuOpen, setIsCreateMenuOpen] = useState(false);
   const [studyPendingCount, setStudyPendingCount] = useState(0);
+  const [flashcardsDueCount, setFlashcardsDueCount] = useState(0);
   const [slideDecks, setSlideDecks] = useState<PptxDeckData[]>([]);
   const [wordDocs, setWordDocs] = useState<WordDocumentData[]>([]);
   const [parentNotebookId, setParentNotebookId] = useState<string | null>(null);
@@ -169,6 +179,29 @@ export function LibraryWorkspace() {
       unsub();
     };
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    let unsub: (() => void) | null = null;
+    void import('@/services/flashcardsService')
+      .then((mod) => {
+        if (!active) return;
+        const refreshDue = () => {
+          void mod.getDueFlashcardCount(store.activeWorkspaceId ?? undefined)
+            .then((count) => {
+              if (active) setFlashcardsDueCount(count);
+            })
+            .catch(() => {});
+        };
+        refreshDue();
+        unsub = mod.subscribeFlashcards(refreshDue);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      unsub?.();
+    };
+  }, [store.activeWorkspaceId]);
 
   useEffect(() => {
     const handleSetView = (e: Event) => {
@@ -517,6 +550,14 @@ export function LibraryWorkspace() {
                   {studyPendingCount}
                 </span>
               )}
+              {item.id === 'flashcards' && flashcardsDueCount > 0 && (
+                <span
+                  aria-label={`${flashcardsDueCount} flashcards due`}
+                  className="ml-auto rounded-full border border-panvas-accent-blue/30 bg-panvas-accent-blue/10 px-1.5 py-0 font-mono text-[10px] font-medium tabular-nums text-panvas-accent-blue"
+                >
+                  {flashcardsDueCount}
+                </span>
+              )}
             </button>
           );
         })}
@@ -621,6 +662,31 @@ export function LibraryWorkspace() {
                   <span className="panvas-lw-mic"><FileSpreadsheet size={15} /></span>
                   <span className="min-w-0"><span className="panvas-lw-mt">Import Word / PowerPoint</span><span className="panvas-lw-md">.docx &amp; .pptx files</span></span>
                 </button>
+                <div className="my-1 border-t border-panvas-border-subtle" role="separator" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setIsCreateMenuOpen(false);
+                    window.dispatchEvent(new CustomEvent('panvas:create-flashcard', { detail: { notebookId: parentNotebookId ?? undefined } }));
+                  }}
+                  className="panvas-menu-item items-start"
+                >
+                  <span className="panvas-lw-mic"><Layers size={15} /></span>
+                  <span className="min-w-0"><span className="panvas-lw-mt">New Flashcard</span><span className="panvas-lw-md">Active-recall SM-2 card</span></span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setIsCreateMenuOpen(false);
+                    window.dispatchEvent(new CustomEvent('panvas:open-video-player', { detail: { mode: 'add-modal', notebookId: parentNotebookId ?? undefined } }));
+                  }}
+                  className="panvas-menu-item items-start"
+                >
+                  <span className="panvas-lw-mic"><Video size={15} /></span>
+                  <span className="min-w-0"><span className="panvas-lw-mt">Add Lecture Video</span><span className="panvas-lw-md">Local video or YouTube</span></span>
+                </button>
               </div>}
             </div>
           </div>
@@ -655,6 +721,26 @@ export function LibraryWorkspace() {
           }
         >
           <StudyStatsDashboard />
+        </Suspense>
+      ) : view === 'flashcards' ? (
+        <Suspense
+          fallback={
+            <div className="mt-4 rounded-xl border border-panvas-border-subtle bg-panvas-bg-elevated p-6 text-center text-xs text-panvas-text-tertiary">
+              Loading Flashcards…
+            </div>
+          }
+        >
+          <FlashcardsDashboard />
+        </Suspense>
+      ) : view === 'videos' ? (
+        <Suspense
+          fallback={
+            <div className="mt-4 rounded-xl border border-panvas-border-subtle bg-panvas-bg-elevated p-6 text-center text-xs text-panvas-text-tertiary">
+              Loading Lecture Videos…
+            </div>
+          }
+        >
+          <VideoLibraryView />
         </Suspense>
       ) : (
         <>

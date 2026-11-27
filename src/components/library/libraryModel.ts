@@ -34,7 +34,7 @@ export type LibraryFile = {
   originPath?: string;
 };
 
-export type LibraryView = 'library' | 'study' | 'recent' | 'favorites' | 'trash' | 'cloud';
+export type LibraryView = 'library' | 'study' | 'flashcards' | 'videos' | 'recent' | 'favorites' | 'trash' | 'cloud';
 export type LibraryFilter = 'all' | 'notebook' | 'document' | 'canvas' | 'pdf' | 'presentation';
 export type LibrarySort = 'name-asc' | 'modified-desc' | 'modified-asc' | 'type-asc';
 

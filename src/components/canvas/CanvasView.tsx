@@ -3,10 +3,13 @@
 // ============================================
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Minimize2 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { useCanvasStore } from '@/stores/canvasStore';
+import { useLayoutStore } from '@/stores/layoutStore';
 import { useWorkspaceStore } from '@/stores/workspaceStore';
 import { useUIStore } from '@/stores/uiStore';
+import { enterPrimaryWorkspaceFullscreen, exitFullscreenSession } from '@/components/workspace/workspaceFullscreenActions';
 import { CanvasOverlay } from './CanvasOverlay';
 import { CanvasToolbar } from './CanvasToolbar';
 import { CanvasLibraryDrawer } from './CanvasLibraryDrawer';
@@ -613,8 +616,15 @@ export function CanvasView() {
   const handleToggleFullscreen = useCallback(async () => {
     const host = canvasContainerRef.current?.parentElement;
     if (!host) return;
-    if (document.fullscreenElement) await document.exitFullscreen();
-    else await host.requestFullscreen();
+    if (document.fullscreenElement) {
+      exitFullscreenSession();
+      return;
+    }
+    const layout = useLayoutStore.getState();
+    if (layout.paneLayout === 'vertical-split' || layout.paneLayout === 'horizontal-split') {
+      enterPrimaryWorkspaceFullscreen('/app');
+    }
+    await host.requestFullscreen();
   }, []);
 
   const handleToggleDrawToShape = useCallback(() => {
@@ -846,6 +856,19 @@ export function CanvasView() {
       }}
     >
       {/* Custom Panvas Toolbar */}
+      {isFullscreen && (
+        <button
+          type="button"
+          data-testid="canvas-exit-fullscreen-pill"
+          onClick={() => exitFullscreenSession()}
+          aria-label="Exit Fullscreen"
+          title="Exit Fullscreen (Esc)"
+          className="panvas-layer-sheet fixed right-3 top-3 z-50 inline-flex h-8 items-center gap-1.5 rounded-full border border-panvas-border-default bg-panvas-bg-elevated/95 px-3 text-xs font-medium text-panvas-text-primary shadow-floating backdrop-blur-md transition-colors hover:bg-panvas-bg-hover active:scale-[0.97] motion-reduce:active:scale-100 focus-ring"
+        >
+          <Minimize2 size={13} className="shrink-0 text-panvas-text-secondary" aria-hidden="true" />
+          <span>Exit Fullscreen</span>
+        </button>
+      )}
       {excalidrawAPI && (
         <CanvasToolbar
           libraryManagerOpen={libraryManagerOpen}

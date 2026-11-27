@@ -408,3 +408,60 @@ test('PdfWorkspace removes overlapping bottom floating pill and uses docked non-
   assert.match(pageRendererSrc, /canvas\.width = 0;\s*\n\s*canvas\.height = 0;/);
   assert.match(pageRendererSrc, /loadedPage\?\.cleanup\?\.\(\)/);
 });
+
+test('Split View PDF+Notebook -> promote secondary fullscreen -> Exit Fullscreen restores Split View with zero errors', async () => {
+  setupBrowserGlobalsForTest();
+  const prevLocation = (globalThis as { location?: unknown }).location;
+  (globalThis as { location?: unknown }).location = { pathname: '/app', search: '', hash: '' };
+  try {
+    const server = await getTestServer();
+    const [{ useLayoutStore }, { NotebookWorkspaceControls }, { isAnyWorkspaceFullscreen }] = await Promise.all([
+      server.ssrLoadModule('/src/stores/layoutStore.ts'),
+      server.ssrLoadModule('/src/components/notebook/NotebookWorkspaceControls.tsx'),
+      server.ssrLoadModule('/src/lib/splitScreenState.ts'),
+    ]);
+
+    // 1. Start in PDF (primary) + Notebook (secondary) vertical split at 0.42 ratio
+    useLayoutStore.setState({
+      notebookModeLevel: 0,
+      workspaceViewMode: 'edit',
+      paneLayout: 'vertical-split',
+      splitRatio: 0.42,
+      secondaryTarget: { kind: 'notebook-page', id: 'nb-page-81', title: '81. Search in Rotated Sorted Array II' },
+      secondaryPageId: 'nb-page-81',
+      hasExplicitReferenceSelection: true,
+      splitFullscreenSnapshot: null,
+      isBrowserFullscreen: false,
+    });
+
+    assert.equal(isAnyWorkspaceFullscreen(useLayoutStore.getState()), false);
+    const beforeHtml = renderToStaticMarkup(
+      React.createElement(NotebookWorkspaceControls, { focusOnly: true, embedded: true }),
+    );
+    assert.match(beforeHtml, /Enter Full Page View/);
+
+    // 2. Promote secondary notebook page to fullscreen
+    const snapshot = useLayoutStore.getState().maximizeSecondaryToFullscreen({
+      primaryPageId: 'pdf-resume-2',
+      primaryCanvasId: null,
+      primaryRoute: '/app',
+    });
+    assert.ok(snapshot, 'split fullscreen snapshot should be captured');
+    assert.equal(useLayoutStore.getState().notebookModeLevel, 2);
+    assert.equal(useLayoutStore.getState().paneLayout, 'single');
+    assert.equal(isAnyWorkspaceFullscreen(useLayoutStore.getState()), true);
+
+    // 3. Exit fullscreen and verify exact Split View restoration
+    const restored = useLayoutStore.getState().exitWorkspaceFullscreen();
+    assert.equal(restored?.primaryPageId, 'pdf-resume-2');
+    assert.equal(useLayoutStore.getState().notebookModeLevel, 0);
+    assert.equal(useLayoutStore.getState().paneLayout, 'vertical-split');
+    assert.equal(useLayoutStore.getState().splitRatio, 0.42);
+    assert.equal(useLayoutStore.getState().secondaryTarget?.id, 'nb-page-81');
+    assert.equal(useLayoutStore.getState().splitFullscreenSnapshot, null);
+    assert.equal(isAnyWorkspaceFullscreen(useLayoutStore.getState()), false);
+  } finally {
+    if (prevLocation === undefined) delete (globalThis as { location?: unknown }).location;
+    else (globalThis as { location?: unknown }).location = prevLocation;
+  }
+});
