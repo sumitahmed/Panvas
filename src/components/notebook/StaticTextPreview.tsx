@@ -6,7 +6,7 @@ import type { TextObject } from './engine/drawingTypes';
 import type { NotebookEngine } from './engine/NotebookEngine';
 import { renderNotebookStaticHtml } from './notebookStaticHtml';
 import { hydrateAssetImages } from './notebookAssetImage';
-import { isHandwritingTextObject, textObjectStyle } from './textTypography';
+import { isHandwritingTextObject, isOneNoteTextObject, textObjectStyle } from './textTypography';
 import { preloadObjectFontStylesheets } from './textFonts';
 import { stickyPaperStyle, getStickyNoteColor, getStickyNoteOpacity, getStickyNoteShape, getShapeBorderRadius, hexToRgba, isStickyNote } from './stickyNotes';
 import { gate0Profiler } from '@/dev/gate0Profiler';
@@ -115,6 +115,7 @@ export const StaticTextPreview: React.FC<{
   }, [engine, isMathObject, object, object.id, object.metadata?.latex, object.metadata?.userResized, object.x, object.y, object.width, object.height, html, scale]);
 
   const handwritingText = isHandwritingTextObject(object) && !isSticky;
+  const oneNoteText = isOneNoteTextObject(object) && !isSticky;
   const stickyColor = getStickyNoteColor(object);
   const stickyOpacity = getStickyNoteOpacity(object);
   const stickyShape = getStickyNoteShape(object);
@@ -197,7 +198,7 @@ export const StaticTextPreview: React.FC<{
         ref={textRef}
         data-panvas-dark-paper={paperIsDark ? 'true' : undefined}
         dangerouslySetInnerHTML={{ __html: html }}
-        className={`panvas-document-text tiptap ProseMirror outline-none ${handwritingText ? 'panvas-h2t-text' : `prose prose-neutral max-w-none prose-sm ${isSticky ? 'p-0' : 'p-1'}`}`}
+        className={`panvas-document-text tiptap ProseMirror outline-none ${handwritingText ? 'panvas-h2t-text' : oneNoteText ? 'prose prose-neutral max-w-none panvas-onenote-text' : `prose prose-neutral max-w-none prose-sm ${isSticky ? 'p-0' : 'p-1'}`}`}
         style={{ wordBreak: 'break-word', whiteSpace: 'pre-wrap', overflowWrap: 'break-word', ...(isSticky ? { height: '100%', overflow: 'hidden', padding: stickyShape === 'star' ? '34% 24% 20%' : ['circle', 'oval'].includes(stickyShape) ? '20% 18%' : '14px 16px' } : {}) }}
       />
     </div>

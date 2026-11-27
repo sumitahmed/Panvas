@@ -495,8 +495,8 @@ export class ViewportManager {
   ): boolean {
     this.updateDevicePixelRatio();
     const backingScale = this.getCanvasBackingScale(currentZoomScale, cssWidth, cssHeight, maxPixels);
-    const targetWidth = Math.max(1, Math.floor(cssWidth * backingScale));
-    const targetHeight = Math.max(1, Math.floor(cssHeight * backingScale));
+    const targetWidth = Math.max(1, Math.min(MAX_CANVAS_DIMENSION, Math.floor(cssWidth * backingScale)));
+    const targetHeight = Math.max(1, Math.min(MAX_CANVAS_DIMENSION, Math.floor(cssHeight * backingScale)));
     const prev = this.canvasBackingSignatures.get(canvas);
     return Boolean(
       prev
@@ -528,8 +528,8 @@ export class ViewportManager {
   ): CanvasRenderingContext2D | null {
     this.updateDevicePixelRatio();
     const backingScale = this.getCanvasBackingScale(currentZoomScale, cssWidth, cssHeight, maxPixels);
-    const targetWidth = Math.max(1, Math.floor(cssWidth * backingScale));
-    const targetHeight = Math.max(1, Math.floor(cssHeight * backingScale));
+    const targetWidth = Math.max(1, Math.min(MAX_CANVAS_DIMENSION, Math.floor(cssWidth * backingScale)));
+    const targetHeight = Math.max(1, Math.min(MAX_CANVAS_DIMENSION, Math.floor(cssHeight * backingScale)));
 
     const dimsChanged = canvas.width !== targetWidth || canvas.height !== targetHeight;
     if (dimsChanged) {

@@ -1,6 +1,6 @@
 import { StaticTextPreview } from './StaticTextPreview';
 import { stickyPaperStyle } from './stickyNotes';
-import { isHandwritingTextObject, textObjectStyle } from './textTypography';
+import { isHandwritingTextObject, isOneNoteTextObject, textObjectStyle } from './textTypography';
 import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { EditorContent, useEditor, type Editor } from '@tiptap/react';
 import { preloadObjectFontStylesheets } from './textFonts';
@@ -114,6 +114,7 @@ const FloatingTextEditorComponent: React.FC<FloatingTextEditorProps> = ({
   const isMathObject = object.metadata?.generatedFrom === 'handwriting-math'
     || (Array.isArray(object.content?.content) && object.content.content.length === 1 && object.content.content[0]?.type === 'blockMath');
   const handwritingText = isHandwritingTextObject(object) && !stickyNote;
+  const oneNoteText = isOneNoteTextObject(object) && !stickyNote;
   const [stickyStylePanel, setStickyStylePanel] = useState<'color' | 'shape' | null>(null);
   const minBoxWidth = stickyNote ? STICKY_NOTE_RESIZE_MIN : (isMathObject ? 88 : 160);
   const textWidth = Math.max(minBoxWidth, object.width ?? 0);
@@ -972,7 +973,7 @@ const FloatingTextEditorComponent: React.FC<FloatingTextEditorProps> = ({
       >
         <EditorContent
           editor={editor}
-          className={`outline-none ${handwritingText ? 'panvas-h2t-text' : `prose prose-neutral max-w-none prose-sm ${stickyNote ? 'p-0' : 'p-1'}`}`}
+          className={`outline-none ${handwritingText ? 'panvas-h2t-text' : oneNoteText ? 'prose prose-neutral max-w-none panvas-onenote-text' : `prose prose-neutral max-w-none prose-sm ${stickyNote ? 'p-0' : 'p-1'}`}`}
           style={{ wordBreak: 'break-word', whiteSpace: 'pre-wrap', overflowWrap: 'break-word', ...(stickyNote ? { height: '100%', overflow: 'auto', padding: stickyShape === 'star' ? '34% 24% 20%' : ['circle', 'oval'].includes(stickyShape) ? '20% 18%' : '14px 16px' } : {}) }}
         />
 

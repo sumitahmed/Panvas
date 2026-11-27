@@ -14,7 +14,9 @@ export interface TrashRecord {
   workspaceId?: string | null;
   parentId?: string | null;
   folderId?: string | null;
+  parentNotebookId?: string | null;
   notebookId?: string | null;
+  parentSectionId?: string | null;
   sectionId?: string | null;
 }
 
@@ -107,12 +109,39 @@ export function getTrashRoots(data: TrashWorkspaceData): TrashRootData {
 
   const notebookHiddenByAncestor = (notebook: TrashRecord): boolean => {
     if (notebook.workspaceId && isDeleted(workspaceById.get(notebook.workspaceId))) return true;
-    if (!notebook.folderId) return false;
-    const folder = folderById.get(notebook.folderId);
-    return Boolean(folder && (isDeleted(folder) || deletedFolderAncestor(folder)));
+    if (notebook.folderId) {
+      const folder = folderById.get(notebook.folderId);
+      if (folder && (isDeleted(folder) || deletedFolderAncestor(folder))) return true;
+    }
+    const visited = new Set<string>([notebook.id]);
+    let parentId = notebook.parentNotebookId ?? null;
+    while (parentId && !visited.has(parentId)) {
+      visited.add(parentId);
+      const parent = notebookById.get(parentId);
+      if (!parent) break;
+      if (isDeleted(parent)) return true;
+      if (parent.workspaceId && isDeleted(workspaceById.get(parent.workspaceId))) return true;
+      if (parent.folderId) {
+        const folder = folderById.get(parent.folderId);
+        if (folder && (isDeleted(folder) || deletedFolderAncestor(folder))) return true;
+      }
+      parentId = parent.parentNotebookId ?? null;
+    }
+    return false;
   };
 
   const sectionHiddenByAncestor = (section: TrashRecord): boolean => {
+    const visited = new Set<string>([section.id]);
+    let parentId = section.parentSectionId ?? null;
+    while (parentId && !visited.has(parentId)) {
+      visited.add(parentId);
+      const parent = sectionById.get(parentId);
+      if (!parent) break;
+      if (isDeleted(parent)) return true;
+      const parentNotebook = notebookById.get(parent.notebookId ?? '');
+      if (parentNotebook && (isDeleted(parentNotebook) || notebookHiddenByAncestor(parentNotebook))) return true;
+      parentId = parent.parentSectionId ?? null;
+    }
     const notebook = notebookById.get(section.notebookId ?? '');
     return Boolean(notebook && (isDeleted(notebook) || notebookHiddenByAncestor(notebook)));
   };

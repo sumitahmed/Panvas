@@ -91,6 +91,8 @@ export interface Notebook {
   id: string;
   workspaceId: string;
   folderId: string | null;
+  /** Optional parent notebook ID for nested project hierarchy. Null/undefined = root notebook. */
+  parentNotebookId?: string | null;
   name: string;
   createdAt: number;
   updatedAt: number;
@@ -111,6 +113,8 @@ export interface Notebook {
 export interface NotebookSection {
   id: string;
   notebookId: string;
+  /** Optional parent section ID within the same notebook. Null/undefined = root section. */
+  parentSectionId?: string | null;
   name: string;
   createdAt: number;
   updatedAt: number;

@@ -270,6 +270,9 @@ export function resolvePageProperties(
     ? { ...defaults, ...page.pagePropertyOverrides }
     : { ...defaults, ...(legacyProperties ?? {}) };
   if ((properties.pageSize === 'Infinite' || properties.layoutMode === 'document') && Number.isFinite(legacyProperties?.layoutExtent) && legacyProperties!.layoutExtent! >= 0) properties.layoutExtent = legacyProperties!.layoutExtent;
+  if (properties.pageSize === 'Infinite' && properties.infiniteWidth === undefined && Number.isFinite(legacyProperties?.infiniteWidth) && legacyProperties!.infiniteWidth! > 0) {
+    properties.infiniteWidth = legacyProperties!.infiniteWidth;
+  }
   return properties;
 }
 

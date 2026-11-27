@@ -23,6 +23,10 @@ export function isHandwritingTextObject(object: TextObject): boolean {
   return object.metadata?.generatedFrom === 'handwriting-recognition';
 }
 
+export function isOneNoteTextObject(object: TextObject): boolean {
+  return object.metadata?.importedFrom === 'onenote';
+}
+
 function firstTextFont(content: any): string | undefined {
   if (!content || typeof content !== 'object') return undefined;
   const family = content.marks?.find((mark: any) => mark.type === 'textStyle')?.attrs?.fontFamily;

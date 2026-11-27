@@ -104,9 +104,17 @@ export class DrawingEngine {
   private renderedSurfaceActiveLayerId: unknown = null;
   private renderedSurfaceVersion: unknown = null;
   private renderedSurfaceRevision: unknown = null;
+  private renderedSurfaceOriginX = 0;
+  private renderedSurfaceOriginY = 0;
+  private renderedSurfaceCssWidth = 0;
+  private renderedSurfaceCssHeight = 0;
   private pendingPaintKey: unknown = null;
   private pendingPaintObjects: unknown = null;
   private pendingPaintRevision: unknown = null;
+  private pendingPaintOriginX = 0;
+  private pendingPaintOriginY = 0;
+  private pendingPaintCssWidth = 0;
+  private pendingPaintCssHeight = 0;
   /** Page-owned static previews coalesce every setup redraw into one microtask. */
   private coalesceRedraws = false;
   private redrawScheduled = false;
@@ -756,7 +764,7 @@ export class DrawingEngine {
     this.configuredHeight = cssHeight;
     this.configuredOriginX = origin.x;
     this.configuredOriginY = origin.y;
-    this.invalidateRenderedSurface();
+    this.invalidateRenderedSurface(true);
     this.ctx = this.configureBaseCanvas(canvas, cssWidth, cssHeight);
     // Any deferred mount must not copy pixels into a different backing surface.
     this.notifySurfaceChange(false);
@@ -809,7 +817,7 @@ export class DrawingEngine {
     this.configuredHeight = 0;
     this.configuredOriginX = 0;
     this.configuredOriginY = 0;
-    this.invalidateRenderedSurface();
+    this.invalidateRenderedSurface(true);
     this.cancelDeferredSurfaceAdoption();
     this.pendingSurfaceSource = null;
     this.pendingSurfaceKey = null;
@@ -877,9 +885,18 @@ export class DrawingEngine {
     this.renderedSurfaceActiveLayerId = data?.activeLayerId ?? null;
     this.renderedSurfaceVersion = data?.version ?? null;
     this.renderedSurfaceRevision = data?.drawingRevision ?? data?.revision ?? null;
+    const origin = this.viewport.getRenderWindowOrigin();
+    this.renderedSurfaceOriginX = origin.x;
+    this.renderedSurfaceOriginY = origin.y;
+    this.renderedSurfaceCssWidth = this.canvasCssWidth;
+    this.renderedSurfaceCssHeight = this.canvasCssHeight;
     this.pendingPaintKey = null;
     this.pendingPaintObjects = null;
     this.pendingPaintRevision = null;
+    this.pendingPaintOriginX = 0;
+    this.pendingPaintOriginY = 0;
+    this.pendingPaintCssWidth = 0;
+    this.pendingPaintCssHeight = 0;
     this.notifySurfaceChange(true);
   }
 
@@ -922,21 +939,40 @@ export class DrawingEngine {
     this.redraw();
   }
 
-  private invalidateRenderedSurface(): void {
+  private invalidateRenderedSurface(clearCompletion = false): void {
     this.renderedSurfaceKey = null;
     this.renderedSurfaceObjects = null;
     this.renderedSurfaceLayers = null;
     this.renderedSurfaceActiveLayerId = null;
     this.renderedSurfaceVersion = null;
     this.renderedSurfaceRevision = null;
+    this.renderedSurfaceOriginX = 0;
+    this.renderedSurfaceOriginY = 0;
+    this.renderedSurfaceCssWidth = 0;
+    this.renderedSurfaceCssHeight = 0;
     this.pendingPaintKey = null;
     this.pendingPaintObjects = null;
     this.pendingPaintRevision = null;
-    this.redrawCompletion = null;
+    this.pendingPaintOriginX = 0;
+    this.pendingPaintOriginY = 0;
+    this.pendingPaintCssWidth = 0;
+    this.pendingPaintCssHeight = 0;
+    if (clearCompletion) {
+      this.redrawCompletion = null;
+    }
   }
 
   isSurfaceCurrent(key: unknown): boolean {
     if (this.canvas === null) return false;
+    const origin = this.viewport.getRenderWindowOrigin();
+    if (
+      this.renderedSurfaceOriginX !== origin.x
+      || this.renderedSurfaceOriginY !== origin.y
+      || this.renderedSurfaceCssWidth !== this.canvasCssWidth
+      || this.renderedSurfaceCssHeight !== this.canvasCssHeight
+    ) {
+      return false;
+    }
     if (this.renderedSurfaceKey === key) return true;
     // The renderer can hand the same content through different wrapper objects
     // (a live capture, a save snapshot, and a resolved cache entry). The pixels
@@ -977,6 +1013,11 @@ export class DrawingEngine {
     const d = data as any;
     this.pendingPaintObjects = d?.objects ?? null;
     this.pendingPaintRevision = d?.drawingRevision ?? d?.revision ?? null;
+    const origin = this.viewport.getRenderWindowOrigin();
+    this.pendingPaintOriginX = origin.x;
+    this.pendingPaintOriginY = origin.y;
+    this.pendingPaintCssWidth = this.canvasCssWidth;
+    this.pendingPaintCssHeight = this.canvasCssHeight;
     this.scheduleRedraw(() => {
       this.markSurfaceCurrent(data);
       onComplete?.();
@@ -985,6 +1026,15 @@ export class DrawingEngine {
 
   isSurfacePaintCurrent(key: unknown): boolean {
     if (!this.isSurfacePaintPending()) return false;
+    const origin = this.viewport.getRenderWindowOrigin();
+    if (
+      this.pendingPaintOriginX !== origin.x
+      || this.pendingPaintOriginY !== origin.y
+      || this.pendingPaintCssWidth !== this.canvasCssWidth
+      || this.pendingPaintCssHeight !== this.canvasCssHeight
+    ) {
+      return false;
+    }
     if (this.pendingPaintKey === key) return true;
     const data = key as any;
     if (!data) return false;
@@ -1045,6 +1095,10 @@ export class DrawingEngine {
     this.pendingPaintKey = null;
     this.pendingPaintObjects = null;
     this.pendingPaintRevision = null;
+    this.pendingPaintOriginX = 0;
+    this.pendingPaintOriginY = 0;
+    this.pendingPaintCssWidth = 0;
+    this.pendingPaintCssHeight = 0;
   }
 
   /**
@@ -1112,10 +1166,17 @@ export class DrawingEngine {
     const paintKey = this.pendingPaintKey;
     const paintObjects = this.pendingPaintObjects;
     const paintRevision = this.pendingPaintRevision;
+    const paintOrigin = this.viewport.getRenderWindowOrigin();
+    const paintCssWidth = this.canvasCssWidth;
+    const paintCssHeight = this.canvasCssHeight;
     this.invalidateRenderedSurface();
     this.pendingPaintKey = paintKey;
     this.pendingPaintObjects = paintObjects;
     this.pendingPaintRevision = paintRevision;
+    this.pendingPaintOriginX = paintOrigin.x;
+    this.pendingPaintOriginY = paintOrigin.y;
+    this.pendingPaintCssWidth = paintCssWidth;
+    this.pendingPaintCssHeight = paintCssHeight;
     this.redrawCompletion = completion;
     const token = ++this.progressivePaintToken;
     const mainCtx = this.ctx;

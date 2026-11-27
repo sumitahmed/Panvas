@@ -85,15 +85,31 @@ export function CreateDialog() {
       // Filesystem-safe names (Windows reserved device names like CON/LPT1,
       // illegal characters) are rejected here with a clean error before any
       // store or repository path runs. Valid names pass through unchanged.
-      const validated = validateEntityName(trimmed, current.title.toLowerCase());
+      const entityKindLabel = createDialogType === 'notebook' && createDialogParentType === 'notebook'
+        ? 'notebook'
+        : createDialogType === 'section' && createDialogParentType === 'section'
+          ? 'section'
+          : current.title.toLowerCase();
+      const validated = validateEntityName(trimmed, entityKindLabel);
       if (createDialogType === 'workspace') {
         await createWorkspace(validated);
       } else if (createDialogType === 'folder') {
         await createFolder(createDialogParentId, validated);
       } else if (createDialogType === 'notebook') {
-        await createNotebook(createDialogParentId, validated, cover, template);
+        if (createDialogParentType === 'notebook' && createDialogParentId) {
+          const parentNb = useWorkspaceStore.getState().notebooks.find(n => n.id === createDialogParentId);
+          await createNotebook(parentNb?.folderId ?? null, validated, cover, template, createDialogParentId);
+        } else {
+          await createNotebook(createDialogParentId, validated, cover, template);
+        }
       } else if (createDialogType === 'section' && createDialogParentId) {
-        await createNotebookSection(createDialogParentId, validated);
+        if (createDialogParentType === 'section') {
+          const parentSection = useWorkspaceStore.getState().notebookSections.find(s => s.id === createDialogParentId);
+          if (!parentSection) throw new Error('Parent section not found.');
+          await createNotebookSection(parentSection.notebookId, validated, parentSection.id);
+        } else {
+          await createNotebookSection(createDialogParentId, validated);
+        }
       } else if (createDialogType === 'page' && createDialogParentId) {
         const page = await createNotebookPage(createDialogParentId, validated, { layoutMode, pageSize });
         if (createDialogAfterPageId) {
@@ -125,8 +141,12 @@ export function CreateDialog() {
   const config = {
     workspace: { icon: <Briefcase size={18} className="text-panvas-accent-violet" />, title: 'New Workspace', description: 'Top-level space for items.', placeholder: 'Workspace name...' },
     folder: { icon: <Folder size={18} className="text-panvas-accent-amber" />, title: 'New Folder', description: 'Organize notebooks & canvases.', placeholder: 'Folder name...' },
-    notebook: { icon: <BookOpen size={18} className="text-panvas-accent-blue" />, title: 'New Notebook', description: 'Pages, sections, handwriting.', placeholder: 'Notebook name...' },
-    section: { icon: <ListTree size={18} className="text-panvas-accent-emerald" />, title: 'New Section', description: 'Add a notebook section.', placeholder: 'Section name...' },
+    notebook: createDialogParentType === 'notebook'
+      ? { icon: <BookOpen size={18} className="text-panvas-accent-blue" />, title: 'New Sub-Notebook', description: 'Nested inside the selected notebook.', placeholder: 'Sub-notebook name...' }
+      : { icon: <BookOpen size={18} className="text-panvas-accent-blue" />, title: 'New Notebook', description: 'Pages, sections, handwriting.', placeholder: 'Notebook name...' },
+    section: createDialogParentType === 'section'
+      ? { icon: <ListTree size={18} className="text-panvas-accent-emerald" />, title: 'New Sub-Section', description: 'Nested section inside the selected section.', placeholder: 'Sub-section name...' }
+      : { icon: <ListTree size={18} className="text-panvas-accent-emerald" />, title: 'New Section', description: 'Add a notebook section.', placeholder: 'Section name...' },
     page: { icon: <FileText size={18} className="text-panvas-accent-violet" />, title: 'New Page', description: 'Document sheets or Freeform.', placeholder: 'Page title...' },
     canvas: { icon: <FileText size={18} className="text-panvas-accent-blue" />, title: 'New Canvas', description: 'Infinite visual workspace.', placeholder: 'Canvas name...' },
   };

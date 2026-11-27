@@ -245,6 +245,8 @@ const NotebookPageViewComponent: React.FC<NotebookPageViewProps> = ({
     key: (!isFocused && !expandedSurface) ? currentWindowKey : '',
   }));
   const renderWindowRef = useRef<RenderWindowRect>(windowState.rect);
+  const windowStateKeyRef = useRef<string>(windowState.key);
+  windowStateKeyRef.current = windowState.key;
   const renderWindow = windowState.rect;
   const windowAligned = windowState.key === currentWindowKey;
 
@@ -293,7 +295,7 @@ const NotebookPageViewComponent: React.FC<NotebookPageViewProps> = ({
     let frame = 0;
     const update = (forceRebase = false) => {
       frame = 0;
-      if (notebookEngine.input.navigationGestures.active && windowState.key !== '') return;
+      if (notebookEngine.input.navigationGestures.active && windowStateKeyRef.current !== '') return;
       if (drawingGestureActiveRef.current && !isInfinite) return;
 
       let liveScale = notebookEngine.viewport.getState().scale || 1;
@@ -372,6 +374,10 @@ const NotebookPageViewComponent: React.FC<NotebookPageViewProps> = ({
       update(true);
     });
     scroller.addEventListener('scroll', schedule, { passive: true });
+    const resizeObserver = typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(() => schedule())
+      : null;
+    resizeObserver?.observe(scroller);
     update(true);
 
     let gestureFrame = 0;
@@ -398,6 +404,7 @@ const NotebookPageViewComponent: React.FC<NotebookPageViewProps> = ({
       if (gestureFrame) cancelAnimationFrame(gestureFrame);
       unsubscribeGesture();
       idle();
+      resizeObserver?.disconnect();
       scroller.removeEventListener('scroll', schedule);
     };
   }, [
@@ -459,9 +466,13 @@ const NotebookPageViewComponent: React.FC<NotebookPageViewProps> = ({
   const rasterTop = effectiveLive.top;
   const rasterWidth = effectiveLive.width;
   const rasterHeight = effectiveLive.height;
+  const staticRasterLeft = expandedSurface ? renderWindow.left : 0;
+  const staticRasterWidth = expandedSurface ? renderWindow.width : width;
   const staticRasterTop = expandedSurface ? renderWindow.top : 0;
   const staticRasterHeight = expandedSurface ? renderWindow.height : height;
-  const canvasStyle = expandedSurface ? { top: staticRasterTop - logicalBase, height: staticRasterHeight } : undefined;
+  const canvasStyle = expandedSurface
+    ? { left: staticRasterLeft, top: staticRasterTop - logicalBase, width: staticRasterWidth, height: staticRasterHeight }
+    : undefined;
   const liveCanvasStyle = (expandedSurface || effectiveLive.windowed)
     ? { left: rasterLeft, top: rasterTop - logicalBase, width: rasterWidth, height: rasterHeight }
     : undefined;
@@ -514,17 +525,17 @@ const NotebookPageViewComponent: React.FC<NotebookPageViewProps> = ({
       onImageManagerReady?.(page.id, engine.images, engine.drawing);
     }
     if (liveSceneReady) return;
-    const staticConfiguration = `${width}:${staticRasterHeight}:${inactiveRenderScale}:${pageGeometry.source.left}:${pageGeometry.source.top}`;
+    engine.viewport.setPageCoordinateTransform(0, width, height, pageGeometry.source.left, pageGeometry.source.top);
+    engine.viewport.setRenderWindowRect(
+      expandedSurface ? { left: staticRasterLeft, top: staticRasterTop, width: staticRasterWidth, height: staticRasterHeight } : null,
+    );
+    const staticConfiguration = `${staticRasterLeft}:${staticRasterTop}:${staticRasterWidth}:${staticRasterHeight}:${inactiveRenderScale}:${pageGeometry.source.left}:${pageGeometry.source.top}`;
     const canvasMatches = engine.drawing.getCanvasElement() === canvasRef.current;
     if (!canvasMatches || staticCanvasConfigurationRef.current !== staticConfiguration) {
       engine.drawing.setScaleMultiplier(Math.min(renderScale, MAX_INACTIVE_PAGE_RENDER_ZOOM));
-      engine.drawing.setCanvas(canvasRef.current, width, staticRasterHeight);
+      engine.drawing.setCanvas(canvasRef.current, staticRasterWidth, staticRasterHeight);
       staticCanvasConfigurationRef.current = staticConfiguration;
     }
-    engine.viewport.setPageCoordinateTransform(0, width, height, pageGeometry.source.left, pageGeometry.source.top);
-    engine.viewport.setRenderWindowRect(
-      expandedSurface ? { left: 0, top: staticRasterTop, width, height: staticRasterHeight } : null,
-    );
     // Page handoff already blitted the live pixels into this page-owned
     // surface. Reusing them avoids replaying the whole scene twice per
     // boundary (once for the outgoing preview, once for the incoming live
@@ -571,6 +582,8 @@ const NotebookPageViewComponent: React.FC<NotebookPageViewProps> = ({
     data?.activeLayerId,
     width,
     height,
+    staticRasterLeft,
+    staticRasterWidth,
     staticRasterTop,
     staticRasterHeight,
     expandedSurface,
@@ -918,6 +931,8 @@ const NotebookPageViewComponent: React.FC<NotebookPageViewProps> = ({
   const textZIndexFor = (layerId: string | undefined, layers: typeof staticLayers) => page.type !== 'pdf' && presentationDrawing
     ? 21 + Math.max(0, layers.findIndex(layer => layer.id === (layerId ?? DEFAULT_PAGE_LAYER_ID))) * 4
     : undefined;
+  const textObjectExtentHeight = (obj: TextObject) =>
+    obj.height ?? (typeof obj.metadata?.estimatedHeight === 'number' && Number.isFinite(obj.metadata.estimatedHeight) ? obj.metadata.estimatedHeight : 160);
 
   return (
     <div
@@ -946,16 +961,16 @@ const NotebookPageViewComponent: React.FC<NotebookPageViewProps> = ({
       >
         {/* This page-owned visual subtree survives every interaction handoff. */}
         <div data-stable-page-visual={page.id} style={{ visibility: liveSceneReady && page.type !== 'pdf' && liveSurfacePainted ? 'hidden' : 'visible' }}>
-        {staticDrawing && staticLayers.map((layer, order) => <LayerCanvas key={layer.id} drawing={staticDrawing} id={layer.id} width={width} height={staticRasterHeight} left={0} top={expandedSurface ? staticRasterTop - logicalBase : 0} scale={Math.min(renderScale, MAX_INACTIVE_PAGE_RENDER_ZOOM)} layerCount={Math.max(1, staticLayers.length)} order={order} />)}
+        {staticDrawing && staticLayers.map((layer, order) => <LayerCanvas key={layer.id} drawing={staticDrawing} id={layer.id} width={staticRasterWidth} height={staticRasterHeight} left={expandedSurface ? staticRasterLeft : 0} top={expandedSurface ? staticRasterTop - logicalBase : 0} scale={Math.min(renderScale, MAX_INACTIVE_PAGE_RENDER_ZOOM)} layerCount={Math.max(1, staticLayers.length)} order={order} />)}
         {/* Live text editors already render on focus; keep the static HTML
             hidden so the two copies never stack during a deferred ink handoff. */}
         <div style={{ visibility: liveSceneReady ? 'hidden' : 'visible' }}>
-          {staticTextObjects.filter(obj => !isDocumentBody(obj) && (!expandedSurface || (obj.y + pageGeometry.source.top + (obj.height ?? 160) > rasterTop && obj.y + pageGeometry.source.top < rasterTop + rasterHeight))).map(obj => isVoiceNoteObject(obj) ? <StaticVoiceNote key={obj.id} object={obj} note={data?.audioNotes?.find(note => note.id === obj.metadata.audioNoteId)} offset={textPageOffset}/> : (
+          {staticTextObjects.filter(obj => !isDocumentBody(obj) && (!expandedSurface || (obj.y + pageGeometry.source.top + textObjectExtentHeight(obj) > staticRasterTop && obj.y + pageGeometry.source.top < staticRasterTop + staticRasterHeight))).map(obj => isVoiceNoteObject(obj) ? <StaticVoiceNote key={obj.id} object={obj} note={data?.audioNotes?.find(note => note.id === obj.metadata.audioNoteId)} offset={textPageOffset}/> : (
             <StaticTextPreview key={obj.id} object={obj} scale={1} zIndex={textZIndexFor(obj.layerId, staticLayers)} offset={textPageOffset} paperColor={properties.paperColor} />
           ))}
         </div>
 
-        <canvas ref={canvasRef} data-committed-page-id={page.id} className="absolute inset-0 z-10 w-full h-full pointer-events-none"
+        <canvas ref={canvasRef} data-committed-page-id={page.id} className={`absolute ${canvasStyle ? '' : 'inset-0 w-full h-full '}z-10 pointer-events-none`}
           style={{ ...canvasStyle, filter: page.type === 'pdf' ? (fullDarkView && brightPdfPreview ? FULL_DARK_PDF_FILTER : 'none') : undefined }} />
         </div>
         {!data && <div role="status" className="absolute inset-0 flex items-center justify-center text-xs opacity-60">Loading page?</div>}
@@ -980,7 +995,7 @@ const NotebookPageViewComponent: React.FC<NotebookPageViewProps> = ({
         )}
         {/* Focused live TipTap editors only when selected or actively editing; idle text/math use StaticTextPreview */}
         {liveSceneReady && liveLayers.map((layer, order) => <LayerCanvas key={layer.id} drawing={notebookEngine.drawing} id={layer.id} width={rasterWidth} height={rasterHeight} left={rasterLeft} top={rasterTop - logicalBase} scale={effectiveLive.scale} layerCount={effectiveLive.layerCount} order={order} visible={liveSurfacePainted} ready={mountReady} />)}
-        {liveSceneReady && liveTextObjects.filter(obj => !isDocumentBody(obj) && (!expandedSurface || (obj.y + pageGeometry.source.top + (obj.height ?? 160) > rasterTop && obj.y + pageGeometry.source.top < rasterTop + rasterHeight))).map(obj => {
+        {liveSceneReady && liveTextObjects.filter(obj => !isDocumentBody(obj) && (!expandedSurface || (obj.y + pageGeometry.source.top + textObjectExtentHeight(obj) > rasterTop && obj.y + pageGeometry.source.top < rasterTop + rasterHeight))).map(obj => {
           const selectedTextSet = selectedTextKey ? new Set(selectedTextKey.split('|')) : null;
           const idleInteractiveMode: 'select' | 'text' | 'none' = (editable && (toolState.mode === 'select' || toolState.mode === 'text')) ? toolState.mode : 'none';
           if (isVoiceNoteObject(obj)) {

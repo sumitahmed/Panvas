@@ -6,6 +6,8 @@ import type { StudyBackupPayload } from '../../lib/studyStatsDb.ts';
 import { MAX_BACKUP_BYTES, collectBackupAssetReferences, collectBackupBlockIds, isBackupId, remapBackupReferences, validateBackupAssetManifest, type BackupAsset } from './backupAssets.ts';
 import { validateCustomTemplateRecord } from '../templates/customTemplateService.ts';
 import { validateStudyBackupPayload } from '../../lib/studyStatsAnalytics.ts';
+import { wouldCreateNotebookCycle, wouldCreateSectionCycle } from '../../lib/hierarchyTree.ts';
+import { getSlideDeckBackupAdapter, getWordDocBackupAdapter } from './backupExtensions.ts';
 
 export const BACKUP_VERSION = 2 as const;
 export const BACKUP_TYPE = 'panvas/workspace-backup' as const;
@@ -37,6 +39,8 @@ export interface WorkspaceBackup {
   annotationPayloads?: Record<string, BackupAnnotationPayload>;
   customPageTemplates?: CustomPageTemplateRecord[];
   studyData?: StudyBackupPayload;
+  slideDecks?: unknown[];
+  wordDocs?: unknown[];
 }
 
 export interface BackupExportResult {
@@ -64,6 +68,8 @@ export interface BackupSource {
   annotationPayloads?: Record<string, BackupAnnotationPayload>;
   customPageTemplates?: CustomPageTemplateRecord[];
   studyData?: StudyBackupPayload;
+  slideDecks?: unknown[];
+  wordDocs?: unknown[];
 }
 
 export interface BackupRemapOptions {
@@ -133,8 +139,30 @@ export function validateWorkspaceBackup(input: unknown): WorkspaceBackup {
   const notebookIds = new Set(notebooks.map(notebook => notebook.id));
   const sectionIds = new Set(sections.map(section => section.id));
   if (folders.some(folder => folder.workspaceId !== input.workspace.id || (folder.parentId !== null && !folderIds.has(folder.parentId)))) invalid('folder relationships are invalid');
-  if (notebooks.some(notebook => notebook.workspaceId !== input.workspace.id || (notebook.folderId !== null && !folderIds.has(notebook.folderId)))) invalid('notebook relationships are invalid');
-  if (sections.some(section => !notebookIds.has(section.notebookId))) invalid('section relationships are invalid');
+  for (const notebook of notebooks) {
+    if (notebook.workspaceId !== input.workspace.id || (notebook.folderId !== null && !folderIds.has(notebook.folderId))) {
+      invalid('notebook relationships are invalid');
+    }
+    if (notebook.parentNotebookId !== undefined && notebook.parentNotebookId !== null) {
+      if (typeof notebook.parentNotebookId !== 'string' || !notebookIds.has(notebook.parentNotebookId)
+        || wouldCreateNotebookCycle(notebook.id, notebook.parentNotebookId, notebooks)) {
+        invalid('notebook relationships are invalid');
+      }
+    }
+  }
+  for (const section of sections) {
+    if (!notebookIds.has(section.notebookId)) invalid('section relationships are invalid');
+    if (section.parentSectionId !== undefined && section.parentSectionId !== null) {
+      if (typeof section.parentSectionId !== 'string' || !sectionIds.has(section.parentSectionId)) {
+        invalid('section relationships are invalid');
+      }
+      const parentSection = sections.find(s => s.id === section.parentSectionId);
+      if (!parentSection || parentSection.notebookId !== section.notebookId
+        || wouldCreateSectionCycle(section.id, section.parentSectionId, sections)) {
+        invalid('section relationships are invalid');
+      }
+    }
+  }
   for (const page of pages) {
     const payload = pagePayloads[page.id];
     if (!payload || !Object.prototype.hasOwnProperty.call(payload, 'drawing') || !Object.prototype.hasOwnProperty.call(payload, 'content')) invalid(`page payload is missing for ${page.id}`);
@@ -190,6 +218,42 @@ export function validateWorkspaceBackup(input: unknown): WorkspaceBackup {
         }
       })();
 
+  const slideDeckAdapter = getSlideDeckBackupAdapter();
+  const slideDecks = input.slideDecks === undefined
+    ? undefined
+    : (() => {
+        if (!Array.isArray(input.slideDecks)) invalid('slideDecks must be an array');
+        if (slideDeckAdapter) {
+          try {
+            return slideDeckAdapter.validate(input.slideDecks);
+          } catch (error) {
+            invalid(error instanceof Error ? error.message : 'slideDecks is invalid');
+          }
+        }
+        for (const deck of input.slideDecks) {
+          if (!isRecord(deck)) invalid('slideDecks contains an invalid record');
+        }
+        return clone(input.slideDecks);
+      })();
+
+  const wordDocAdapter = getWordDocBackupAdapter();
+  const wordDocs = input.wordDocs === undefined
+    ? undefined
+    : (() => {
+        if (!Array.isArray(input.wordDocs)) invalid('wordDocs must be an array');
+        if (wordDocAdapter) {
+          try {
+            return wordDocAdapter.validate(input.wordDocs);
+          } catch (error) {
+            invalid(error instanceof Error ? error.message : 'wordDocs is invalid');
+          }
+        }
+        for (const doc of input.wordDocs) {
+          if (!isRecord(doc)) invalid('wordDocs contains an invalid record');
+        }
+        return clone(input.wordDocs);
+      })();
+
   const normalized: WorkspaceBackup = {
     header: {
       version: header.version,
@@ -209,6 +273,8 @@ export function validateWorkspaceBackup(input: unknown): WorkspaceBackup {
     annotationPayloads,
     ...(customPageTemplates ? { customPageTemplates } : {}),
     ...(studyData ? { studyData } : {}),
+    ...(slideDecks ? { slideDecks } : {}),
+    ...(wordDocs ? { wordDocs } : {}),
   };
   return clone(normalized);
 }
@@ -254,6 +320,8 @@ export function buildWorkspaceBackup(source: BackupSource, exportedAt = Date.now
     annotationPayloads: source.annotationPayloads ?? {},
     ...(source.customPageTemplates?.length ? { customPageTemplates: source.customPageTemplates } : {}),
     ...(source.studyData ? { studyData: source.studyData } : {}),
+    ...(source.slideDecks?.length ? { slideDecks: source.slideDecks } : {}),
+    ...(source.wordDocs?.length ? { wordDocs: source.wordDocs } : {}),
   } satisfies WorkspaceBackup;
   return validateWorkspaceBackup(backup);
 }
@@ -308,14 +376,30 @@ export function remapWorkspaceBackup(input: WorkspaceBackup, options: BackupRema
         })),
       }
     : undefined;
+  const workspaceIdMap = new Map([[backup.workspace.id, workspaceId]]);
+  const entityMaps = { notebooks: notebookIds, sections: sectionIds };
+  const slideDeckAdapter = getSlideDeckBackupAdapter();
+  const remappedSlideDecks = backup.slideDecks
+    ? (slideDeckAdapter
+        ? slideDeckAdapter.remap(backup.slideDecks, workspaceIdMap, idFactory, now, entityMaps)
+        : remapBackupReferences(clone(backup.slideDecks), entities, assets, blocks))
+    : undefined;
+  const wordDocAdapter = getWordDocBackupAdapter();
+  const remappedWordDocs = backup.wordDocs
+    ? (wordDocAdapter
+        ? wordDocAdapter.remap(backup.wordDocs, workspaceIdMap, idFactory, now, entityMaps)
+        : remapBackupReferences(clone(backup.wordDocs), entities, assets, blocks))
+    : undefined;
   return validateWorkspaceBackup({ header: { ...backup.header, exportedAt: now, workspaceName: workspace.name }, workspace,
     folders, notebooks, sections, pages, canvases,
     pagePayloads, canvasPayloads, annotationPayloads, assets: assetManifest,
     ...(backup.customPageTemplates ? { customPageTemplates: clone(backup.customPageTemplates) } : {}),
-    ...(remappedStudyData ? { studyData: remappedStudyData } : {}) });
+    ...(remappedStudyData ? { studyData: remappedStudyData } : {}),
+    ...(remappedSlideDecks ? { slideDecks: remappedSlideDecks } : {}),
+    ...(remappedWordDocs ? { wordDocs: remappedWordDocs } : {}) });
 }
 
-export async function exportWorkspaceBackup(workspaceId: string, userId: string | null = null): Promise<BackupExportResult> {
+async function exportRawWorkspaceBackup(workspaceId: string, userId: string | null): Promise<BackupExportResult> {
   const runtime = globalThis as any;
   if (runtime.panvas?.backup) return runtime.panvas.backup.export(workspaceId);
   const { collectBrowserWorkspaceBackup } = await import('./backupBrowserStorage');
@@ -329,12 +413,51 @@ export async function exportWorkspaceBackup(workspaceId: string, userId: string 
   return { backup };
 }
 
+export async function exportWorkspaceBackup(workspaceId: string, userId: string | null = null): Promise<BackupExportResult> {
+  const runtime = globalThis as any;
+  const exported = await exportRawWorkspaceBackup(workspaceId, userId);
+  if (exported?.backup) {
+    if (runtime.panvas?.backup) {
+      const { hydrateNotebookParents, hydrateSectionParents } = await import('../storage/hierarchyLinksStore');
+      exported.backup.notebooks = await hydrateNotebookParents(exported.backup.notebooks);
+      exported.backup.sections = await hydrateSectionParents(exported.backup.sections);
+    }
+    const slideDeckAdapter = getSlideDeckBackupAdapter();
+    if (slideDeckAdapter) {
+      const decks = await slideDeckAdapter.exportForWorkspace(workspaceId);
+      if (decks.length > 0) exported.backup.slideDecks = decks;
+    }
+    const wordDocAdapter = getWordDocBackupAdapter();
+    if (wordDocAdapter) {
+      const docs = await wordDocAdapter.exportForWorkspace(workspaceId);
+      if (docs.length > 0) exported.backup.wordDocs = docs;
+    }
+  }
+  return exported;
+}
+
 export async function importWorkspaceBackup(input: string | WorkspaceBackup, userId: string | null = null): Promise<BackupImportResult> {
   const backup = parseWorkspaceBackup(input);
   const runtime = globalThis as any;
   const result = runtime.panvas?.backup
     ? await runtime.panvas.backup.import(backup)
     : await (await import('./backupBrowserStorage')).restoreBrowserWorkspaceBackup(backup, userId);
+  if (runtime.panvas?.backup && result?.workspaceId) {
+    const hasNested = backup.notebooks.some(n => n.parentNotebookId) || backup.sections.some(s => s.parentSectionId);
+    if (hasNested) {
+      const { setNotebookParentLink, setSectionParentLink } = await import('../storage/hierarchyLinksStore');
+      const [restoredNbs, restoredSecs] = await Promise.all([
+        runtime.panvas.notebook.getAll(result.workspaceId),
+        runtime.panvas.notebookSection.getAll(result.workspaceId),
+      ]);
+      for (const nb of restoredNbs as Notebook[]) {
+        if (nb.parentNotebookId) await setNotebookParentLink(nb.id, nb.parentNotebookId);
+      }
+      for (const sec of restoredSecs as NotebookSection[]) {
+        if (sec.parentSectionId) await setSectionParentLink(sec.id, sec.parentSectionId);
+      }
+    }
+  }
   if (backup.customPageTemplates?.length) {
     const { importCustomTemplates } = await import('../templates/customTemplateService');
     await importCustomTemplates(backup.customPageTemplates);
@@ -342,6 +465,28 @@ export async function importWorkspaceBackup(input: string | WorkspaceBackup, use
   if (backup.studyData) {
     const { importStudyBackupData } = await import('../studyStatsService');
     await importStudyBackupData(backup.studyData);
+  }
+  const slideDeckAdapter = getSlideDeckBackupAdapter();
+  if (backup.slideDecks?.length && slideDeckAdapter && result?.workspaceId) {
+    let seq = 0;
+    const remappedDecks = slideDeckAdapter.remap(
+      backup.slideDecks,
+      new Map([[backup.workspace.id, result.workspaceId]]),
+      (prefix) => `${prefix}-${result.workspaceId}-${++seq}`,
+      Date.now(),
+    );
+    await slideDeckAdapter.importForWorkspace(remappedDecks);
+  }
+  const wordDocAdapter = getWordDocBackupAdapter();
+  if (backup.wordDocs?.length && wordDocAdapter && result?.workspaceId) {
+    let seq = 0;
+    const remappedDocs = wordDocAdapter.remap(
+      backup.wordDocs,
+      new Map([[backup.workspace.id, result.workspaceId]]),
+      (prefix) => `${prefix}-${result.workspaceId}-${++seq}`,
+      Date.now(),
+    );
+    await wordDocAdapter.importForWorkspace(remappedDocs);
   }
   return result;
 }

@@ -16,7 +16,7 @@ export function observeOnce(node: Element | null, onHit: () => void, rootMargin 
   return () => observer.disconnect();
 }
 
-const icons: Record<LibraryFile['type'], LucideIcon> = { workspace: Building2, folder: Folder, notebook: BookOpen, section: ListTree, page: FileText, canvas: LayoutDashboard, pdf: FileText, image: FileImage, video: FileVideo, audio: FileAudio, markdown: FileText, code: Code2, sheet: FileSpreadsheet, presentation: Presentation, archive: Archive };
+const icons: Record<LibraryFile['type'], LucideIcon> = { workspace: Building2, folder: Folder, notebook: BookOpen, section: ListTree, page: FileText, canvas: LayoutDashboard, pdf: FileText, image: FileImage, video: FileVideo, audio: FileAudio, markdown: FileText, code: Code2, sheet: FileSpreadsheet, presentation: Presentation, document: FileText, archive: Archive };
 
 export function FilePreviewCard({
   file, selected = false, onSelect, onOpen, onContextMenu, onToggleFavorite, onRestore, onPermanentDelete, onTagClick, onCustomizeCover,
@@ -88,6 +88,7 @@ function PreviewArt({ type, title, cover, pdfDataId }: Pick<LibraryFile, 'type' 
   if (type === 'code') return <pre className="panvas-fc-code">{'const map =\n  ideas.map()'}</pre>;
   if (type === 'sheet') return <div className="panvas-fc-grid">{Array.from({ length: 16 }, (_, i) => <span key={i} />)}</div>;
   if (type === 'presentation') return <div className="panvas-fc-box"><span className="h-5 w-14 rounded bg-panvas-bg-active" /></div>;
+  if (type === 'document') return <div className="panvas-shelf-pdf"><div className="panvas-shelf-pdf-hdr"><span className="panvas-shelf-tag panvas-shelf-tag--blue">DOCX</span></div><div className="panvas-shelf-pdf-lines" aria-hidden="true" /></div>;
   if (type === 'image' || type === 'video') return <div className="panvas-fc-box"><span className="absolute inset-x-0 bottom-0 h-7 bg-panvas-bg-active/80" />{type === 'video' && <span className="relative border-y-[6px] border-l-[9px] border-y-transparent border-l-panvas-text-secondary" />}</div>;
   if (type === 'audio') return <div className="panvas-fc-bars">{[12, 25, 18, 34, 22, 39, 16, 28, 13].map((h, i) => <span key={i} style={{ height: h }} />)}</div>;
   const Icon = icons[type];

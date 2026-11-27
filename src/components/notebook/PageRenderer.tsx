@@ -366,7 +366,7 @@ const PageRendererComponent: React.FC<PageRendererProps> = ({ id, width, height,
         height,
         backgroundColor: paged ? 'transparent' : effectiveBgColor,
         contain: 'layout style',
-        ...(!editable && !id.includes('-sheet-') ? { contentVisibility: 'auto' as const, containIntrinsicSize: `${width}px ${height}px` } : {}),
+        ...(!editable && !id.includes('-sheet-') && properties.pageSize !== 'Infinite' ? { contentVisibility: 'auto' as const, containIntrinsicSize: `${width}px ${height}px` } : {}),
       }}
     >
       <PageBackground

@@ -16,11 +16,14 @@ import {
   MoveRight,
   FileText,
   FileEdit,
+  FileUp,
   Download,
+  Presentation,
   Printer,
 } from 'lucide-react';
 import { useUIStore } from '@/stores/uiStore';
 import { useWorkspaceStore } from '@/stores/workspaceStore';
+import { MAX_HIERARCHY_DEPTH, getNestingDepth } from '@/lib/hierarchyTree';
 
 export function ContextMenu() {
   const { contextMenu, closeContextMenu, setRenamingId, openCreateDialog, showToast } = useUIStore();
@@ -39,6 +42,7 @@ export function ContextMenu() {
     workspaces,
     canvasFiles,
     notebooks,
+    notebookSections,
     notebookPages,
   } = useWorkspaceStore();
   const ref = useRef<HTMLDivElement>(null);
@@ -70,7 +74,7 @@ export function ContextMenu() {
 
   const { x, y, targetId, targetType, exportTarget } = contextMenu;
 
-  const menuItems: { label: string; icon: React.ReactNode; action: () => void; danger?: boolean }[] = [];
+  const menuItems: { label: string; icon: React.ReactNode; action: () => void; danger?: boolean; disabled?: boolean }[] = [];
 
   if (
     targetType === 'workspace' ||
@@ -78,7 +82,9 @@ export function ContextMenu() {
     targetType === 'canvas' ||
     targetType === 'notebook' ||
     targetType === 'section' ||
-    targetType === 'page'
+    targetType === 'page' ||
+    targetType === 'document' ||
+    targetType === 'presentation'
   ) {
     menuItems.push({
       label: 'Rename',
@@ -143,6 +149,22 @@ export function ContextMenu() {
   }
 
   if (targetType === 'notebook') {
+    const nbDepth = getNestingDepth(targetId, notebooks.filter(n => !n.deletedAt), 'notebook');
+    const atMaxNbDepth = nbDepth >= MAX_HIERARCHY_DEPTH - 1;
+    menuItems.push({
+      label: 'New Sub-Notebook',
+      icon: <BookOpen size={13} />,
+      disabled: atMaxNbDepth,
+      action: () => {
+        if (atMaxNbDepth) {
+          showToast(`Maximum nesting depth (${MAX_HIERARCHY_DEPTH}) reached.`, 'error');
+          closeContextMenu();
+          return;
+        }
+        openCreateDialog('notebook', targetId, 'notebook');
+        closeContextMenu();
+      },
+    });
     menuItems.push({
       label: 'New Canvas',
       icon: <Plus size={13} />,
@@ -152,6 +174,22 @@ export function ContextMenu() {
       label: 'New Section',
       icon: <FolderPlus size={13} />,
       action: () => { openCreateDialog('section', targetId); closeContextMenu(); },
+    });
+    menuItems.push({
+      label: 'Import PDF (.pdf)',
+      icon: <FileUp size={13} />,
+      action: () => {
+        window.dispatchEvent(new CustomEvent('panvas:import-pdf-file', { detail: { notebookId: targetId } }));
+        closeContextMenu();
+      },
+    });
+    menuItems.push({
+      label: 'Import Word / PowerPoint',
+      icon: <FileText size={13} />,
+      action: () => {
+        window.dispatchEvent(new CustomEvent('panvas:import-office-file', { detail: { accept: '.docx,.pptx', notebookId: targetId } }));
+        closeContextMenu();
+      },
     });
     menuItems.push({
       label: 'Export Notebook to PDF',
@@ -196,6 +234,23 @@ export function ContextMenu() {
         },
       });
     }
+    if (targetPage?.type !== 'pdf') {
+      menuItems.push({
+        label: 'Export Page to Word (.docx)',
+        icon: <FileText size={13} />,
+        action: () => {
+          closeContextMenu();
+          window.dispatchEvent(
+            new CustomEvent('panvas:export-page-docx', {
+              detail: {
+                pageId: targetId,
+                notebookId: targetPage?.notebookId,
+              },
+            }),
+          );
+        },
+      });
+    }
     menuItems.push({
       label: 'Export Page to PDF',
       icon: <Download size={13} />,
@@ -219,22 +274,62 @@ export function ContextMenu() {
   }
 
   if (targetType === 'section') {
+    const secDepth = getNestingDepth(targetId, notebookSections.filter(s => !s.deletedAt), 'section');
+    const atMaxSecDepth = secDepth >= MAX_HIERARCHY_DEPTH - 1;
+    menuItems.push({
+      label: 'New Sub-Section',
+      icon: <FolderPlus size={13} />,
+      disabled: atMaxSecDepth,
+      action: () => {
+        if (atMaxSecDepth) {
+          showToast(`Maximum nesting depth (${MAX_HIERARCHY_DEPTH}) reached.`, 'error');
+          closeContextMenu();
+          return;
+        }
+        openCreateDialog('section', targetId, 'section');
+        closeContextMenu();
+      },
+    });
     menuItems.push({
       label: 'New Canvas',
       icon: <Plus size={13} />,
       action: () => { openCreateDialog('canvas', targetId, 'section'); closeContextMenu(); },
     });
+    const targetSec = notebookSections.find(s => s.id === targetId);
     menuItems.push({
       label: 'New Page',
       icon: <Plus size={13} />,
       action: () => { openCreateDialog('page', targetId); closeContextMenu(); },
     });
     menuItems.push({
-      label: 'Import PDF',
+      label: 'New Word Doc (.docx)',
       icon: <FileText size={13} />,
       action: () => {
-        // We trigger the hidden file input in NotebookSidebar by dispatching a custom event
-        window.dispatchEvent(new CustomEvent('panvas:import-pdf', { detail: { sectionId: targetId } }));
+        window.dispatchEvent(new CustomEvent('panvas:new-docx', { detail: { notebookId: targetSec?.notebookId, sectionId: targetId } }));
+        closeContextMenu();
+      },
+    });
+    menuItems.push({
+      label: 'New Slide Deck (.pptx)',
+      icon: <Presentation size={13} />,
+      action: () => {
+        window.dispatchEvent(new CustomEvent('panvas:new-pptx', { detail: { notebookId: targetSec?.notebookId, sectionId: targetId } }));
+        closeContextMenu();
+      },
+    });
+    menuItems.push({
+      label: 'Import PDF (.pdf)',
+      icon: <FileUp size={13} />,
+      action: () => {
+        window.dispatchEvent(new CustomEvent('panvas:import-pdf-file', { detail: { notebookId: targetSec?.notebookId, sectionId: targetId } }));
+        closeContextMenu();
+      },
+    });
+    menuItems.push({
+      label: 'Import Word / PowerPoint',
+      icon: <FileUp size={13} />,
+      action: () => {
+        window.dispatchEvent(new CustomEvent('panvas:import-office-file', { detail: { accept: '.docx,.pptx', notebookId: targetSec?.notebookId, sectionId: targetId } }));
         closeContextMenu();
       },
     });
@@ -281,6 +376,34 @@ export function ContextMenu() {
     });
   }
 
+  if (targetType === 'document' || targetType === 'presentation') {
+    menuItems.push({
+      label: targetType === 'document' ? 'Export (.docx)' : 'Export (.pptx)',
+      icon: <Download size={13} />,
+      action: () => {
+        closeContextMenu();
+        window.dispatchEvent(new CustomEvent('panvas:office-action', { detail: { kind: 'export', docType: targetType, id: targetId } }));
+      },
+    });
+    menuItems.push({
+      label: 'Move to Section / Standalone',
+      icon: <MoveRight size={13} />,
+      action: () => {
+        closeContextMenu();
+        window.dispatchEvent(new CustomEvent('panvas:office-action', { detail: { kind: 'move', docType: targetType, id: targetId } }));
+      },
+    });
+    menuItems.push({
+      label: 'Delete',
+      icon: <Trash2 size={13} />,
+      danger: true,
+      action: () => {
+        closeContextMenu();
+        window.dispatchEvent(new CustomEvent('panvas:office-action', { detail: { kind: 'delete', docType: targetType, id: targetId } }));
+      },
+    });
+  }
+
   // Delete
   if (
     targetType === 'workspace' ||
@@ -316,9 +439,9 @@ export function ContextMenu() {
       ref={ref}
       role="menu"
       aria-label="Item actions"
-      initial={{ opacity: 0, scale: 0.95 }}
+      initial={{ opacity: 0, scale: 0.96 }}
       animate={{ opacity: 1, scale: 1 }}
-      transition={{ duration: 0.1 }}
+      transition={{ duration: 0.15, ease: 'easeOut' }}
         className="panvas-overlay panvas-menu fixed w-52 p-1.5"
       style={{
         left: Math.max(8, Math.min(x, window.innerWidth - 216)),
@@ -330,10 +453,12 @@ export function ContextMenu() {
           key={i}
           onClick={item.action}
           role="menuitem"
+          aria-disabled={item.disabled || undefined}
+          title={item.disabled ? `Maximum nesting depth (${MAX_HIERARCHY_DEPTH}) reached` : undefined}
           className={`panvas-menu-item ${item.danger
                        ? 'text-panvas-accent-rose hover:bg-panvas-accent-rose/10'
                        : ''
-                     }`}
+                     } ${item.disabled ? 'opacity-50 cursor-not-allowed' : ''}`}
         >
           {item.icon}
           <span>{item.label}</span>

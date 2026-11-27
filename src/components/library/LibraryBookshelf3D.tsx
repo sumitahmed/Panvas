@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, FileEdit, FileText, LayoutDashboard, Palette, Star } from 'lucide-react';
+import { ArrowLeft, ArrowRight, FileEdit, FileText, FolderTree, LayoutDashboard, Palette, Presentation, Star } from 'lucide-react';
 import type { LibraryFile } from './libraryModel';
 import { getNotebookSpineStyle } from './notebookCovers';
 import { NotebookCoverThumbnail } from './NotebookCoverThumbnail';
@@ -16,6 +16,7 @@ interface LibraryBookshelf3DProps {
   onToggleFavorite: (file: LibraryFile) => void;
   onCustomizeCover: (file: LibraryFile) => void;
   onConvertPdf?: (file: LibraryFile) => void;
+  onOpenNested?: (file: LibraryFile) => void;
 }
 
 function PdfShelfCover({ title, pdfDataId, visible }: { title: string; pdfDataId?: string; visible: boolean }) {
@@ -56,6 +57,42 @@ function CanvasShelfCover({ title }: { title: string }) {
   );
 }
 
+function SlidesShelfCover({ title, slideCount }: { title: string; slideCount?: number }) {
+  return (
+    <div className="panvas-shelf-canvas">
+      <div className="panvas-shelf-cv-hdr">
+        <span className="panvas-shelf-tag panvas-shelf-tag--blue">SLIDES</span>
+        <Presentation size={14} strokeWidth={1.75} className="text-panvas-accent-blue" />
+      </div>
+      <div className="flex flex-1 items-center justify-center rounded-md border border-panvas-border-subtle bg-panvas-bg-primary p-2" aria-hidden="true">
+        <div className="aspect-video w-full rounded-sm border border-panvas-border-default bg-panvas-bg-elevated p-1.5 flex flex-col justify-between">
+          <span className="h-1.5 w-3/4 rounded-full bg-panvas-accent-blue/40" />
+          <span className="h-1 w-1/2 rounded-full bg-panvas-border-default" />
+        </div>
+      </div>
+      <div className="flex items-center justify-between gap-2">
+        <span className="line-clamp-2 text-xs font-semibold">{title}</span>
+        {typeof slideCount === 'number' && (
+          <span className="shrink-0 font-mono text-[10px] text-panvas-text-tertiary">{slideCount}s</span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function WordDocShelfCover({ title }: { title: string }) {
+  return (
+    <div className="panvas-shelf-pdf">
+      <div className="panvas-shelf-pdf-hdr">
+        <span className="panvas-shelf-tag panvas-shelf-tag--blue">DOCX</span>
+        <FileText size={14} strokeWidth={1.75} className="text-panvas-accent-blue" />
+      </div>
+      <div className="panvas-shelf-pdf-lines" aria-hidden="true" />
+      <span className="line-clamp-3 text-xs font-semibold">{title}</span>
+    </div>
+  );
+}
+
 function ShelfBook({ file, index, focusedIndex, rowHasFocus, onFocus, onOpen, onContextMenu }: {
   file: LibraryFile; index: number; focusedIndex: number; rowHasFocus: boolean;
   onFocus: () => void; onOpen: () => void; onContextMenu: (e: React.MouseEvent) => void;
@@ -78,9 +115,9 @@ function ShelfBook({ file, index, focusedIndex, rowHasFocus, onFocus, onOpen, on
   }, [isFocused]);
 
   const sp = file.type === 'notebook' ? getNotebookSpineStyle(file.cover) : null;
-  const spineBg = sp ? sp.background : file.type === 'pdf' ? 'rgb(var(--bg-elevated))' : 'rgb(var(--bg-tertiary))';
-  const backBg = sp ? sp.background : file.type === 'pdf' ? 'rgb(var(--bg-tertiary))' : 'rgb(var(--bg-secondary))';
-  const bandBg = sp ? sp.bandBg : file.type === 'pdf' ? 'rgb(var(--accent-blue) / 0.22)' : 'rgb(var(--border-strong) / 0.32)';
+  const spineBg = sp ? sp.background : file.type === 'pdf' || file.type === 'presentation' || file.type === 'document' ? 'rgb(var(--bg-elevated))' : 'rgb(var(--bg-tertiary))';
+  const backBg = sp ? sp.background : file.type === 'pdf' || file.type === 'document' ? 'rgb(var(--bg-tertiary))' : 'rgb(var(--bg-secondary))';
+  const bandBg = sp ? sp.bandBg : file.type === 'pdf' || file.type === 'presentation' || file.type === 'document' ? 'rgb(var(--accent-blue) / 0.22)' : 'rgb(var(--border-strong) / 0.32)';
   const part = !rowHasFocus || isFocused ? '' : index < focusedIndex ? 'panvas-shelf-book--part-left' : 'panvas-shelf-book--part-right';
 
   return (
@@ -105,14 +142,16 @@ function ShelfBook({ file, index, focusedIndex, rowHasFocus, onFocus, onOpen, on
           <span className="panvas-book-spine-lighting" />
           <span className="panvas-book-spine-groove" />
           <span className="panvas-book-spine-tag" style={{ background: bandBg }}>
-            {file.type === 'notebook' ? String(index + 1).padStart(2, '0') : file.type === 'pdf' ? 'PDF' : 'ART'}
+            {file.type === 'notebook' ? String(index + 1).padStart(2, '0') : file.type === 'pdf' ? 'PDF' : file.type === 'presentation' ? 'PPTX' : file.type === 'document' ? 'DOCX' : 'ART'}
           </span>
           <span className="panvas-book-spine-title line-clamp-1">{file.title}</span>
-          <span className="panvas-shelf-spine-cnt">{file.type === 'notebook' ? `${file.pageCount ?? 0}p` : file.type === 'pdf' ? 'PDF' : '∞'}</span>
+          <span className="panvas-shelf-spine-cnt">{file.type === 'notebook' ? `${file.pageCount ?? 0}p` : file.type === 'pdf' ? 'PDF' : file.type === 'presentation' ? `${file.pageCount ?? 1}s` : file.type === 'document' ? 'DOC' : '∞'}</span>
         </span>
         <span className="panvas-book-face panvas-book-cover">
           {file.type === 'notebook' ? <NotebookCoverThumbnail title={file.title} cover={file.cover} variant="full" />
             : file.type === 'pdf' ? <PdfShelfCover title={file.title} pdfDataId={file.pdfDataId} visible={visible || isFocused} />
+            : file.type === 'presentation' ? <SlidesShelfCover title={file.title} slideCount={file.pageCount} />
+            : file.type === 'document' ? <WordDocShelfCover title={file.title} />
             : <CanvasShelfCover title={file.title} />}
         </span>
         <span className="panvas-book-face panvas-book-back" style={{ background: backBg }} />
@@ -123,7 +162,7 @@ function ShelfBook({ file, index, focusedIndex, rowHasFocus, onFocus, onOpen, on
   );
 }
 
-export function LibraryBookshelf3D({ files, selectedId, onSelect, onOpen, onContextMenu, onToggleFavorite, onCustomizeCover, onConvertPdf }: LibraryBookshelf3DProps) {
+export function LibraryBookshelf3D({ files, selectedId, onSelect, onOpen, onContextMenu, onToggleFavorite, onCustomizeCover, onConvertPdf, onOpenNested }: LibraryBookshelf3DProps) {
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const initialAnimatedRef = useRef(false);
 
@@ -214,7 +253,20 @@ export function LibraryBookshelf3D({ files, selectedId, onSelect, onOpen, onCont
           <div className="min-w-0 flex-1">
             <div className="panvas-shelf-meta-title">
               <span className="panvas-shelf-meta-h truncate">{focusedFile.title}</span>
-              <span className="panvas-shelf-badge">{focusedFile.type === 'pdf' ? 'PDF' : focusedFile.type === 'canvas' ? 'Canvas' : 'Notebook'}</span>
+              <span className="panvas-shelf-badge">
+                {focusedFile.type === 'pdf' ? 'PDF' : focusedFile.type === 'canvas' ? 'Canvas' : focusedFile.type === 'presentation' ? 'Slides' : focusedFile.type === 'document' ? 'Word Doc' : 'Notebook'}
+              </span>
+              {focusedFile.type === 'notebook' && (focusedFile.subNotebookCount ?? 0) > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onOpenNested?.(focusedFile)}
+                  className="inline-flex items-center gap-1 rounded-full border border-panvas-accent-blue/30 bg-panvas-accent-blue/10 px-2 py-0.5 text-[11px] font-medium text-panvas-accent-blue hover:bg-panvas-accent-blue/15 focus-ring"
+                  title="Browse nested sub-notebooks"
+                >
+                  <FolderTree size={11} strokeWidth={1.75} />
+                  <span>+{focusedFile.subNotebookCount} nested</span>
+                </button>
+              )}
             </div>
             <p className="panvas-shelf-meta-sub">{focusedFile.modified} · {focusedFile.size}</p>
           </div>

@@ -660,6 +660,100 @@
   line-height: inherit;
 }
 
+/* Imported OneNote outlines preserve OneNote's compact single-spaced vertical rhythm
+   so text boxes match their exact OneNote height and never collide with ink below. */
+.panvas-onenote-text,
+.panvas-onenote-text .ProseMirror {
+  font-size: 14.5px;
+  line-height: 1.24;
+  padding: 0 2px;
+}
+
+.panvas-onenote-text p {
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+  line-height: 1.24;
+  min-height: 1.15em;
+}
+
+.panvas-onenote-text p:empty,
+.panvas-onenote-text p:has(> br:only-child) {
+  min-height: 0.45em;
+  height: 0.45em;
+  line-height: 0.45em;
+}
+
+.panvas-onenote-text h1,
+.panvas-onenote-text h2,
+.panvas-onenote-text h3,
+.panvas-onenote-text h4,
+.panvas-onenote-text h5,
+.panvas-onenote-text h6 {
+  margin-top: 0.15em !important;
+  margin-bottom: 0.15em !important;
+  line-height: 1.2;
+}
+
+.panvas-onenote-text ul,
+.panvas-onenote-text ol {
+  margin-top: 0.15em !important;
+  margin-bottom: 0.15em !important;
+  padding-left: 1.35em !important;
+}
+
+.panvas-onenote-text li,
+.panvas-onenote-text li > p {
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+  line-height: 1.24;
+}
+
+.panvas-onenote-text code::before,
+.panvas-onenote-text code::after {
+  content: none !important;
+}
+
+.panvas-onenote-text code:not(pre code) {
+  padding: 0.04rem 0.22rem;
+  font-size: 0.92em;
+  border-width: 0;
+  background-color: rgba(var(--bg-secondary), 0.7);
+}
+
+.panvas-onenote-text .panvas-code-block {
+  margin: 0.2em 0 !important;
+}
+
+.panvas-onenote-text .panvas-code-controls {
+  min-height: 22px;
+  padding: 1px 8px;
+  font-size: 10px;
+  line-height: 18px;
+}
+
+.panvas-onenote-text pre {
+  margin: 0 !important;
+  padding: 0.5rem 0.65rem !important;
+  line-height: 1.32 !important;
+  border-radius: 0 0 0.45rem 0.45rem !important;
+}
+
+.panvas-onenote-text pre code {
+  font-size: 12.5px !important;
+  line-height: 1.32 !important;
+}
+
+.panvas-onenote-text table {
+  margin: 0.25rem 0 !important;
+  font-size: 12.5px;
+  line-height: 1.25;
+}
+
+.panvas-onenote-text th,
+.panvas-onenote-text td {
+  padding: 0.25rem 0.45rem !important;
+}
+
 .ProseMirror strong {
   /* Tailwind Typography assigns `.prose strong` its own foreground color.
      TipTap's bold mark must inherit the surrounding textStyle color instead. */

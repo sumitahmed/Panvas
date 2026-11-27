@@ -7,10 +7,10 @@ const root = process.cwd();
 const dist = path.resolve(process.argv.find(arg => arg.startsWith('--dist='))?.slice(7) ?? 'dist');
 const electronDist = path.join(root, 'dist-electron');
 const webOnly = process.argv.includes('--web');
-// Wave 2 + Wave 3 (Study & Stats + lazy PDF Page Editor & PDF-to-Notebook
-// Converter chunks) bring support JS gzip to ~1.852 MB OSS-only / ~1.855 MB
-// linked, so 1.88 MB is the narrow release budget.
-const APPLICATION_SUPPORT_GZIP_BUDGET = 1_880_000;
+// Wave 2 + Wave 3 + Wave 4A (lazy Nested Hierarchy, OneNote WASM bridge,
+// fflate OOXML .docx/.pptx codecs & Slide Studio chunks) bring support JS
+// gzip to ~1.916 MB, so 1.94 MB is the narrow Wave 4A release budget.
+const APPLICATION_SUPPORT_GZIP_BUDGET = 1_940_000;
 const PANVAS_AI_GZIP_BUDGET = 220_000;
 
 async function filesBelow(directory) {

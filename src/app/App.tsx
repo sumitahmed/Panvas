@@ -56,6 +56,10 @@ const SettingsLayout = React.lazy(() => import('@/components/settings/SettingsLa
 const LazyLibraryWorkspace = React.lazy(() => import('@/components/library/LibraryWorkspace').then(({ LibraryWorkspace }) => ({ default: LibraryWorkspace })));
 const KnowledgeWorkspace = React.lazy(() => import('@/components/knowledge/KnowledgeWorkspace').then(({ KnowledgeWorkspace }) => ({ default: KnowledgeWorkspace })));
 const CommandPalette = React.lazy(() => import('@/components/ui/CommandPalette').then(({ CommandPalette }) => ({ default: CommandPalette })));
+const PptxSlideWorkspace = React.lazy(() => import('@/components/slides/PptxSlideWorkspace').then(({ PptxSlideWorkspace }) => ({ default: PptxSlideWorkspace })));
+const DocxDocumentWorkspace = React.lazy(() => import('@/components/office/DocxDocumentWorkspace').then(({ DocxDocumentWorkspace }) => ({ default: DocxDocumentWorkspace })));
+const OneNoteImportHost = React.lazy(() => import('@/components/import/OneNoteImportHost').then(({ OneNoteImportHost }) => ({ default: OneNoteImportHost })));
+const OfficeActionHost = React.lazy(() => import('@/components/office/OfficeActionHost').then(({ OfficeActionHost }) => ({ default: OfficeActionHost })));
 
 function LibraryWorkspace() {
   return (
@@ -235,6 +239,32 @@ export function App() {
             </React.Suspense>
           </AuthGuard>
         </Route>}
+        <Route path="/app/slides/:deckId">
+          {(params) => (
+            <AuthGuard>
+              <AppShell>
+                <ViewportErrorBoundary surface="Slides studio">
+                  <React.Suspense fallback={<div role="status" aria-live="polite" className="min-h-full grid place-content-center p-8 text-sm text-panvas-text-secondary">Loading Slides studio…</div>}>
+                    <PptxSlideWorkspace deckId={params.deckId} />
+                  </React.Suspense>
+                </ViewportErrorBoundary>
+              </AppShell>
+            </AuthGuard>
+          )}
+        </Route>
+        <Route path="/app/docs/:docId">
+          {(params) => (
+            <AuthGuard>
+              <AppShell>
+                <ViewportErrorBoundary surface="Word document studio">
+                  <React.Suspense fallback={<div role="status" aria-live="polite" className="min-h-full grid place-content-center p-8 text-sm text-panvas-text-secondary">Loading Word studio…</div>}>
+                    <DocxDocumentWorkspace docId={params.docId} />
+                  </React.Suspense>
+                </ViewportErrorBoundary>
+              </AppShell>
+            </AuthGuard>
+          )}
+        </Route>
         <Route path="/app/library">
           <AuthGuard>
             <AppShell>
@@ -260,6 +290,10 @@ export function App() {
           <CommandPalette />
         </React.Suspense>
       )}
+      <React.Suspense fallback={null}>
+        <OneNoteImportHost />
+        <OfficeActionHost />
+      </React.Suspense>
       <CreateDialog />
       <ContextMenu />
       <Toast />

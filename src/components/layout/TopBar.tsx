@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ChevronRight,
   Minus,
@@ -21,6 +22,13 @@ import { SyncIndicator } from '@/components/ui/SyncIndicator';
 import { FocusTimerControl } from './FocusTimerControl';
 import { navigateToLibraryView } from '@/services/library/libraryRouteState';
 import { PANVAS_LOGO_SRC } from '@/lib/brand';
+import {
+  collapseBreadcrumbSegments,
+  getNotebookAncestorChain,
+  getSectionAncestorChain,
+  resolveOfficeBreadcrumbs,
+  type BreadcrumbSegment,
+} from '@/lib/hierarchyTree';
 
 const noDragStyle = { WebkitAppRegion: 'no-drag' } as React.CSSProperties;
 const isElectronShell = typeof window !== 'undefined' && Boolean(window.panvas);
@@ -29,12 +37,15 @@ const isElectronOnWindows = isElectronShell && !isMac;
 const ELECTRON_CAPTION_SAFE_WIDTH = 144;
 
 const TopBarBreadcrumbs = React.memo(function TopBarBreadcrumbs({ navigate }: { navigate: (to: string) => void }) {
+  const [location] = useLocation();
   const {
-    activeCanvasId, activePageId, activeWorkspaceId,
+    activeCanvasId, activePageId, activeNotebookId, activeNotebookSectionId, activeWorkspaceId,
     canvasFiles, workspaces, folders, notebooks, notebookSections, notebookPages,
   } = useWorkspaceStore(useShallow(state => ({
     activeCanvasId: state.activeCanvasId,
     activePageId: state.activePageId,
+    activeNotebookId: state.activeNotebookId,
+    activeNotebookSectionId: state.activeNotebookSectionId,
     activeWorkspaceId: state.activeWorkspaceId,
     canvasFiles: state.canvasFiles,
     workspaces: state.workspaces,
@@ -44,54 +55,218 @@ const TopBarBreadcrumbs = React.memo(function TopBarBreadcrumbs({ navigate }: { 
     notebookPages: state.notebookPages,
   })));
   const { setActiveCanvas, setActivePage, setActiveNotebook, setActiveNotebookSection } = useWorkspaceStore.getState();
+  const [isOverflowOpen, setIsOverflowOpen] = useState(false);
+  const [overflowPos, setOverflowPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
+  const overflowRef = useRef<HTMLDivElement>(null);
+  const overflowMenuRef = useRef<HTMLDivElement>(null);
+  const [activeOfficeItem, setActiveOfficeItem] = useState<{
+    id: string;
+    title: string;
+    type: 'document' | 'presentation';
+    workspaceId: string;
+    notebookId?: string | null;
+    sectionId?: string | null;
+  } | null>(null);
+
+  const officeRouteMatch = React.useMemo(() => {
+    const docMatch = location.match(/^\/app\/docs\/([^/?#]+)/);
+    if (docMatch) return { type: 'document' as const, id: decodeURIComponent(docMatch[1]) };
+    const slideMatch = location.match(/^\/app\/slides\/([^/?#]+)/);
+    if (slideMatch) return { type: 'presentation' as const, id: decodeURIComponent(slideMatch[1]) };
+    return null;
+  }, [location]);
+
+  useEffect(() => {
+    if (!officeRouteMatch) {
+      setActiveOfficeItem(null);
+      return;
+    }
+    let active = true;
+    let unsub: (() => void) | null = null;
+    if (officeRouteMatch.type === 'document') {
+      void import('@/services/office/wordDocDb').then(mod => {
+        if (!active) return;
+        const load = () => {
+          void mod.getWordDoc(officeRouteMatch.id).then(doc => {
+            if (!active) return;
+            setActiveOfficeItem(doc ? {
+              id: doc.id,
+              title: doc.title,
+              type: 'document',
+              workspaceId: doc.workspaceId,
+              notebookId: doc.notebookId,
+              sectionId: doc.sectionId,
+            } : null);
+          }).catch(() => {});
+        };
+        load();
+        unsub = mod.subscribeWordDocs(load);
+      }).catch(() => {});
+    } else {
+      void import('@/services/office/slideDeckDb').then(mod => {
+        if (!active) return;
+        const load = () => {
+          void mod.getSlideDeck(officeRouteMatch.id).then(deck => {
+            if (!active) return;
+            setActiveOfficeItem(deck ? {
+              id: deck.id,
+              title: deck.title,
+              type: 'presentation',
+              workspaceId: deck.workspaceId,
+              notebookId: deck.notebookId,
+              sectionId: deck.sectionId,
+            } : null);
+          }).catch(() => {});
+        };
+        load();
+        unsub = mod.subscribeSlideDecks(load);
+      }).catch(() => {});
+    }
+    return () => {
+      active = false;
+      unsub?.();
+    };
+  }, [officeRouteMatch]);
+
+  useEffect(() => {
+    if (!isOverflowOpen) return;
+    const handleOutside = (event: MouseEvent) => {
+      const target = event.target as Node;
+      if (
+        overflowRef.current && !overflowRef.current.contains(target)
+        && (!overflowMenuRef.current || !overflowMenuRef.current.contains(target))
+      ) {
+        setIsOverflowOpen(false);
+      }
+    };
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setIsOverflowOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [isOverflowOpen]);
 
   const activeCanvas = canvasFiles.find(canvas => canvas.id === activeCanvasId);
-  let currentWorkspace = workspaces.find(workspace => workspace.id === (activeCanvas?.workspaceId ?? activeWorkspaceId));
+  let currentWorkspace = workspaces.find(workspace => workspace.id === (activeOfficeItem?.workspaceId ?? activeCanvas?.workspaceId ?? activeWorkspaceId));
 
-  const breadcrumbs: { id: string, name: string, type: string }[] = [];
+  const breadcrumbs: BreadcrumbSegment[] = [];
 
-  if (activePageId) {
+  const pushFolderChain = (startFolderId: string | null | undefined) => {
+    const folderSegments: BreadcrumbSegment[] = [];
+    const visited = new Set<string>();
+    let currentFolderId = startFolderId ?? null;
+    while (currentFolderId && !visited.has(currentFolderId)) {
+      visited.add(currentFolderId);
+      const folder = folders.find(f => f.id === currentFolderId);
+      if (!folder) break;
+      folderSegments.unshift({ id: folder.id, name: folder.name, type: 'folder' });
+      currentFolderId = folder.parentId;
+    }
+    breadcrumbs.push(...folderSegments);
+  };
+
+  if (officeRouteMatch) {
+    if (activeOfficeItem) {
+      const resolved = resolveOfficeBreadcrumbs({
+        id: activeOfficeItem.id,
+        title: activeOfficeItem.title,
+        type: activeOfficeItem.type,
+        notebookId: activeOfficeItem.notebookId,
+        sectionId: activeOfficeItem.sectionId,
+        notebooks,
+        sections: notebookSections,
+      });
+      const rootNb = resolved.find(s => s.type === 'notebook');
+      if (rootNb) {
+        const nbRec = notebooks.find(n => n.id === rootNb.id);
+        if (nbRec) pushFolderChain(nbRec.folderId);
+      }
+      breadcrumbs.push(...resolved);
+    }
+  } else if (activePageId) {
     const page = notebookPages.find(p => p.id === activePageId);
     if (page) {
-      breadcrumbs.unshift({ id: page.id, name: page.title, type: 'page' });
       const section = notebookSections.find(s => s.id === page.sectionId);
-      if (section) {
-        breadcrumbs.unshift({ id: section.id, name: section.name, type: 'section' });
-        const notebook = notebooks.find(n => n.id === section.notebookId);
-        if (notebook) {
-          breadcrumbs.unshift({ id: notebook.id, name: notebook.name, type: 'notebook' });
-          let currentFolderId = notebook.folderId;
-          while (currentFolderId) {
-            const folder = folders.find(f => f.id === currentFolderId);
-            if (folder) {
-              breadcrumbs.unshift({ id: folder.id, name: folder.name, type: 'folder' });
-              currentFolderId = folder.parentId;
-            } else {
-              break;
-            }
-          }
-          if (!currentWorkspace) currentWorkspace = workspaces.find(w => w.id === notebook.workspaceId);
+      const notebook = section ? notebooks.find(n => n.id === section.notebookId) : notebooks.find(n => n.id === page.notebookId);
+      if (notebook) {
+        if (!currentWorkspace) currentWorkspace = workspaces.find(w => w.id === notebook.workspaceId);
+        const nbChain = getNotebookAncestorChain(notebook.id, notebooks);
+        pushFolderChain((nbChain[0] ?? notebook).folderId);
+        for (const nb of nbChain) {
+          breadcrumbs.push({ id: nb.id, name: nb.name, type: 'notebook' });
         }
       }
+      if (section) {
+        const secChain = getSectionAncestorChain(section.id, notebookSections);
+        for (const sec of secChain) {
+          breadcrumbs.push({ id: sec.id, name: sec.name, type: 'section' });
+        }
+      }
+      breadcrumbs.push({ id: page.id, name: page.title, type: 'page' });
     }
   } else if (activeCanvasId) {
     if (activeCanvas) {
-      breadcrumbs.unshift({ id: activeCanvas.id, name: activeCanvas.name, type: 'canvas' });
-      let currentFolderId = activeCanvas.folderId;
-      while (currentFolderId) {
-        const folder = folders.find(f => f.id === currentFolderId);
-        if (folder) {
-          breadcrumbs.unshift({ id: folder.id, name: folder.name, type: 'folder' });
-          currentFolderId = folder.parentId;
-        } else {
-          break;
-        }
+      pushFolderChain(activeCanvas.folderId);
+      if (activeCanvas.notebookId) {
+        const nbChain = getNotebookAncestorChain(activeCanvas.notebookId, notebooks);
+        for (const nb of nbChain) breadcrumbs.push({ id: nb.id, name: nb.name, type: 'notebook' });
       }
+      if (activeCanvas.sectionId) {
+        const secChain = getSectionAncestorChain(activeCanvas.sectionId, notebookSections);
+        for (const sec of secChain) breadcrumbs.push({ id: sec.id, name: sec.name, type: 'section' });
+      }
+      breadcrumbs.push({ id: activeCanvas.id, name: activeCanvas.name, type: 'canvas' });
+    }
+  } else if (activeNotebookSectionId || activeNotebookId) {
+    const section = activeNotebookSectionId ? notebookSections.find(s => s.id === activeNotebookSectionId) : undefined;
+    const notebook = section
+      ? notebooks.find(n => n.id === section.notebookId)
+      : activeNotebookId ? notebooks.find(n => n.id === activeNotebookId) : undefined;
+    if (notebook) {
+      if (!currentWorkspace) currentWorkspace = workspaces.find(w => w.id === notebook.workspaceId);
+      const nbChain = getNotebookAncestorChain(notebook.id, notebooks);
+      pushFolderChain((nbChain[0] ?? notebook).folderId);
+      for (const nb of nbChain) breadcrumbs.push({ id: nb.id, name: nb.name, type: 'notebook' });
+    }
+    if (section) {
+      const secChain = getSectionAncestorChain(section.id, notebookSections);
+      for (const sec of secChain) breadcrumbs.push({ id: sec.id, name: sec.name, type: 'section' });
     }
   }
 
+  const handleSegmentClick = (crumb: BreadcrumbSegment) => {
+    setIsOverflowOpen(false);
+    if (crumb.type === 'document' || crumb.type === 'presentation') return;
+    if (crumb.type === 'page') setActivePage(crumb.id);
+    else if (crumb.type === 'section') void setActiveNotebookSection(crumb.id);
+    else if (crumb.type === 'notebook') void setActiveNotebook(crumb.id);
+    else if (crumb.type === 'canvas') setActiveCanvas(crumb.id);
+    navigate('/app');
+  };
+
+  const { leading, collapsed, trailing } = collapseBreadcrumbSegments(breadcrumbs, 4);
+
+  const renderCrumb = (crumb: BreadcrumbSegment, isLast: boolean, responsiveClass = 'inline-flex') => (
+    <React.Fragment key={crumb.id}>
+      <ChevronRight size={13} className="flex-shrink-0 text-panvas-text-tertiary" />
+      <button
+        type="button"
+        onClick={() => handleSegmentClick(crumb)}
+        className={`${responsiveClass} min-w-0 max-w-28 xl:max-w-44 truncate rounded px-1 py-0.5 text-left transition-colors duration-150 ${isLast ? 'font-medium text-panvas-text-primary cursor-default' : 'hover:text-panvas-text-primary active:scale-[0.98] focus-ring'}`}
+        style={noDragStyle}
+        title={crumb.name}
+      >
+        {crumb.name}
+      </button>
+    </React.Fragment>
+  );
+
   return (
-    <nav aria-label="Breadcrumb" className="min-w-0 overflow-hidden items-center gap-1.5 text-xs text-panvas-text-secondary hidden lg:flex">
+    <nav aria-label="Breadcrumb" className="min-w-0 items-center gap-1.5 text-xs text-panvas-text-secondary hidden lg:flex">
       <ChevronRight size={13} className={`${breadcrumbs.length > 0 ? 'hidden xl:block ' : ''}flex-shrink-0 text-panvas-text-tertiary`} />
       <button
         type="button"
@@ -107,29 +282,54 @@ const TopBarBreadcrumbs = React.memo(function TopBarBreadcrumbs({ navigate }: { 
       >
         {currentWorkspace?.name ?? 'Library'}
       </button>
-      {breadcrumbs.map((crumb, index) => {
-        const isLast = index === breadcrumbs.length - 1;
-        const isTrailingTwo = index >= breadcrumbs.length - 2;
-        return (
-          <React.Fragment key={crumb.id}>
-            <ChevronRight size={13} className={`${isTrailingTwo ? 'block' : 'hidden xl:block'} flex-shrink-0 text-panvas-text-tertiary`} />
-            <button
-              type="button"
-              onClick={() => {
-                if (crumb.type === 'page') setActivePage(crumb.id);
-                else if (crumb.type === 'section') void setActiveNotebookSection(crumb.id);
-                else if (crumb.type === 'notebook') void setActiveNotebook(crumb.id);
-                else if (crumb.type === 'canvas') setActiveCanvas(crumb.id);
-                navigate('/app');
-              }}
-              className={`${isTrailingTwo ? 'inline-flex' : 'hidden xl:inline-flex'} min-w-0 max-w-28 xl:max-w-44 truncate rounded px-1 py-0.5 text-left ${isLast ? 'font-medium text-panvas-text-primary cursor-default' : 'hover:text-panvas-text-primary focus-ring'}`}
-              style={noDragStyle}
+      {leading.map((crumb, index) => renderCrumb(crumb, collapsed.length === 0 && trailing.length === 0 && index === leading.length - 1, leading.length > 1 && index === 0 ? 'hidden xl:inline-flex' : 'inline-flex'))}
+      {collapsed.length > 0 && (
+        <div ref={overflowRef} className="relative flex items-center gap-1.5" style={noDragStyle}>
+          <ChevronRight size={13} className="flex-shrink-0 text-panvas-text-tertiary" />
+          <button
+            type="button"
+            aria-label="Show full path"
+            aria-expanded={isOverflowOpen}
+            onClick={() => {
+              if (!isOverflowOpen && overflowRef.current) {
+                const rect = overflowRef.current.getBoundingClientRect();
+                setOverflowPos({
+                  top: rect.bottom + 6,
+                  left: Math.max(8, Math.min(rect.left, window.innerWidth - 240)),
+                });
+              }
+              setIsOverflowOpen(open => !open);
+            }}
+            className="inline-flex h-5 min-w-[22px] items-center justify-center rounded px-1 text-panvas-text-secondary hover:bg-panvas-bg-hover hover:text-panvas-text-primary active:scale-[0.98] transition-colors duration-150 focus-ring"
+          >
+            …
+          </button>
+          {isOverflowOpen && typeof document !== 'undefined' && createPortal(
+            <div
+              ref={overflowMenuRef}
+              role="menu"
+              aria-label="Breadcrumb ancestors"
+              style={{ top: overflowPos.top, left: overflowPos.left }}
+              className="panvas-overlay panvas-menu fixed min-w-[12rem] max-w-[16rem] border border-panvas-border-default bg-panvas-bg-elevated p-1 shadow-lg"
             >
-              {crumb.name}
-            </button>
-          </React.Fragment>
-        );
-      })}
+              {collapsed.map((crumb) => (
+                <button
+                  key={crumb.id}
+                  type="button"
+                  role="menuitem"
+                  onClick={() => handleSegmentClick(crumb)}
+                  className="panvas-menu-item w-full truncate text-left text-xs text-panvas-text-secondary hover:bg-panvas-bg-hover hover:text-panvas-text-primary"
+                  title={crumb.name}
+                >
+                  <span className="truncate">{crumb.name}</span>
+                </button>
+              ))}
+            </div>,
+            document.body,
+          )}
+        </div>
+      )}
+      {trailing.map((crumb, index) => renderCrumb(crumb, index === trailing.length - 1))}
     </nav>
   );
 });

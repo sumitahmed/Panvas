@@ -2521,7 +2521,11 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
       if (activeSectionLoadKeyRef.current !== sectionKey) return;
       const loadedBatch = entries.filter((entry): entry is readonly [string, DrawingData] => entry !== null);
       if (loadedBatch.length === 0) return;
-      const touchesMounted = loadedBatch.some(([id]) => residentIdsRef.current.has(id) || focusedPageIdRef.current === id);
+      const touchesMounted = loadedBatch.some(([id, resolved]) => {
+        if (residentIdsRef.current.has(id) || focusedPageIdRef.current === id) return true;
+        const prevProps = prevResolvedSectionPropsRef.current.get(id);
+        return !prevProps || !arePagePropertiesShallowEqual(prevProps, resolved.properties);
+      });
       updateSectionDataCache((prev) => {
         let next: Record<string, DrawingData> | null = null;
         for (const [id, resolved] of loadedBatch) {
@@ -2615,7 +2619,7 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
       const dominantPage = dominantId ? currentSectionPageById.get(dominantId) : undefined;
 
       if (isNavigatingRef.current || pageGeometryTransitionRef.current) return;
-      if (notebookEngine.getProperties().pageSize === 'Infinite') return;
+      if (notebookEngine.getProperties().pageSize === 'Infinite' && drawingGestureActiveRef.current) return;
       if (notebookEngine.getProperties().layoutMode === 'document' && drawingGestureActiveRef.current) return;
       // Caret scrolling and reflow must not replace the editor's page. This
       // applies to freeform text as well as the flowing document body.

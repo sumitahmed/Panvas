@@ -60,10 +60,10 @@ interface UIState {
     x: number;
     y: number;
     targetId: string | null;
-    targetType: 'workspace' | 'folder' | 'notebook' | 'section' | 'page' | 'canvas' | null;
+    targetType: 'workspace' | 'folder' | 'notebook' | 'section' | 'page' | 'canvas' | 'document' | 'presentation' | null;
     exportTarget: ContextMenuExportTarget | null;
   };
-  openContextMenu: (x: number, y: number, targetId: string, targetType: 'workspace' | 'folder' | 'notebook' | 'section' | 'page' | 'canvas', exportTarget?: ContextMenuExportTarget | null) => void;
+  openContextMenu: (x: number, y: number, targetId: string, targetType: 'workspace' | 'folder' | 'notebook' | 'section' | 'page' | 'canvas' | 'document' | 'presentation', exportTarget?: ContextMenuExportTarget | null) => void;
   closeContextMenu: () => void;
 
   // Rename

@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
-import { Archive, BarChart3, BookMarked, BookOpen, BriefcaseBusiness, ChevronDown, Clock3, Cloud, Download, FileEdit, FileText, Folder, FolderOpen, Grid2X2, List, Palette, Plus, RotateCcw, Search, Star, Trash2, Upload, X, type LucideIcon } from 'lucide-react';
+import { Archive, ArrowLeft, BarChart3, BookMarked, BookOpen, BriefcaseBusiness, ChevronDown, Clock3, Cloud, Download, FileEdit, FileSpreadsheet, FileText, Folder, FolderOpen, FolderTree, Grid2X2, List, Palette, Plus, Presentation, RotateCcw, Search, Star, Trash2, Upload, X, type LucideIcon } from 'lucide-react';
 import { useLocation } from 'wouter';
 import { useWorkspaceStore } from '@/stores/workspaceStore';
 import { useUIStore } from '@/stores/uiStore';
@@ -10,7 +10,10 @@ import { MAX_BACKUP_BYTES } from '@/services/backup/backupAssets';
 import { FilePreviewCard, observeOnce, type LibraryFile } from './FilePreviewCards';
 import { LibraryBookshelf3D } from './LibraryBookshelf3D';
 import { CloudSyncPanel } from './CloudSyncPanel';
-import { filterAndSortLibraryFiles, getLibraryTags, projectActiveLibraryFiles, projectLibraryTrashFiles, type LibraryFilter, type LibrarySort, type LibraryView } from './libraryModel';
+import { filterAndSortLibraryFiles, getLibraryTags, projectActiveLibraryFiles, projectChildNotebookFiles, projectLibraryTrashFiles, type LibraryFilter, type LibrarySort, type LibraryView } from './libraryModel';
+import { listSlideDecks, subscribeSlideDecks, togglePinSlideDeck } from '@/services/office/slideDeckDb';
+import type { PptxDeckData } from '@/services/office/pptxTypes';
+import type { WordDocumentData } from '@/services/office/docxTypes';
 import type { Notebook, NotebookCover } from '@/types/notebook';
 import { DEFAULT_NOTEBOOK_COVER } from './notebookCovers';
 import { NotebookCoverThumbnail } from './NotebookCoverThumbnail';
@@ -42,7 +45,8 @@ function readStoredViewMode(): LibraryViewMode {
 
 const filters: Array<{ id: LibraryFilter; label: string }> = [
   { id: 'all', label: 'All' }, { id: 'notebook', label: 'Notebooks' },
-  { id: 'canvas', label: 'Canvases' }, { id: 'pdf', label: 'PDFs' },
+  { id: 'document', label: 'Docs' }, { id: 'canvas', label: 'Canvases' },
+  { id: 'pdf', label: 'PDFs' }, { id: 'presentation', label: 'Slides' },
 ];
 const folderIcons: Record<FolderIconId, LucideIcon> = { folder: Folder, book: BookOpen, briefcase: BriefcaseBusiness, archive: Archive };
 const folderIconIds: FolderIconId[] = ['folder', 'book', 'briefcase', 'archive'];
@@ -101,6 +105,9 @@ export function LibraryWorkspace() {
   } | null>(null);
   const [isCreateMenuOpen, setIsCreateMenuOpen] = useState(false);
   const [studyPendingCount, setStudyPendingCount] = useState(0);
+  const [slideDecks, setSlideDecks] = useState<PptxDeckData[]>([]);
+  const [wordDocs, setWordDocs] = useState<WordDocumentData[]>([]);
+  const [parentNotebookId, setParentNotebookId] = useState<string | null>(null);
   const [confirmDialog, setConfirmDialog] = useState<{
     title: string;
     description: string;
@@ -112,6 +119,33 @@ export function LibraryWorkspace() {
     if (store.activeWorkspaceId) void store.loadWorkspaceContents(store.activeWorkspaceId);
     void store.loadTrash();
   }, [store.activeWorkspaceId, store.loadTrash, store.loadWorkspaceContents]);
+
+  useEffect(() => {
+    let active = true;
+    const refreshDecks = () => {
+      void listSlideDecks(store.activeWorkspaceId ?? undefined)
+        .then(decks => {
+          if (active) setSlideDecks(decks);
+        })
+        .catch(() => {});
+    };
+    refreshDecks();
+    const unsub = subscribeSlideDecks(refreshDecks);
+    let unsubDocs: (() => void) | null = null;
+    void import('@/services/office/wordDocDb').then(mod => {
+      if (!active) return;
+      const refreshDocs = () => {
+        void mod.listWordDocs(store.activeWorkspaceId ?? undefined).then(docs => { if (active) setWordDocs(docs); }).catch(() => {});
+      };
+      refreshDocs();
+      unsubDocs = mod.subscribeWordDocs(refreshDocs);
+    }).catch(() => {});
+    return () => {
+      active = false;
+      unsub();
+      unsubDocs?.();
+    };
+  }, [store.activeWorkspaceId]);
 
   useEffect(() => {
     let active = true;
@@ -186,6 +220,14 @@ export function LibraryWorkspace() {
     if (file.workspaceId && file.workspaceId !== store.activeWorkspaceId) {
       await store.setActiveWorkspace(file.workspaceId);
     }
+    if (file.type === 'presentation') {
+      navigate(`/app/slides/${file.id}`);
+      return;
+    }
+    if (file.type === 'document') {
+      navigate(`/app/docs/${file.id}`);
+      return;
+    }
     if (file.type === 'canvas') {
       await store.setActiveCanvas(file.id);
       navigate('/app');
@@ -230,6 +272,11 @@ export function LibraryWorkspace() {
       await store.togglePinNotebook(file.id);
     } else if (file.type === 'canvas') {
       await store.togglePinCanvas(file.id);
+    } else if (file.type === 'presentation') {
+      await togglePinSlideDeck(file.id);
+    } else if (file.type === 'document') {
+      const { togglePinWordDoc } = await import('@/services/office/wordDocDb');
+      await togglePinWordDoc(file.id);
     }
   };
 
@@ -273,15 +320,24 @@ export function LibraryWorkspace() {
 
   const handleContextMenu = (event: React.MouseEvent, file: LibraryFile) => {
     event.preventDefault();
+    if (file.type === 'presentation' || file.type === 'document') return;
     openContextMenu(event.clientX, event.clientY, file.id, trashEntityType(file));
   };
 
-  const liveFiles = useMemo<LibraryFile[]>(() => projectActiveLibraryFiles({
-    activeWorkspaceId: store.activeWorkspaceId,
-    notebooks: store.notebooks,
-    notebookPages: store.notebookPages,
-    canvasFiles: store.canvasFiles,
-  }), [store.activeWorkspaceId, store.canvasFiles, store.notebookPages, store.notebooks]);
+  const liveFiles = useMemo<LibraryFile[]>(() => {
+    const projection = {
+      activeWorkspaceId: store.activeWorkspaceId,
+      notebooks: store.notebooks,
+      notebookPages: store.notebookPages,
+      canvasFiles: store.canvasFiles,
+      slideDecks,
+      wordDocs,
+    };
+    if (parentNotebookId && view === 'library') {
+      return projectChildNotebookFiles(parentNotebookId, projection);
+    }
+    return projectActiveLibraryFiles(projection);
+  }, [parentNotebookId, slideDecks, store.activeWorkspaceId, store.canvasFiles, store.notebookPages, store.notebooks, view, wordDocs]);
 
   const trashFiles = useMemo<LibraryFile[]>(() => projectLibraryTrashFiles({
     activeWorkspaceId: store.activeWorkspaceId,
@@ -306,6 +362,7 @@ export function LibraryWorkspace() {
     setView(nextView);
     rememberLibraryView(nextView);
     setFolderId(null);
+    setParentNotebookId(null);
     setTag(null);
     setSelectedId(null);
   };
@@ -313,6 +370,7 @@ export function LibraryWorkspace() {
   const selectFolder = (id: string | null) => {
     setView('library');
     setFolderId(id);
+    setParentNotebookId(null);
     setTag(null);
     setSelectedId(null);
   };
@@ -395,6 +453,35 @@ export function LibraryWorkspace() {
     });
   };
 
+  const handleDeleteWordDoc = (file: LibraryFile) =>
+    runTrashConfirm('Delete Word document?', `“${file.title}” will be removed from this library.`, 'Delete', 'delete Word document', async () => {
+      const { softDeleteWordDoc } = await import('@/services/office/wordDocDb');
+      await softDeleteWordDoc(file.id);
+      showToast(`Deleted "${file.title}".`, 'success');
+    });
+
+  const handleExportWordDoc = async (file: LibraryFile) => {
+    try {
+      const [{ getWordDoc }, { exportWordDocToDocx }, { canvasRepository }] = await Promise.all([
+        import('@/services/office/wordDocDb'),
+        import('@/services/office/docxCodec'),
+        import('@/repositories/CanvasRepository'),
+      ]);
+      const doc = await getWordDoc(file.id);
+      if (!doc) return;
+      const res = await exportWordDocToDocx(doc, {
+        download: true,
+        resolveImage: async fileId => {
+          const img = await canvasRepository.getImage(fileId);
+          return img?.data ? { bytes: new Uint8Array(img.data), mimeType: img.mimeType || 'image/png', fileName: img.fileName || `${fileId}.png` } : null;
+        },
+      });
+      showToast(`Exported "${res.fileName}".`, 'success');
+    } catch {
+      showToast('Could not export Word document.', 'error');
+    }
+  };
+
   const itemProps = (file: LibraryFile) => ({
     file,
     selected: selectedId === file.id,
@@ -402,6 +489,8 @@ export function LibraryWorkspace() {
     onTagClick: setTag,
     onOpen: view === 'trash' ? undefined : () => void openFile(file),
     onConvertPdf: view !== 'trash' && file.type === 'pdf' && file.pdfDataId ? () => openConvertPdf(file) : undefined,
+    onExportDocx: view !== 'trash' && file.type === 'document' ? () => void handleExportWordDoc(file) : undefined,
+    onDeleteDocx: view !== 'trash' && file.type === 'document' ? () => handleDeleteWordDoc(file) : undefined,
     onContextMenu: (e: React.MouseEvent) => handleContextMenu(e, file),
     onToggleFavorite: () => void toggleFavorite(file),
     onRestore: view === 'trash' ? () => void handleRestore(file) : undefined,
@@ -471,6 +560,67 @@ export function LibraryWorkspace() {
                     <span className="min-w-0"><span className="panvas-lw-mt">{label}</span><span className="panvas-lw-md">{desc}</span></span>
                   </button>
                 ))}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setIsCreateMenuOpen(false);
+                    window.dispatchEvent(new CustomEvent('panvas:new-docx', { detail: { folderId, notebookId: parentNotebookId ?? undefined } }));
+                  }}
+                  className="panvas-menu-item items-start"
+                >
+                  <span className="panvas-lw-mic"><FileText size={15} /></span>
+                  <span className="min-w-0"><span className="panvas-lw-mt">New Word Doc (.docx)</span><span className="panvas-lw-md">Standalone Word document</span></span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setIsCreateMenuOpen(false);
+                    window.dispatchEvent(new CustomEvent('panvas:new-pptx', { detail: { folderId, notebookId: parentNotebookId ?? undefined } }));
+                  }}
+                  className="panvas-menu-item items-start"
+                >
+                  <span className="panvas-lw-mic"><Presentation size={15} /></span>
+                  <span className="min-w-0"><span className="panvas-lw-mt">New Slide Deck (.pptx)</span><span className="panvas-lw-md">Slides, shapes, ink &amp; notes</span></span>
+                </button>
+                <div className="my-1 border-t border-panvas-border-subtle" role="separator" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setIsCreateMenuOpen(false);
+                    window.dispatchEvent(new CustomEvent('panvas:import-pdf-file', { detail: { notebookId: parentNotebookId ?? undefined } }));
+                  }}
+                  className="panvas-menu-item items-start"
+                >
+                  <span className="panvas-lw-mic"><Upload size={15} /></span>
+                  <span className="min-w-0"><span className="panvas-lw-mt">Import PDF (.pdf)</span><span className="panvas-lw-md">Annotate, edit pages &amp; convert</span></span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setIsCreateMenuOpen(false);
+                    window.dispatchEvent(new CustomEvent('panvas:open-onenote-import'));
+                  }}
+                  className="panvas-menu-item items-start"
+                >
+                  <span className="panvas-lw-mic"><BookMarked size={15} /></span>
+                  <span className="min-w-0"><span className="panvas-lw-mt">Import OneNote (.one, .onepkg)</span><span className="panvas-lw-md">Notebooks, ink &amp; sections</span></span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setIsCreateMenuOpen(false);
+                    window.dispatchEvent(new CustomEvent('panvas:import-office-file', { detail: { accept: '.docx,.pptx', folderId, notebookId: parentNotebookId ?? undefined } }));
+                  }}
+                  className="panvas-menu-item items-start"
+                >
+                  <span className="panvas-lw-mic"><FileSpreadsheet size={15} /></span>
+                  <span className="min-w-0"><span className="panvas-lw-mt">Import Word / PowerPoint</span><span className="panvas-lw-md">.docx &amp; .pptx files</span></span>
+                </button>
               </div>}
             </div>
           </div>
@@ -549,7 +699,25 @@ export function LibraryWorkspace() {
             </div>
           </LibrarySection>}
 
-          <LibrarySection title={folderId ? `Items in ${liveFolders.find(item => item.id === folderId)?.name ?? 'folder'}` : vm.sec}>
+          {parentNotebookId && view === 'library' && (() => {
+            const parentNb = store.notebooks.find(n => n.id === parentNotebookId);
+            return (
+              <div className="mb-3 flex items-center gap-2 rounded-xl border border-panvas-border-subtle bg-panvas-bg-elevated px-3 py-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setParentNotebookId(parentNb?.parentNotebookId ?? null)}
+                  className="inline-flex items-center gap-1 font-medium text-panvas-accent-blue hover:underline focus-ring"
+                >
+                  <ArrowLeft size={13} />
+                  <span>{parentNb?.parentNotebookId ? 'Parent notebook' : 'All library items'}</span>
+                </button>
+                <span className="text-panvas-text-tertiary">/</span>
+                <span className="font-semibold text-panvas-text-primary truncate">{parentNb?.name ?? 'Sub-notebooks'}</span>
+              </div>
+            );
+          })()}
+
+          <LibrarySection title={parentNotebookId ? `Sub-notebooks in ${store.notebooks.find(n => n.id === parentNotebookId)?.name ?? 'notebook'}` : folderId ? `Items in ${liveFolders.find(item => item.id === folderId)?.name ?? 'folder'}` : vm.sec}>
             {visibleFiles.length > 0 ? (
               activeViewMode === 'shelf' ? (
                 <LibraryBookshelf3D
@@ -561,15 +729,27 @@ export function LibraryWorkspace() {
                   onToggleFavorite={file => void toggleFavorite(file)}
                   onCustomizeCover={file => { if (file.type === 'notebook') setCustomizingNotebookId(file.id); }}
                   onConvertPdf={openConvertPdf}
+                  onOpenNested={file => setParentNotebookId(file.id)}
                 />
               ) : activeViewMode === 'grid' || effectiveViewMode === 'grid' ? (
                 <div className="panvas-lw-grid">
                   {visibleFiles.map(file => (
-                    <FilePreviewCard
-                      key={`${file.type}-${file.id}`}
-                      {...itemProps(file)}
-                      onCustomizeCover={view !== 'trash' && file.type === 'notebook' ? () => setCustomizingNotebookId(file.id) : undefined}
-                    />
+                    <div key={`${file.type}-${file.id}`} className="flex flex-col gap-1">
+                      <FilePreviewCard
+                        {...itemProps(file)}
+                        onCustomizeCover={view !== 'trash' && file.type === 'notebook' ? () => setCustomizingNotebookId(file.id) : undefined}
+                      />
+                      {view !== 'trash' && file.type === 'notebook' && (file.subNotebookCount ?? 0) > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setParentNotebookId(file.id)}
+                          className="self-start inline-flex items-center gap-1 rounded-full border border-panvas-accent-blue/30 bg-panvas-accent-blue/10 px-2.5 py-0.5 text-[11px] font-medium text-panvas-accent-blue hover:bg-panvas-accent-blue/15 focus-ring"
+                        >
+                          <FolderTree size={11} />
+                          <span>+{file.subNotebookCount} nested</span>
+                        </button>
+                      )}
+                    </div>
                   ))}
                 </div>
               ) : (
@@ -578,7 +758,14 @@ export function LibraryWorkspace() {
                     <div className="panvas-list-grid panvas-lw-lhead">
                       <span>Title</span><span>Type</span><span>Folder</span><span>Pages</span><span>Modified</span><span>Actions</span>
                     </div>
-                    {visibleFiles.map(file => <LibraryListRow key={`${file.type}-${file.id}`} folders={liveFolders} {...itemProps(file)} />)}
+                    {visibleFiles.map(file => (
+                      <LibraryListRow
+                        key={`${file.type}-${file.id}`}
+                        folders={liveFolders}
+                        onOpenNested={view !== 'trash' && file.type === 'notebook' && (file.subNotebookCount ?? 0) > 0 ? () => setParentNotebookId(file.id) : undefined}
+                        {...itemProps(file)}
+                      />
+                    ))}
                   </div>
                 </div>
               )
@@ -660,15 +847,15 @@ function LibraryListRowLeadingIcon({ file }: { file: LibraryFile }) {
       </span>
     );
   }
-  const Icon = file.type === 'canvas' ? Grid2X2 : Folder;
+  const Icon = file.type === 'canvas' ? Grid2X2 : file.type === 'presentation' ? Presentation : file.type === 'document' ? FileText : Folder;
   return <Icon size={15} className="flex-shrink-0 text-panvas-text-secondary" />;
 }
 
 function LibraryListRow({
-  file, folders, selected = false, onSelect, onTagClick, onOpen, onConvertPdf, onContextMenu, onToggleFavorite, onRestore, onPermanentDelete,
+  file, folders, selected = false, onSelect, onTagClick, onOpen, onConvertPdf, onExportDocx, onDeleteDocx, onOpenNested, onContextMenu, onToggleFavorite, onRestore, onPermanentDelete,
 }: {
   file: LibraryFile; folders: WorkspaceFolder[]; selected?: boolean; onSelect?: () => void; onTagClick: (tag: string) => void;
-  onOpen?: () => void; onConvertPdf?: () => void; onContextMenu?: (event: React.MouseEvent) => void; onToggleFavorite?: () => void; onRestore?: () => void; onPermanentDelete?: () => void;
+  onOpen?: () => void; onConvertPdf?: () => void; onExportDocx?: () => void; onDeleteDocx?: () => void; onOpenNested?: () => void; onContextMenu?: (event: React.MouseEvent) => void; onToggleFavorite?: () => void; onRestore?: () => void; onPermanentDelete?: () => void;
 }) {
   const folder = folders.find(item => item.id === file.folderId);
   const isTrash = Boolean(onRestore || onPermanentDelete);
@@ -686,11 +873,16 @@ function LibraryListRow({
           <div className="panvas-lw-rowt"><LibraryListRowLeadingIcon file={file} /><span className="truncate">{file.title}</span></div>
           <div className="panvas-lw-tags">
             {file.tags.slice(0, 2).map(item => <button key={item} type="button" onClick={stop(() => onTagClick(item))} className="panvas-fc-tag panvas-fc-tag-btn focus-ring">{item}</button>)}
+            {onOpenNested && (file.subNotebookCount ?? 0) > 0 && (
+              <button type="button" onClick={stop(onOpenNested)} className="panvas-fc-tag panvas-fc-tag-btn text-panvas-accent-blue focus-ring">
+                +{file.subNotebookCount} nested
+              </button>
+            )}
           </div>
         </div>
       </div>
 
-      <span className="panvas-lw-cell">{file.type === 'pdf' ? 'PDF' : file.type === 'canvas' ? 'Canvas' : file.type[0].toUpperCase() + file.type.slice(1)}</span>
+      <span className="panvas-lw-cell">{file.type === 'pdf' ? 'PDF' : file.type === 'canvas' ? 'Canvas' : file.type === 'presentation' ? 'Slides' : file.type === 'document' ? 'Word Doc' : file.type[0].toUpperCase() + file.type.slice(1)}</span>
       <span className="panvas-lw-cell">{isTrash && file.originPath ? file.originPath : (folder?.name ?? '—')}</span>
       <span className="panvas-lw-cell">{file.pageCount ?? '—'}</span>
       <span className="panvas-lw-cell">{isTrash ? file.size : file.modified}</span>
@@ -713,6 +905,16 @@ function LibraryListRow({
               >
                 <FileEdit size={12} />
                 <span>Convert</span>
+              </button>
+            )}
+            {onExportDocx && (
+              <button type="button" onClick={stop(onExportDocx)} className="panvas-lw-open-btn focus-ring" title="Export .docx" aria-label={`Export ${file.title} as .docx`}>
+                <Download size={12} />
+              </button>
+            )}
+            {onDeleteDocx && (
+              <button type="button" onClick={stop(onDeleteDocx)} className="panvas-lw-trash-del focus-ring" title="Delete document" aria-label={`Delete ${file.title}`}>
+                <Trash2 size={12} />
               </button>
             )}
             <button type="button" onClick={stop(onOpen)} className="panvas-lw-open-btn focus-ring">Open</button>
