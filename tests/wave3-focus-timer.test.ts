@@ -60,7 +60,8 @@ function getTestServer(): Promise<ViteDevServer> {
     configFile: false,
     root: process.cwd(),
     logLevel: 'silent',
-    server: { middlewareMode: true },
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, watch: null, ws: false, hmr: false },
     resolve: { alias: { '@': path.resolve('src') } },
     plugins: [
       {

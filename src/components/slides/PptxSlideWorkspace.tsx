@@ -998,7 +998,7 @@ export function PptxSlideWorkspace({ deckId }: { deckId: string }) {
             {shapeMenuOpen && (
               <div
                 role="menu"
-                className="panvas-floating-surface absolute left-0 top-full z-30 mt-1.5 w-44 rounded-xl border border-panvas-border-subtle p-1 shadow-xl transition-transform duration-150 ease-out"
+                className="panvas-floating-surface absolute left-0 top-full z-30 mt-1.5 w-44 max-w-[calc(100vw-1.5rem)] rounded-xl border border-panvas-border-subtle p-1 shadow-xl transition-transform duration-150 ease-out"
               >
                 {SHAPE_OPTIONS.map(opt => (
                   <button
@@ -1105,7 +1105,7 @@ export function PptxSlideWorkspace({ deckId }: { deckId: string }) {
               <span className="hidden sm:inline">Slide Bg</span>
             </button>
             {bgMenuOpen && (
-              <div className="panvas-floating-surface absolute right-0 top-full z-30 mt-1.5 flex items-center gap-1.5 rounded-xl border border-panvas-border-subtle p-2 shadow-xl">
+              <div className="panvas-floating-surface absolute right-0 top-full z-30 mt-1.5 flex max-w-[calc(100vw-1.5rem)] flex-wrap items-center gap-1.5 rounded-xl border border-panvas-border-subtle p-2 shadow-xl">
                 {SLIDE_BG_SWATCHES.map(bg => (
                   <button
                     key={bg}
@@ -1164,10 +1164,10 @@ export function PptxSlideWorkspace({ deckId }: { deckId: string }) {
       </header>
 
       {/* Main Split Body */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div className="flex min-h-0 flex-1 flex-col md:flex-row overflow-hidden">
         {/* Left Filmstrip Rail */}
-        <aside className="flex w-52 shrink-0 flex-col border-r border-panvas-border-subtle bg-panvas-bg-secondary">
-          <div className="flex items-center justify-between border-b border-panvas-border-subtle px-3 py-2">
+        <aside className="flex shrink-0 flex-col border-b border-panvas-border-subtle bg-panvas-bg-secondary max-h-40 md:max-h-none md:w-52 md:border-b-0 md:border-r">
+          <div className="flex items-center justify-between border-b border-panvas-border-subtle px-3 py-1.5 md:py-2">
             <span className="text-xs font-semibold uppercase tracking-wider text-panvas-text-tertiary">
               Slides ({deck.slides.length})
             </span>
@@ -1184,7 +1184,7 @@ export function PptxSlideWorkspace({ deckId }: { deckId: string }) {
               {addSlideMenuOpen && (
                 <div
                   role="menu"
-                  className="panvas-floating-surface absolute left-0 top-full z-30 mt-1.5 w-44 rounded-xl border border-panvas-border-subtle p-1 shadow-xl"
+                  className="panvas-floating-surface absolute right-0 md:left-0 md:right-auto top-full z-30 mt-1.5 w-44 max-w-[calc(100vw-1.5rem)] rounded-xl border border-panvas-border-subtle p-1 shadow-xl"
                 >
                   {PRESET_OPTIONS.map(opt => (
                     <button
@@ -1202,7 +1202,7 @@ export function PptxSlideWorkspace({ deckId }: { deckId: string }) {
             </div>
           </div>
 
-          <div className="flex-1 space-y-2.5 overflow-y-auto p-2.5">
+          <div className="flex flex-1 flex-row gap-2 overflow-x-auto overflow-y-auto p-2 md:flex-col md:gap-0 md:space-y-2.5 md:overflow-x-hidden md:overflow-y-auto md:p-2.5">
             {deck.slides.map((slide, idx) => {
               const isActive = idx === activeSlideIndex;
               const thumbScale = 160 / deck.slideWidth;
@@ -1217,7 +1217,7 @@ export function PptxSlideWorkspace({ deckId }: { deckId: string }) {
                     setDragSlideIndex(null);
                   }}
                   onDragEnd={() => setDragSlideIndex(null)}
-                  className={`group rounded-xl border p-1.5 transition-colors ${
+                  className={`group shrink-0 rounded-xl border p-1.5 transition-colors md:shrink ${
                     isActive
                       ? 'border-panvas-accent-blue bg-panvas-accent-blue/10'
                       : 'border-panvas-border-subtle bg-panvas-bg-elevated hover:border-panvas-border-default'

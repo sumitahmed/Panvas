@@ -168,7 +168,7 @@ function PdfSplitPreview({ page, zoom }: { page: NotebookPage; zoom: number }) {
   const { pdfDocument, numPages, isLoading, error } = usePdfDocument(page.pdfDataId);
   const [fallbackSize, setFallbackSize] = useState({ width: 794, height: 1123 });
   const [currentDisplayPage, setCurrentDisplayPage] = useState(1);
-  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const [scrollRoot, setScrollRoot] = useState<HTMLDivElement | null>(null);
   const slotRefs = useRef(new Map<number, HTMLDivElement>());
   const visibleMapRef = useRef(new Map<number, boolean>());
 
@@ -255,7 +255,7 @@ function PdfSplitPreview({ page, zoom }: { page: NotebookPage; zoom: number }) {
           </button>
         </div>
       </div>
-      <div ref={scrollContainerRef} className="flex-1 space-y-4 overflow-auto p-4">
+      <div ref={setScrollRoot} className="flex-1 space-y-4 overflow-auto p-4">
         {orderedPages.map((pageNumber, idx) => (
           <PdfSplitPageSlot
             key={`${page.id}:${pageNumber}`}
@@ -265,7 +265,7 @@ function PdfSplitPreview({ page, zoom }: { page: NotebookPage; zoom: number }) {
             rotation={pdfState.rotations[pageNumber] ?? 0}
             zoom={zoom}
             fallbackSize={fallbackSize}
-            scrollRoot={scrollContainerRef.current}
+            scrollRoot={scrollRoot}
             onBecameVisible={handleVisible}
             registerRef={registerRef}
           />

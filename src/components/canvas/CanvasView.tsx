@@ -51,6 +51,11 @@ import {
   type CanvasEditorThemeMode,
 } from '@/services/canvas/canvasSceneState';
 
+const isElectronShell = typeof window !== 'undefined' && Boolean(window.panvas);
+const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPod|iPad/i.test(navigator.userAgent || navigator.platform);
+const isElectronOnWindows = isElectronShell && !isMac;
+const ELECTRON_CAPTION_SAFE_WIDTH = 156;
+
 type LibraryItems = readonly any[];
 type CanvasPointerPayload = {
   pointer: { x: number; y: number; tool: 'pointer' | 'laser' };
@@ -863,10 +868,16 @@ export function CanvasView() {
           onClick={() => exitFullscreenSession()}
           aria-label="Exit Fullscreen"
           title="Exit Fullscreen (Esc)"
-          className="panvas-layer-sheet fixed right-3 top-3 z-50 inline-flex h-8 items-center gap-1.5 rounded-full border border-panvas-border-default bg-panvas-bg-elevated/95 px-3 text-xs font-medium text-panvas-text-primary shadow-floating backdrop-blur-md transition-colors hover:bg-panvas-bg-hover active:scale-[0.97] motion-reduce:active:scale-100 focus-ring"
+          data-electron-caption-safe-width={ELECTRON_CAPTION_SAFE_WIDTH}
+          style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+          className={`panvas-layer-sheet fixed z-50 inline-flex h-8 max-w-[calc(100vw-1.5rem)] truncate items-center gap-1.5 rounded-full border border-panvas-border-default bg-panvas-bg-elevated/95 px-3 text-xs font-medium text-panvas-text-primary shadow-floating backdrop-blur-md transition-colors hover:bg-panvas-bg-hover active:scale-[0.97] motion-reduce:active:scale-100 focus-ring ${
+            isElectronOnWindows
+              ? 'right-[156px] top-[6px]'
+              : 'right-[max(0.75rem,env(safe-area-inset-right))] top-[max(0.75rem,env(safe-area-inset-top))]'
+          }`}
         >
           <Minimize2 size={13} className="shrink-0 text-panvas-text-secondary" aria-hidden="true" />
-          <span>Exit Fullscreen</span>
+          <span className="truncate">Exit Fullscreen</span>
         </button>
       )}
       {excalidrawAPI && (

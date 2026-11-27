@@ -184,6 +184,26 @@ function hydrateSectionGroup(raw: RawWasmSectionGroup): OneNoteParsedSectionGrou
   };
 }
 
+export const MAX_ONENOTE_BUNDLE_BYTES = 96 * 1024 * 1024;
+export const MAX_ONENOTE_BUNDLE_FILES = 512;
+
+function assertOneNoteBundleLimits(files: readonly OneNoteInputFile[]): void {
+  if (files.length > MAX_ONENOTE_BUNDLE_FILES) {
+    throw new Error(
+      `OneNote import bundle exceeds maximum file count (${MAX_ONENOTE_BUNDLE_FILES}).`,
+    );
+  }
+  let totalInputBytes = 0;
+  for (const file of files) {
+    totalInputBytes += file.bytes.byteLength;
+    if (totalInputBytes > MAX_ONENOTE_BUNDLE_BYTES) {
+      throw new Error(
+        'OneNote import bundle exceeds maximum supported size (96 MB).',
+      );
+    }
+  }
+}
+
 export interface OneNoteWasmExports {
   memory: WebAssembly.Memory;
   alloc: (len: number) => number;
@@ -203,6 +223,7 @@ export function createOneNoteWasmBackendFromInstance(
       if (signal?.aborted) {
         throw new DOMException('OneNote import cancelled.', 'AbortError');
       }
+      assertOneNoteBundleLimits(files);
 
       const payload = JSON.stringify({
         files: files.map((file) => {
@@ -265,7 +286,7 @@ export function createOneNoteWasmBackendFromInstance(
   };
 }
 
-let cachedWasmBackendPromise: Promise<OneNoteParserBackend> | null = null;
+let cachedWasmModulePromise: Promise<WebAssembly.Module> | null = null;
 
 function resolveWasmUrl(): string {
   const baseUrl =
@@ -276,14 +297,10 @@ function resolveWasmUrl(): string {
   return `${normalizedBase}wasm/panvas-onenote.wasm`;
 }
 
-/**
- * Lazily fetch and instantiate `public/wasm/panvas-onenote.wasm` on demand.
- * Zero bytes are loaded at Panvas startup.
- */
-export async function loadOneNoteWasmBackend(): Promise<OneNoteParserBackend> {
-  if (cachedWasmBackendPromise) return cachedWasmBackendPromise;
+async function loadOneNoteWasmModule(): Promise<WebAssembly.Module> {
+  if (cachedWasmModulePromise) return cachedWasmModulePromise;
 
-  cachedWasmBackendPromise = (async () => {
+  cachedWasmModulePromise = (async () => {
     const wasmUrl = resolveWasmUrl();
     const response = await fetch(wasmUrl);
     if (!response.ok) {
@@ -292,26 +309,45 @@ export async function loadOneNoteWasmBackend(): Promise<OneNoteParserBackend> {
       );
     }
     const bytes = await response.arrayBuffer();
-    const { instance } = await WebAssembly.instantiate(bytes, {});
-    const exports = instance.exports as unknown as Partial<OneNoteWasmExports>;
-    if (
-      !exports.memory
-      || typeof exports.alloc !== 'function'
-      || typeof exports.dealloc !== 'function'
-      || typeof exports.parse_bundle !== 'function'
-      || typeof exports.free_result !== 'function'
-    ) {
-      throw new Error('Loaded OneNote WASM module is missing required ABI exports.');
-    }
-    return createOneNoteWasmBackendFromInstance(exports as OneNoteWasmExports);
+    return WebAssembly.compile(bytes);
   })().catch((err) => {
-    cachedWasmBackendPromise = null;
+    cachedWasmModulePromise = null;
     throw err;
   });
 
-  return cachedWasmBackendPromise;
+  return cachedWasmModulePromise;
+}
+
+/**
+ * Lazily fetch and compile `public/wasm/panvas-onenote.wasm` on demand,
+ * instantiating a fresh `WebAssembly.Instance` per `parseFiles` call so
+ * WASM linear memory is eligible for GC once each import completes.
+ * Zero bytes are loaded at Panvas startup.
+ */
+export async function loadOneNoteWasmBackend(): Promise<OneNoteParserBackend> {
+  const compiledModule = await loadOneNoteWasmModule();
+  return {
+    async parseFiles(files: readonly OneNoteInputFile[], signal?: AbortSignal): Promise<OneNoteParsedBundle> {
+      if (signal?.aborted) {
+        throw new DOMException('OneNote import cancelled.', 'AbortError');
+      }
+      assertOneNoteBundleLimits(files);
+      const instance = await WebAssembly.instantiate(compiledModule, {});
+      const exports = instance.exports as unknown as Partial<OneNoteWasmExports>;
+      if (
+        !exports.memory
+        || typeof exports.alloc !== 'function'
+        || typeof exports.dealloc !== 'function'
+        || typeof exports.parse_bundle !== 'function'
+        || typeof exports.free_result !== 'function'
+      ) {
+        throw new Error('Loaded OneNote WASM module is missing required ABI exports.');
+      }
+      return createOneNoteWasmBackendFromInstance(exports as OneNoteWasmExports).parseFiles(files, signal);
+    },
+  };
 }
 
 export function resetOneNoteWasmBackendCacheForTests(): void {
-  cachedWasmBackendPromise = null;
+  cachedWasmModulePromise = null;
 }

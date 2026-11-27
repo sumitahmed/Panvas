@@ -144,6 +144,26 @@ export function VideoPlayerHost(): React.ReactElement | null {
     };
   }, []);
 
+  const clampOffset = (next: { x: number; y: number }): { x: number; y: number } => {
+    if (typeof window === 'undefined') return next;
+    const minX = Math.min(0, -(window.innerWidth - 220));
+    const minY = Math.min(0, -(window.innerHeight - 160));
+    return {
+      x: Math.min(16, Math.max(minX, next.x)),
+      y: Math.min(16, Math.max(minY, next.y)),
+    };
+  };
+
+  useEffect(() => {
+    if (!floatingVideoId) return;
+    const handleResize = () => {
+      setOffset((prev) => clampOffset(prev));
+    };
+    handleResize();
+    window.addEventListener('resize', handleResize, { passive: true });
+    return () => window.removeEventListener('resize', handleResize);
+  }, [floatingVideoId]);
+
   const beginDrag = (e: React.PointerEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest('button')) return;
     e.preventDefault();
@@ -164,10 +184,12 @@ export function VideoPlayerHost(): React.ReactElement | null {
       if (!dragRef.current) return;
       const dx = moveEvent.clientX - dragRef.current.startX;
       const dy = moveEvent.clientY - dragRef.current.startY;
-      setOffset({
-        x: Math.min(40, Math.max(-(window.innerWidth - 280), dragRef.current.origX + dx)),
-        y: Math.min(40, Math.max(-(window.innerHeight - 160), dragRef.current.origY + dy)),
-      });
+      setOffset(
+        clampOffset({
+          x: dragRef.current.origX + dx,
+          y: dragRef.current.origY + dy,
+        }),
+      );
     };
 
     const onUp = () => {
@@ -257,7 +279,7 @@ export function VideoPlayerHost(): React.ReactElement | null {
             role="dialog"
             aria-modal="true"
             aria-labelledby="add-video-dialog-title"
-            className="panvas-dialog relative z-10 w-full max-w-md rounded-2xl border border-panvas-border-default bg-panvas-bg-elevated p-5 shadow-2xl"
+            className="panvas-dialog relative z-10 w-full max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain rounded-2xl border border-panvas-border-default bg-panvas-bg-elevated p-5 shadow-2xl"
           >
             <div className="flex items-start justify-between gap-3">
               <div>
@@ -347,10 +369,10 @@ export function VideoPlayerHost(): React.ReactElement | null {
         <aside
           aria-label="Floating lecture video player"
           style={{ transform: `translate3d(${offset.x}px, ${offset.y}px, 0)` }}
-          className={`pointer-events-auto fixed bottom-4 right-4 z-40 flex flex-col overflow-hidden rounded-xl border border-panvas-border-default bg-panvas-bg-elevated shadow-2xl ${
+          className={`pointer-events-auto fixed bottom-4 right-3 sm:right-4 z-40 flex flex-col overflow-hidden rounded-xl border border-panvas-border-default bg-panvas-bg-elevated shadow-2xl ${
             minimized
-              ? 'w-72'
-              : 'w-[380px] max-w-[calc(100vw-2rem)] max-h-[min(520px,calc(100vh-5rem))]'
+              ? 'w-72 max-w-[calc(100vw-1.5rem)]'
+              : 'w-[min(360px,calc(100vw-1.5rem))] max-h-[min(520px,calc(100dvh-5rem))]'
           }`}
         >
           <div

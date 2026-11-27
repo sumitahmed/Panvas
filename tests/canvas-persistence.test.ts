@@ -54,7 +54,7 @@ test('real Canvas repository saves Electron object/null loads, settings and imag
   };
   const server = await createServer({
     configFile: false, envDir: directory, appType: 'custom', logLevel: 'silent',
-    server: { middlewareMode: true }, optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, watch: null, ws: false, hmr: false }, optimizeDeps: { noDiscovery: true },
     resolve: { alias: { '@': path.resolve('src') } },
     plugins: [{ name: 'canvas-boundary-test', enforce: 'pre', load(id) {
       const key = Object.keys(stubs).find((suffix) => id.replaceAll('\\', '/').endsWith(suffix));

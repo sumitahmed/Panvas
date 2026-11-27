@@ -249,6 +249,16 @@ export function ContextMenu() {
     const targetPage = notebookPages.find(p => p.id === targetId);
     const targetNotebook = targetPage ? notebooks.find(n => n.id === targetPage.notebookId) : undefined;
     menuItems.push({
+      label: 'New Page',
+      icon: <FileText size={13} />,
+      action: () => {
+        if (targetPage?.sectionId) {
+          openCreateDialog('page', targetPage.sectionId);
+        }
+        closeContextMenu();
+      },
+    });
+    menuItems.push({
       label: 'Open in Split View',
       icon: <Columns2 size={13} />,
       action: () => {
@@ -504,6 +514,9 @@ export function ContextMenu() {
     });
   }
 
+  const menuWidth = 208;
+  const estimatedHeight = Math.min(menuItems.length * 36 + 12, window.innerHeight - 16);
+
   return (
     <motion.div
       ref={ref}
@@ -512,10 +525,10 @@ export function ContextMenu() {
       initial={{ opacity: 0, scale: 0.96 }}
       animate={{ opacity: 1, scale: 1 }}
       transition={{ duration: 0.15, ease: 'easeOut' }}
-        className="panvas-overlay panvas-menu fixed w-52 p-1.5"
+      className="panvas-overlay panvas-menu fixed w-52 max-h-[calc(100dvh-16px)] overflow-y-auto overscroll-contain p-1.5"
       style={{
-        left: Math.max(8, Math.min(x, window.innerWidth - 216)),
-        top: Math.max(8, Math.min(y, window.innerHeight - menuItems.length * 36 - 16)),
+        left: Math.max(8, Math.min(x, window.innerWidth - menuWidth - 8)),
+        top: Math.max(8, Math.min(y, window.innerHeight - estimatedHeight - 8)),
       }}
     >
       {menuItems.map((item, i) => (

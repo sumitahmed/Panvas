@@ -25,6 +25,11 @@ import { useHasTouchInput } from '@/hooks/useHasTouchInput';
 import { PanvasAiHost } from '@/ai/PanvasAiHost';
 import { StudyReminderWatcher } from './StudyReminderWatcher';
 
+const isElectronShell = typeof window !== 'undefined' && Boolean(window.panvas);
+const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPod|iPad/i.test(navigator.userAgent || navigator.platform);
+const isElectronOnWindows = isElectronShell && !isMac;
+const ELECTRON_CAPTION_SAFE_WIDTH = 156;
+
 interface AppShellProps {
   children: React.ReactNode;
 }
@@ -227,10 +232,18 @@ export function AppShell({ children }: AppShellProps) {
           onClick={() => exitFullscreenSession(setLocation)}
           aria-label="Exit Fullscreen"
           title={splitFullscreenSnapshot ? 'Exit Fullscreen and restore Split View (Esc)' : 'Exit Fullscreen (Esc)'}
-          className={`panvas-layer-sheet fixed right-3 ${hideAppChrome ? 'top-3' : 'top-12'} z-50 inline-flex h-8 items-center gap-1.5 rounded-full border border-panvas-border-default bg-panvas-bg-elevated/95 px-3 text-xs font-medium text-panvas-text-primary shadow-floating backdrop-blur-md transition-colors hover:bg-panvas-bg-hover active:scale-[0.97] motion-reduce:active:scale-100 focus-ring`}
+          data-electron-caption-safe-width={ELECTRON_CAPTION_SAFE_WIDTH}
+          style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+          className={`panvas-layer-sheet fixed z-50 inline-flex h-8 max-w-[calc(100vw-1.5rem)] truncate items-center gap-1.5 rounded-full border border-panvas-border-default bg-panvas-bg-elevated/95 px-3 text-xs font-medium text-panvas-text-primary shadow-floating backdrop-blur-md transition-colors hover:bg-panvas-bg-hover active:scale-[0.97] motion-reduce:active:scale-100 focus-ring ${
+            hideAppChrome && isElectronOnWindows
+              ? 'right-[156px] top-[6px]'
+              : hideAppChrome
+                ? 'right-[max(0.75rem,env(safe-area-inset-right))] top-[max(0.75rem,env(safe-area-inset-top))]'
+                : 'right-[max(0.75rem,env(safe-area-inset-right))] top-[calc(3rem+env(safe-area-inset-top))]'
+          }`}
         >
           <Minimize2 size={13} className="shrink-0 text-panvas-text-secondary" aria-hidden="true" />
-          <span>{splitFullscreenSnapshot ? 'Exit Fullscreen · Return to Split' : 'Exit Fullscreen'}</span>
+          <span className="truncate">{splitFullscreenSnapshot ? 'Exit Fullscreen · Return to Split' : 'Exit Fullscreen'}</span>
         </button>
       )}
     </div>

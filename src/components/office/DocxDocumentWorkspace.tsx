@@ -473,7 +473,7 @@ export function DocxDocumentWorkspace({ docId }: { docId: string }) {
               Page Setup
             </button>
             {showPageSetup && (
-              <div className="panvas-overlay absolute right-0 top-[calc(100%+6px)] z-30 w-72 rounded-xl border border-panvas-border-default bg-panvas-bg-elevated p-3.5 shadow-glass-lg">
+              <div className="panvas-overlay absolute right-0 top-[calc(100%+6px)] z-30 w-[min(18rem,calc(100vw-1.5rem))] max-h-[calc(100dvh-6rem)] overflow-y-auto overscroll-contain rounded-xl border border-panvas-border-default bg-panvas-bg-elevated p-3.5 shadow-glass-lg">
                 <div className="mb-2.5 flex items-center justify-between">
                   <span className="text-xs font-semibold text-panvas-text-primary">Page Setup</span>
                   <button
@@ -683,7 +683,7 @@ export function DocxDocumentWorkspace({ docId }: { docId: string }) {
       </div>
 
       {/* Document Viewport — Native Crisp Paper Sheet */}
-      <div className="flex-1 overflow-auto px-4 py-8 sm:px-8">
+      <div className="min-w-0 flex-1 overflow-auto px-2 py-3 sm:p-6">
         <div
           ref={sheetRef}
           className="relative mx-auto rounded-[2px] border border-panvas-border-default/80 shadow-[0_8px_30px_rgba(0,0,0,0.14)] print:border-0 print:shadow-none"

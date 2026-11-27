@@ -119,7 +119,8 @@ export function OverlayManager({
       const maxHeight = shouldUseSheet ? Math.max(0, viewportBottom - viewportTop) : shouldOpenBelow ? spaceBelow : spaceAbove;
       // Constrain the rendered panel itself before positioning it. Clamping
       // only the positioning math leaves tall children behind the tool dock.
-      if (Math.abs(lastWrittenMaxHeight - maxHeight) >= 0.5) {
+      if (Math.abs(lastWrittenMaxHeight - maxHeight) >= 0.5 || (!shouldUseSheet && naturalHeight > maxHeight)) {
+        overlay.style.minHeight = '0px';
         overlay.style.maxHeight = `${maxHeight}px`;
         overlay.style.setProperty('--panvas-overlay-max-height', `${maxHeight}px`);
         lastWrittenMaxHeight = maxHeight;
@@ -222,13 +223,15 @@ export function OverlayManager({
       data-panvas-overlay-id={overlayId}
       data-panvas-overlay-parent={parentOverlayId ?? undefined}
       data-overlay-mode={shouldUseSheet ? 'sheet' : 'popover'}
-      className={`panvas-overlay panvas-anchored-overlay fixed overflow-auto overscroll-contain ${shouldUseSheet ? 'panvas-mobile-sheet' : ''}`}
+      className={`panvas-overlay panvas-anchored-overlay fixed min-h-0 overflow-auto overscroll-contain ${shouldUseSheet ? 'panvas-mobile-sheet' : ''}`}
       style={{
         top: position.top,
         left: position.left,
         bottom: 'auto',
+        minHeight: 0,
         maxWidth: position.top === -9999 ? 'calc(100dvw - 24px)' : position.maxWidth,
         maxHeight: position.top === -9999 ? 'calc(100dvh - 24px)' : position.maxHeight,
+        ['--panvas-overlay-max-height' as string]: position.top === -9999 ? 'calc(100dvh - 24px)' : `${position.maxHeight}px`,
         visibility: position.top === -9999 ? 'hidden' : 'visible',
         zIndex,
       }}

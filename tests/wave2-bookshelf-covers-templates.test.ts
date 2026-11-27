@@ -113,7 +113,7 @@ test('NotebookCoverThumbnail renders shelf, mini, and full variants across Core 
     root: process.cwd(),
     appType: 'custom',
     logLevel: 'silent',
-    server: { middlewareMode: true },
+    server: { middlewareMode: true, watch: null, ws: false, hmr: false },
     optimizeDeps: { noDiscovery: true },
     resolve: { alias: { '@': path.resolve('src') } },
   });
@@ -219,7 +219,7 @@ test('TemplateRegistry has zero hardcoded SVG <text> labels and renders all Good
     root: process.cwd(),
     appType: 'custom',
     logLevel: 'silent',
-    server: { middlewareMode: true },
+    server: { middlewareMode: true, watch: null, ws: false, hmr: false },
     optimizeDeps: { noDiscovery: true },
     resolve: { alias: { '@': path.resolve('src') } },
   });

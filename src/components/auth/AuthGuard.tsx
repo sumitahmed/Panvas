@@ -70,7 +70,7 @@ export function AuthGuard({ children }: AuthGuardProps) {
             initial={{ opacity: 0, y: 50, scale: 0.95 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, scale: 0.95 }}
-            className="panvas-local-mode-prompt panvas-layer-system fixed bottom-16 right-5 w-[300px] rounded-xl glass-panel p-4 shadow-2xl"
+            className="panvas-local-mode-prompt panvas-layer-floating fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] right-3 w-[min(300px,calc(100vw-1.5rem))] sm:bottom-16 sm:right-5 rounded-xl glass-panel p-4 shadow-2xl"
           >
             <button
               type="button"
@@ -85,12 +85,12 @@ export function AuthGuard({ children }: AuthGuardProps) {
               <div className="w-8 h-8 rounded-lg bg-panvas-bg-secondary border border-panvas-border-subtle flex items-center justify-center shrink-0 mt-0.5">
                 <ShieldAlert size={16} className="text-panvas-text-secondary" />
               </div>
-              <div>
+              <div className="min-w-0 flex-1">
                 <h3 className="text-sm font-semibold text-panvas-text-primary">Local Mode Active</h3>
                 <p className="text-xs text-panvas-text-secondary mt-1 leading-relaxed">
                   Your data is stored on this device. Cloud sync is {(CLOUD_SYNC_V2_ENABLED || CLOUD_SYNC_ENABLED) ? 'available when you connect Google Drive' : 'disabled in this build'}.
                 </p>
-                {(CLOUD_SYNC_V2_ENABLED || CLOUD_SYNC_ENABLED) && <div className="mt-3 flex gap-2">
+                {(CLOUD_SYNC_V2_ENABLED || CLOUD_SYNC_ENABLED) && <div className="mt-3 flex flex-wrap gap-2">
                   <button
                     type="button"
                     onClick={openCloudSync}

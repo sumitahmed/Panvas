@@ -639,7 +639,8 @@ test('Bug 3 regression: notebookDB & NotebookRepository never query unindexed ca
     configFile: false,
     root: process.cwd(),
     logLevel: 'silent',
-    server: { middlewareMode: true },
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, watch: null, ws: false, hmr: false },
     resolve: { alias: { '@': path.resolve('src') } },
     ssr: { noExternal: ['@supabase/supabase-js'] },
     plugins: [
@@ -727,7 +728,8 @@ test('Bug 4 regression: BottomNavigation adapts across wide, medium (Sidebar + P
     configFile: false,
     root: process.cwd(),
     logLevel: 'silent',
-    server: { middlewareMode: true },
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, watch: null, ws: false, hmr: false },
     resolve: { alias: { '@': path.resolve('src') } },
     ssr: { noExternal: ['pdfjs-dist', '@supabase/supabase-js', 'dompurify'] },
     plugins: [

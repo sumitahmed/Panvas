@@ -1642,7 +1642,16 @@ function TextFormattingStrip({ editor, engine, enabled }: { editor: Editor | nul
 }
 
 function TogglePill({ on }: { on: boolean }) {
-  return <span className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${on ? 'bg-panvas-accent-blue' : 'bg-panvas-border-default'}`}><span className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${on ? 'translate-x-4' : 'translate-x-0.5'}`} /></span>;
+  return (
+    <span
+      aria-hidden="true"
+      className={`relative inline-block h-5 w-9 shrink-0 overflow-hidden rounded-full transition-colors ${on ? 'bg-panvas-accent-blue' : 'bg-panvas-border-default'}`}
+    >
+      <span
+        className={`absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-150 ease-out ${on ? 'translate-x-4' : 'translate-x-0'}`}
+      />
+    </span>
+  );
 }
 
 function PopupHeader({ title, closeLabel, onClose, left }: { title: React.ReactNode; closeLabel: string; onClose: () => void; left?: React.ReactNode }) {
@@ -1678,16 +1687,22 @@ function DrawingToolPopup({ toolName, settings, onUpdate, onClose, onOpenGesture
   const toolLabel = toolName.charAt(0).toUpperCase() + toolName.slice(1);
 
   return (
-    <section role="dialog" aria-label={`${toolLabel} settings`} className="w-[min(26.25rem,calc(100vw-1.5rem))] max-h-[min(34rem,calc(100dvh-6rem))] overflow-y-auto rounded-2xl border border-panvas-border-strong bg-panvas-bg-primary text-panvas-text-primary shadow-2xl max-[599px]:max-h-[min(400px,calc(100dvh-8rem))]">
-      <PopupHeader
-        title={`${toolLabel} Settings`}
-        closeLabel={`Close ${toolLabel} settings`}
-        onClose={onClose}
-        left={isConfigurableToolName(toolName) && <span className="grid h-7 w-7 place-items-center rounded-lg border border-panvas-border-subtle bg-panvas-bg-primary text-panvas-text-primary"><WritingToolIcon tool={toolName} size={17} color={settings.color} active /></span>}
-      />
+    <section
+      role="dialog"
+      aria-label={`${toolLabel} settings`}
+      className="flex w-[min(26.25rem,calc(100vw-1.5rem))] max-h-[min(42rem,var(--panvas-overlay-max-height,calc(100dvh-5rem)))] min-h-0 flex-col overflow-hidden rounded-2xl border border-panvas-border-strong bg-panvas-bg-primary text-panvas-text-primary shadow-2xl"
+    >
+      <div className="sticky top-0 z-10 shrink-0 bg-panvas-bg-primary/95 backdrop-blur-md">
+        <PopupHeader
+          title={`${toolLabel} Settings`}
+          closeLabel={`Close ${toolLabel} settings`}
+          onClose={onClose}
+          left={isConfigurableToolName(toolName) && <span className="grid h-7 w-7 place-items-center rounded-lg border border-panvas-border-subtle bg-panvas-bg-primary text-panvas-text-primary"><WritingToolIcon tool={toolName} size={17} color={settings.color} active /></span>}
+        />
+      </div>
 
-      <div className="grid grid-cols-1 gap-0 sm:grid-cols-2">
-        <div className="space-y-4 border-b border-panvas-border-subtle p-4 sm:border-b-0 sm:border-r">
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-0 overflow-y-auto overscroll-contain sm:grid-cols-2">
+        <div className="space-y-3 border-b border-panvas-border-subtle p-3.5 sm:border-b-0 sm:border-r">
           <div className="text-2xs font-semibold uppercase tracking-widest text-panvas-text-secondary">Stroke Style</div>
 
           {toolName === 'pen' && <div className="grid grid-cols-2 gap-1.5" role="group" aria-label="Pen nib">
@@ -1733,7 +1748,7 @@ function DrawingToolPopup({ toolName, settings, onUpdate, onClose, onOpenGesture
         </div>
 
         {/* Right: Color & Pressure */}
-        <div className="p-4 space-y-4">
+        <div className="p-3 space-y-2.5">
           <ColorPaletteControl
             label={toolLabel}
             color={settings.color}
@@ -1741,12 +1756,15 @@ function DrawingToolPopup({ toolName, settings, onUpdate, onClose, onOpenGesture
           />
 
           {/* Pressure Sensitivity */}
-          <div className="mt-3">
-            <div className="text-2xs font-semibold uppercase tracking-widest text-panvas-text-secondary mb-2">Pressure Sensitivity</div>
+          <div>
+            <div className="text-2xs font-semibold uppercase tracking-widest text-panvas-text-secondary mb-1.5">Pressure Sensitivity</div>
             <button
               type="button"
+              role="switch"
+              aria-label="Pressure Sensitivity"
+              aria-checked={settings.pressureSensitivity}
               onClick={() => onUpdate('pressureSensitivity', !settings.pressureSensitivity)}
-              className={`w-full flex items-center justify-between rounded-lg px-3 py-2 text-xs transition-colors border ${
+              className={`w-full flex items-center justify-between rounded-lg px-3 py-1.5 text-left text-xs transition-colors border focus-ring ${
                 settings.pressureSensitivity
                   ? 'bg-panvas-accent-blue/10 text-panvas-accent-blue border-panvas-accent-blue/30'
                   : 'bg-panvas-bg-secondary text-panvas-text-secondary border-panvas-border-subtle'
@@ -1758,9 +1776,9 @@ function DrawingToolPopup({ toolName, settings, onUpdate, onClose, onOpenGesture
           </div>
 
           {/* Pressure Curve Preview */}
-          <div className="rounded-lg bg-panvas-bg-secondary p-2.5 border border-panvas-border-subtle">
-            <div className="text-2xs text-panvas-text-tertiary mb-1">Test Area</div>
-            <svg className="w-full h-10" viewBox="0 0 180 40" fill="none">
+          <div className="rounded-lg bg-panvas-bg-secondary p-2 border border-panvas-border-subtle">
+            <div className="text-2xs text-panvas-text-tertiary mb-0.5">Test Area</div>
+            <svg className="w-full h-8" viewBox="0 0 180 40" fill="none">
               <path
                 d="M8 32C40 28 60 8 90 12S140 30 172 10"
                 stroke={settings.color}
@@ -1799,7 +1817,7 @@ function DrawingToolPopup({ toolName, settings, onUpdate, onClose, onOpenGesture
               <button
                 type="button"
                 onClick={onOpenGestures}
-                className="flex w-full items-center justify-between rounded-lg border border-panvas-border-strong bg-panvas-bg-secondary px-3 py-2.5 text-left text-xs text-panvas-text-primary transition-colors hover:bg-panvas-bg-hover focus-ring"
+                className="flex w-full items-center justify-between rounded-lg border border-panvas-border-strong bg-panvas-bg-secondary px-3 py-2 text-left text-xs text-panvas-text-primary transition-colors hover:bg-panvas-bg-hover focus-ring"
                 aria-label="Open ink gesture settings"
               >
                 <span className="flex items-center gap-2 font-medium"><Spline size={16} strokeWidth={1.8} className="text-panvas-text-secondary" aria-hidden="true" />Ink gestures</span>

@@ -161,7 +161,7 @@ test('swatches stay crisp 1:1 circles across overflow sheets and tablet presets 
   assert.match(styles, /\.panvas-notebook-workspace:has\(> \.panvas-notebook-chrome--two-tier\):has\(> \.panvas-properties-panel\)\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\)\s*auto;/);
   assert.match(styles, /\.panvas-local-mode-prompt[\s\S]*--panvas-tool-dock-height/);
   assert.match(toolbar, /aspect-square/);
-  assert.match(toolbar, /max-h-\[min\(34rem,calc\(100dvh-6rem\)\)\] overflow-y-auto/);
+  assert.match(toolbar, /max-h-\[min\(42rem,var\(--panvas-overlay-max-height,calc\(100dvh-5rem\)\)\)\][\s\S]*overflow-y-auto/);
   assert.match(toolbar, /showToolChip=\{usePhoneToolOrder && activeTool !== 'pen'\}/);
   assert.match(toolbar, /panvas-tablet-dock-toolbar/);
   assert.match(toolbar, /asSheet=\{viewportTier === 'phone'\}/);

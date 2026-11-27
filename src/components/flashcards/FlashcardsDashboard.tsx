@@ -587,7 +587,7 @@ export function FlashcardsDashboard() {
          ================================================================ */}
       {mode !== 'study' && (
         <section aria-label="Flashcards summary" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <div className="rounded-xl border border-panvas-border-subtle bg-panvas-bg-elevated p-3.5 shadow-sm">
+          <div className="min-w-0 rounded-xl border border-panvas-border-subtle bg-panvas-bg-elevated p-3.5 shadow-sm">
             <div className="flex items-center justify-between text-[11px] font-medium text-panvas-text-tertiary">
               <span>Due Today</span>
               <span className="h-2 w-2 rounded-full bg-panvas-accent-amber" aria-hidden="true" />
@@ -600,7 +600,7 @@ export function FlashcardsDashboard() {
             </p>
           </div>
 
-          <div className="rounded-xl border border-panvas-border-subtle bg-panvas-bg-elevated p-3.5 shadow-sm">
+          <div className="min-w-0 rounded-xl border border-panvas-border-subtle bg-panvas-bg-elevated p-3.5 shadow-sm">
             <div className="flex items-center justify-between text-[11px] font-medium text-panvas-text-tertiary">
               <span>New Cards</span>
               <span className="h-2 w-2 rounded-full bg-panvas-accent-blue" aria-hidden="true" />
@@ -613,7 +613,7 @@ export function FlashcardsDashboard() {
             </p>
           </div>
 
-          <div className="rounded-xl border border-panvas-border-subtle bg-panvas-bg-elevated p-3.5 shadow-sm">
+          <div className="min-w-0 rounded-xl border border-panvas-border-subtle bg-panvas-bg-elevated p-3.5 shadow-sm">
             <div className="flex items-center justify-between text-[11px] font-medium text-panvas-text-tertiary">
               <span>Mastered</span>
               <span className="h-2 w-2 rounded-full bg-panvas-accent-emerald" aria-hidden="true" />
@@ -626,7 +626,7 @@ export function FlashcardsDashboard() {
             </p>
           </div>
 
-          <div className="rounded-xl border border-panvas-border-subtle bg-panvas-bg-elevated p-3.5 shadow-sm">
+          <div className="min-w-0 rounded-xl border border-panvas-border-subtle bg-panvas-bg-elevated p-3.5 shadow-sm">
             <div className="flex items-center justify-between text-[11px] font-medium text-panvas-text-tertiary">
               <span>Total Decks</span>
               <Layers size={13} className="text-panvas-text-tertiary" aria-hidden="true" />
@@ -647,7 +647,7 @@ export function FlashcardsDashboard() {
       {mode === 'overview' && (
         <section aria-label="Flashcard decks" className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div>
+            <div className="min-w-0">
               <h2 className="text-sm font-semibold text-panvas-text-primary">Your Decks</h2>
               <p className="text-[11px] text-panvas-text-tertiary">
                 Review due cards with SM-2 intervals or open a deck to add and edit prompts.
@@ -1143,7 +1143,7 @@ export function FlashcardsDashboard() {
             <div
               role="group"
               aria-label="Filter cards"
-              className="inline-flex items-center gap-0.5 rounded-lg border border-panvas-border-subtle bg-panvas-bg-secondary p-0.5"
+              className="inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-lg border border-panvas-border-subtle bg-panvas-bg-secondary p-0.5"
             >
               {(['all', 'due', 'new', 'mastered'] as const).map((tab) => {
                 const active = cardFilter === tab;
@@ -1168,7 +1168,7 @@ export function FlashcardsDashboard() {
               })}
             </div>
 
-            <label className="relative flex min-w-[220px] flex-1 max-w-xs items-center">
+            <label className="relative flex w-full min-w-0 flex-1 items-center sm:w-auto sm:min-w-[220px] sm:max-w-xs">
               <Search size={14} className="pointer-events-none absolute left-2.5 text-panvas-text-tertiary" aria-hidden="true" />
               <input
                 type="search"
@@ -1281,17 +1281,17 @@ export function FlashcardsDashboard() {
          ================================================================ */}
       {mode === 'study' && (
         <section aria-label="Flashcard study session" className="mx-auto max-w-2xl space-y-4">
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <button
               type="button"
               onClick={exitStudySession}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-panvas-border-default bg-panvas-bg-elevated px-2.5 text-xs font-medium text-panvas-text-primary hover:bg-panvas-bg-hover active:scale-[0.97] motion-reduce:active:scale-100 focus-ring"
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-panvas-border-default bg-panvas-bg-elevated px-2.5 text-xs font-medium text-panvas-text-primary hover:bg-panvas-bg-hover active:scale-[0.97] motion-reduce:active:scale-100 focus-ring"
             >
               <ArrowLeft size={13} aria-hidden="true" />
               Exit (Esc)
             </button>
-            <div className="text-center">
-              <div className="text-xs font-semibold text-panvas-text-primary">
+            <div className="min-w-0 flex-1 text-center">
+              <div className="truncate text-xs font-semibold text-panvas-text-primary">
                 {studyScopeDeckId ? deckNameById.get(studyScopeDeckId) ?? 'Deck Study' : 'All Due Flashcards'}
               </div>
               {!sessionDone && studyQueue.length > 0 && (
@@ -1300,7 +1300,7 @@ export function FlashcardsDashboard() {
                 </div>
               )}
             </div>
-            <div className="w-20 text-right font-mono text-[11px] tabular-nums text-panvas-text-tertiary">
+            <div className="shrink-0 text-right font-mono text-[11px] tabular-nums text-panvas-text-tertiary sm:w-20">
               {totalReviewedInSession} done
             </div>
           </div>
@@ -1331,7 +1331,7 @@ export function FlashcardsDashboard() {
                 {totalReviewedInSession === 1 ? 'card' : 'cards'} using SM-2 scheduling.
               </p>
 
-              <div className="mx-auto mt-4 grid max-w-md grid-cols-4 gap-2">
+              <div className="mx-auto mt-4 grid max-w-md grid-cols-2 gap-2 sm:grid-cols-4">
                 {RATING_CONFIG.map((cfg) => (
                   <div
                     key={cfg.rating}

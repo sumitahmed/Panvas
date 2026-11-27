@@ -148,7 +148,22 @@ export function LectureVideoPlayer({
     const unsub = subscribeVideos(() => {
       void Promise.all([getVideo(videoId), listTimestamps(videoId)]).then(([rec, notes]) => {
         if (cancelled) return;
-        if (rec) setVideo(rec);
+        if (rec) {
+          setVideo((prev) => {
+            if (
+              prev &&
+              prev.id === rec.id &&
+              prev.sourceType === 'local-blob' &&
+              rec.sourceType === 'local-blob' &&
+              prev.fileName === rec.fileName &&
+              prev.fileSizeBytes === rec.fileSizeBytes &&
+              prev.blob
+            ) {
+              return { ...rec, blob: prev.blob };
+            }
+            return rec;
+          });
+        }
         setTimestamps(notes);
       });
     });
@@ -161,17 +176,21 @@ export function LectureVideoPlayer({
   }, [flushProgress, videoId]);
 
   // Ref-counted Object URL lifecycle for local blob playback
-  const localObjectUrl = useMemo(() => {
-    if (!video || video.sourceType !== 'local-blob' || !video.blob) return '';
-    return acquireVideoObjectUrl(video.id, video.blob);
-  }, [video?.id, video?.blob, video?.sourceType]);
+  const [localObjectUrl, setLocalObjectUrl] = useState('');
+  const videoBlob = video?.sourceType === 'local-blob' ? video.blob : undefined;
 
   useEffect(() => {
-    if (!localObjectUrl || !video) return;
+    if (!video?.id || !videoBlob) {
+      setLocalObjectUrl('');
+      return;
+    }
+    const activeVideoId = video.id;
+    const url = acquireVideoObjectUrl(activeVideoId, videoBlob);
+    setLocalObjectUrl(url);
     return () => {
-      releaseVideoObjectUrl(video.id);
+      releaseVideoObjectUrl(activeVideoId);
     };
-  }, [localObjectUrl, video?.id]);
+  }, [video?.id, videoBlob]);
 
   // Send YouTube IFrame API command
   const sendYouTubeCommand = useCallback((func: string, args: unknown[] = []) => {

@@ -20,6 +20,9 @@ use typed_path::{PathType, TypedPath, TypedPathBuf};
 const HALF_INCH_PX: f32 = 48.0;
 /// 1 ink unit (0.01 mm) in CSS pixels at 96 DPI (96 / 2540).
 const INK_UNIT_PX: f32 = 96.0 / 2540.0;
+const MAX_WASM_REQUEST_BYTES: usize = 128 * 1024 * 1024;
+const MAX_DECODED_TOTAL_BYTES: usize = 96 * 1024 * 1024;
+const MAX_BUNDLE_FILES: usize = 512;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1063,10 +1066,13 @@ fn scan_section_page_metadata(bytes: &[u8]) -> Vec<RawPageNodeMeta> {
                         bytes[data_off + 2],
                         bytes[data_off + 3],
                     ]) as usize;
-                    if data_off + 4 + cb > bytes.len() {
+                    let Some(next_off) = data_off.checked_add(4).and_then(|v| v.checked_add(cb)) else {
+                        break;
+                    };
+                    if next_off > bytes.len() {
                         break;
                     }
-                    data_off += 4 + cb;
+                    data_off = next_off;
                 }
                 0x08 | 0x0A | 0x0C => {}
                 0x09 | 0x0B | 0x0D => {
@@ -1302,6 +1308,13 @@ fn stem_of(path: &str) -> String {
 }
 
 fn process_request(req_bytes: &[u8]) -> BundleResponse {
+    if req_bytes.len() > MAX_WASM_REQUEST_BYTES {
+        return BundleResponse {
+            error: Some("OneNote import bundle exceeds maximum supported size (128 MB).".to_owned()),
+            ..Default::default()
+        };
+    }
+
     let req: BundleRequest = match serde_json::from_slice(req_bytes) {
         Ok(r) => r,
         Err(err) => {
@@ -1312,6 +1325,16 @@ fn process_request(req_bytes: &[u8]) -> BundleResponse {
         }
     };
 
+    if req.files.len() > MAX_BUNDLE_FILES {
+        return BundleResponse {
+            error: Some(format!(
+                "OneNote import bundle exceeds maximum file count ({MAX_BUNDLE_FILES})."
+            )),
+            ..Default::default()
+        };
+    }
+
+    let mut total_decoded: usize = 0;
     let mut fs_map: HashMap<String, Vec<u8>> = HashMap::new();
     for file in req.files {
         let norm = normalize_virtual_path(&file.path);
@@ -1322,6 +1345,19 @@ fn process_request(req_bytes: &[u8]) -> BundleResponse {
         };
         match BASE64.decode(file.bytes_base64.as_bytes()) {
             Ok(bytes) => {
+                let Some(next_total) = total_decoded.checked_add(bytes.len()) else {
+                    return BundleResponse {
+                        error: Some("OneNote import bundle decoded size overflow.".to_owned()),
+                        ..Default::default()
+                    };
+                };
+                if next_total > MAX_DECODED_TOTAL_BYTES {
+                    return BundleResponse {
+                        error: Some("OneNote import bundle exceeds maximum decoded size (96 MB).".to_owned()),
+                        ..Default::default()
+                    };
+                }
+                total_decoded = next_total;
                 fs_map.insert(key, bytes);
             }
             Err(err) => {
@@ -1445,12 +1481,19 @@ pub unsafe extern "C" fn dealloc(ptr: *mut u8, len: usize) {
 
 #[no_mangle]
 pub unsafe extern "C" fn parse_bundle(req_ptr: *const u8, req_len: usize) -> u64 {
-    let req_bytes = if req_ptr.is_null() || req_len == 0 {
-        &[]
+    let response = if req_len > MAX_WASM_REQUEST_BYTES {
+        BundleResponse {
+            error: Some("OneNote import bundle exceeds maximum supported size (128 MB).".to_owned()),
+            ..Default::default()
+        }
     } else {
-        std::slice::from_raw_parts(req_ptr, req_len)
+        let req_bytes = if req_ptr.is_null() || req_len == 0 {
+            &[]
+        } else {
+            std::slice::from_raw_parts(req_ptr, req_len)
+        };
+        process_request(req_bytes)
     };
-    let response = process_request(req_bytes);
     let json_bytes = serde_json::to_vec(&response).unwrap_or_else(|err| {
         format!(r#"{{"error":"JSON serialization failed: {err}"}}"#).into_bytes()
     });
@@ -1468,4 +1511,46 @@ pub unsafe extern "C" fn free_result(ptr: *mut u8, len: usize) {
     }
     let slice_ptr = std::ptr::slice_from_raw_parts_mut(ptr, len);
     let _ = Box::from_raw(slice_ptr);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scan_section_page_metadata_handles_u32_max_var_len_without_overflow() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&3u16.to_le_bytes()); // c_props = 3
+        bytes.extend_from_slice(&0x1400_1C01u32.to_le_bytes()); // ptype=0x05, base=0x1C01 (width)
+        bytes.extend_from_slice(&0x1400_1C02u32.to_le_bytes()); // ptype=0x05, base=0x1C02 (height)
+        bytes.extend_from_slice(&(0x07u32 << 26).to_le_bytes()); // ptype=0x07 (var-len)
+        bytes.extend_from_slice(&17.0f32.to_le_bytes());
+        bytes.extend_from_slice(&22.0f32.to_le_bytes());
+        bytes.extend_from_slice(&u32::MAX.to_le_bytes()); // cb = 0xFFFF_FFFF
+
+        let metas = scan_section_page_metadata(&bytes);
+        assert_eq!(metas.len(), 1);
+        assert!(metas[0].width_px.is_some());
+        assert!(metas[0].height_px.is_some());
+    }
+
+    #[test]
+    fn process_request_rejects_empty_invalid_json_and_excessive_files() {
+        let empty_res = process_request(b"");
+        assert!(empty_res.error.is_some());
+
+        let invalid_res = process_request(b"{not-json");
+        assert!(invalid_res.error.is_some());
+
+        let too_many_files: Vec<String> = (0..=MAX_BUNDLE_FILES)
+            .map(|i| format!(r#"{{"path":"sec-{i}.one","bytesBase64":""}}"#))
+            .collect();
+        let req_json = format!(r#"{{"files":[{}]}}"#, too_many_files.join(","));
+        let too_many_res = process_request(req_json.as_bytes());
+        assert!(too_many_res
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("maximum file count"));
+    }
 }

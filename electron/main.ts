@@ -8,7 +8,6 @@ import { registerKnowledgeHandlers } from './ipc/knowledge-handlers.js';
 import { registerRecognitionHandlers } from './ipc/recognition-handlers.js';
 import { registerCloudSyncHandlers } from './ipc/cloudsync-handlers.js';
 import { registerCloudSyncDiagnosticHandler } from './ipc/cloudsync-diagnostic-handler.js';
-import { initDiscordRpc, destroyDiscordRpc } from './discord-rpc.js';
 import { writeQueue } from './ipc/write-queue.js';
 import { GracefulShutdownController } from './graceful-shutdown.js';
 
@@ -185,6 +184,8 @@ if (!gotSingleInstanceLock) {
   const loadMathOcr = () => (mathOcrPromise ??= import('./ipc/math-ocr-handlers.js'));
   let aiSidecarPromise: Promise<typeof import('./ipc/ai-sidecar.js')> | null = null;
   const loadAiSidecar = () => (aiSidecarPromise ??= import('./ipc/ai-sidecar.js'));
+  let discordRpcPromise: Promise<typeof import('./discord-rpc.js')> | null = null;
+  const loadDiscordRpc = () => (discordRpcPromise ??= import('./discord-rpc.js'));
 
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') {
@@ -217,7 +218,7 @@ if (!gotSingleInstanceLock) {
   app.on('before-quit', () => {
     if (!discordRpcDestroyed) {
       discordRpcDestroyed = true;
-      destroyDiscordRpc();
+      if (discordRpcPromise) void discordRpcPromise.then(m => m.destroyDiscordRpc());
     }
   });
 
@@ -239,9 +240,9 @@ if (!gotSingleInstanceLock) {
     ipcMain.handle('mathOcr:cancel', (e) => loadMathOcr().then(m => m.handleMathOcrCancel(e)));
     ipcMain.handle('mathOcr:removeModel', (e) => loadMathOcr().then(m => m.handleMathOcrRemoveModel(e)));
     ipcMain.handle('aiSidecar:getInfo', (e) => loadAiSidecar().then((m) => m.handleAiSidecarGetInfo(e)));
-    initDiscordRpc({
+    void loadDiscordRpc().then(m => m.initDiscordRpc({
       debugLogs: !app.isPackaged,
-    });
+    }));
     createWindow();
   });
 }

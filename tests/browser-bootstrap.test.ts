@@ -145,7 +145,7 @@ test('ordinary Vite environment constructs no Supabase client and coalesces auth
     envDir,
     appType: 'custom',
     logLevel: 'silent',
-    server: { middlewareMode: true },
+    server: { middlewareMode: true, watch: null, ws: false, hmr: false },
     optimizeDeps: { noDiscovery: true },
     resolve: { alias: { '@': path.resolve('src') } },
   });
