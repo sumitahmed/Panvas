@@ -220,8 +220,20 @@ export function App() {
         <Route path="/security" component={SecurityPage} />
         <Route path="/roadmap" component={RoadmapPage} />
         {/* Auth routes */}
-        <Route path="/auth/login"><React.Suspense fallback={<LegacyAuthFallback />}><LoginPage /></React.Suspense></Route>
-        <Route path="/auth/signup"><React.Suspense fallback={<LegacyAuthFallback />}><SignUpPage /></React.Suspense></Route>
+        <Route path="/auth/login">
+          {import.meta.env.VITE_ENABLE_PANVAS_AI === 'true' ? (
+            <Redirect to="/app/settings/account" />
+          ) : (
+            <React.Suspense fallback={<LegacyAuthFallback />}><LoginPage /></React.Suspense>
+          )}
+        </Route>
+        <Route path="/auth/signup">
+          {import.meta.env.VITE_ENABLE_PANVAS_AI === 'true' ? (
+            <Redirect to="/app/settings/account" />
+          ) : (
+            <React.Suspense fallback={<LegacyAuthFallback />}><SignUpPage /></React.Suspense>
+          )}
+        </Route>
         <Route path="/auth/verify-email"><React.Suspense fallback={null}><VerifyEmailPage /></React.Suspense></Route>
         <Route path="/auth/forgot-password"><React.Suspense fallback={<LegacyAuthFallback />}><ForgotPasswordPage /></React.Suspense></Route>
         <Route path="/auth/reset-password"><React.Suspense fallback={<LegacyAuthFallback />}><ResetPasswordPage /></React.Suspense></Route>

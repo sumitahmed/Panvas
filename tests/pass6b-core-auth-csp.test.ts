@@ -5,6 +5,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
+  getProAccountExtension,
+  registerProAccountExtension,
+  waitForProAccountExtension,
+} from '../src/lib/proExtensionRegistry.ts';
+import {
   applyDevelopmentBrowserCsp,
   applyLinkedProPaymentCsp,
 } from '../src/config/browserCsp.ts';
@@ -91,11 +96,73 @@ test('Pass 6B Core: electron/main.ts registers panvas protocol and lazy-loads au
   const mainTs = readRepoFile('electron/main.ts');
   const preloadTs = readRepoFile('electron/preload.ts');
   const authHandlerTs = readRepoFile('src/components/auth/AuthCallbackHandler.tsx');
+  const supabaseClientTs = readRepoFile('src/services/supabase/client.ts');
+  const appTsx = readRepoFile('src/app/App.tsx');
+  const loginTsx = readRepoFile('src/components/auth/LoginPage.tsx');
+  const signUpTsx = readRepoFile('src/components/auth/SignUpPage.tsx');
   assert.ok(mainTs.includes("app.setAsDefaultProtocolClient('panvas'"));
   assert.ok(mainTs.includes("import('./ipc/auth-protocol.js')"));
   assert.ok(mainTs.includes("'auth:consumePendingCallback'"));
   assert.ok(mainTs.includes("'auth:openExternalUrl'"));
   assert.ok(preloadTs.includes('consumePendingCallback'));
   assert.ok(preloadTs.includes('openExternalUrl'));
-  assert.ok(authHandlerTs.includes('handleAuthCallback'));
+  assert.ok(authHandlerTs.includes('loadPanvasAiExtension'));
+  assert.ok(authHandlerTs.includes('waitForProAccountExtension'));
+  assert.ok(authHandlerTs.includes('callbackOutcomeCache'));
+  assert.ok(authHandlerTs.includes('/app/settings/account'));
+  assert.ok(supabaseClientTs.includes('detectSessionInUrl: !proHandlesAuthCallbackRoute'));
+  assert.ok(appTsx.includes('<Redirect to="/app/settings/account" />'));
+  assert.equal(loginTsx.includes('GitHub'), false);
+  assert.equal(signUpTsx.includes('GitHub'), false);
+});
+
+test('Pass 6B Core: waitForProAccountExtension waits for cold Pro registration and resolves immediately once registered', async () => {
+  const previous = getProAccountExtension();
+  const cleanup = registerProAccountExtension(null);
+  try {
+    let resolved = false;
+    const waitPromise = waitForProAccountExtension(500).then((ext) => {
+      resolved = true;
+      return ext;
+    });
+    assert.equal(resolved, false);
+
+    const stubExt = {
+      AccountPlanSectionComponent: () => null,
+      SidebarAccountChipComponent: () => null,
+      LifecycleHostComponent: () => null,
+      openUpgradeModal: () => undefined,
+      handleAuthCallback: async () => ({ ok: true }),
+    };
+    const cleanupStub = registerProAccountExtension(stubExt);
+    const result = await waitPromise;
+    assert.equal(resolved, true);
+    assert.equal(result, stubExt);
+    cleanupStub();
+  } finally {
+    cleanup();
+    registerProAccountExtension(previous);
+  }
+});
+
+test('Pass 6B Core: vite.config.ts gives .env.local precedence over .env while keeping shell overrides highest', () => {
+  const viteConfig = readRepoFile('vite.config.ts');
+  assert.ok(viteConfig.includes("override: true"));
+  assert.ok(viteConfig.includes('explicitShellEnv'));
+});
+
+test('Pass 6B Core: Google profile avatar is allowed in img-src CSP, has no-referrer + onError fallback, and TopBar account menu uses createPortal', () => {
+  const indexHtml = readRepoFile('index.html');
+  const avatarTsx = readRepoFile('src/components/ui/UserAvatar.tsx');
+  const topBarTsx = readRepoFile('src/components/layout/TopBar.tsx');
+
+  assert.ok(indexHtml.includes('https://*.googleusercontent.com'));
+  assert.ok(indexHtml.includes('https://lh3.googleusercontent.com'));
+  assert.ok(avatarTsx.includes('referrerPolicy="no-referrer"'));
+  assert.ok(avatarTsx.includes('onError'));
+  assert.ok(avatarTsx.includes('setImgError(false)'));
+  assert.ok(topBarTsx.includes('data-testid="topbar-account-dropdown"'));
+  assert.ok(topBarTsx.includes('createPortal('));
+  assert.ok(topBarTsx.includes('panvas-layer-floating'));
+  assert.ok(topBarTsx.includes('Account &amp; Plan'));
 });

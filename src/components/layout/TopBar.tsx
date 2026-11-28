@@ -341,12 +341,16 @@ export function TopBar() {
     setTheme: state.setTheme,
     requestCloudSyncReview: state.requestCloudSyncReview,
   })));
-  const { isAuthenticated, signOut } = useAuthStore(useShallow(state => ({
+  const { isAuthenticated, user, signOut } = useAuthStore(useShallow(state => ({
     isAuthenticated: state.isAuthenticated,
+    user: state.user,
     signOut: state.signOut,
   })));
   const [isAuthMenuOpen, setIsAuthMenuOpen] = useState(false);
+  const [authMenuPos, setAuthMenuPos] = useState<{ top: number; right: number }>({ top: 48, right: 12 });
   const authMenuRef = useRef<HTMLDivElement>(null);
+  const authButtonRef = useRef<HTMLButtonElement>(null);
+  const authDropdownRef = useRef<HTMLDivElement>(null);
 
   // Keep the native overlay symbols contrasting with the active theme; the
   // handler also mirrors the theme into main-process settings.
@@ -355,15 +359,44 @@ export function TopBar() {
   }, [theme]);
 
   useEffect(() => {
+    if (!isAuthMenuOpen) return;
+
+    const updateMenuPosition = () => {
+      const rect = authButtonRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const right = Math.max(8, Math.min(window.innerWidth - 236, window.innerWidth - rect.right));
+      const top = Math.min(window.innerHeight - 16, rect.bottom + 6);
+      setAuthMenuPos({ top, right });
+    };
+
+    updateMenuPosition();
+
     function handleClickOutside(event: MouseEvent) {
-      if (authMenuRef.current && !authMenuRef.current.contains(event.target as Node)) {
+      const target = event.target as Node;
+      const insideTrigger = authMenuRef.current?.contains(target);
+      const insideDropdown = authDropdownRef.current?.contains(target);
+      if (!insideTrigger && !insideDropdown) {
+        setIsAuthMenuOpen(false);
+      }
+    }
+
+    function handleEscape(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
         setIsAuthMenuOpen(false);
       }
     }
 
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
+    document.addEventListener('keydown', handleEscape);
+    window.addEventListener('resize', updateMenuPosition);
+    window.addEventListener('scroll', updateMenuPosition, true);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleEscape);
+      window.removeEventListener('resize', updateMenuPosition);
+      window.removeEventListener('scroll', updateMenuPosition, true);
+    };
+  }, [isAuthMenuOpen]);
 
   // Public cycle matches Appearance; legacy choices migrate before first paint.
   const THEME_CYCLE = ['light', 'ink', 'dark'] as const;
@@ -453,25 +486,45 @@ export function TopBar() {
 
         {isAuthenticated && <div className="relative ml-0.5 flex-shrink-0" ref={authMenuRef} style={noDragStyle}>
           <button
+            ref={authButtonRef}
+            type="button"
             onClick={() => setIsAuthMenuOpen(open => !open)}
             className="rounded-full focus-ring flex items-center justify-center"
             aria-label="Open account menu"
             aria-expanded={isAuthMenuOpen}
+            aria-haspopup="menu"
           >
             <UserAvatar size="sm" />
           </button>
 
-          {isAuthMenuOpen && isAuthenticated && (
-            <div className="panvas-overlay absolute right-0 mt-2 w-56 rounded-lg border border-panvas-border-default bg-panvas-bg-elevated p-1.5 shadow-glass-sm z-50">
-              <div className="mb-1 flex items-center gap-3 border-b border-panvas-border-subtle px-2.5 py-2">
-                <UserAvatar size="sm" />
-                <span className="truncate text-xs font-medium text-panvas-text-primary">{useAuthStore.getState().user?.email}</span>
+          {isAuthMenuOpen && isAuthenticated && typeof document !== 'undefined' && createPortal(
+            <div
+              ref={authDropdownRef}
+              role="menu"
+              aria-label="Account menu"
+              data-testid="topbar-account-dropdown"
+              style={{ top: authMenuPos.top, right: authMenuPos.right }}
+              className="panvas-overlay panvas-layer-floating fixed z-[10060] w-60 max-w-[calc(100vw-1rem)] rounded-xl border border-panvas-border-default bg-panvas-bg-elevated p-1.5 text-panvas-text-primary shadow-floating"
+            >
+              <div className="mb-1 flex items-center gap-2.5 border-b border-panvas-border-subtle px-2.5 py-2">
+                <UserAvatar size="md" />
+                <div className="min-w-0 flex-1">
+                  {(user?.user_metadata?.full_name || user?.user_metadata?.name) && (
+                    <div className="truncate text-xs font-semibold text-panvas-text-primary">
+                      {user?.user_metadata?.full_name || user?.user_metadata?.name}
+                    </div>
+                  )}
+                  <div className="truncate text-[11px] text-panvas-text-secondary">
+                    {user?.email || 'Signed in'}
+                  </div>
+                </div>
               </div>
-              <AccountMenuItem onClick={() => { setIsAuthMenuOpen(false); navigate('/app/settings/account'); }}>My Account</AccountMenuItem>
+              <AccountMenuItem onClick={() => { setIsAuthMenuOpen(false); navigate('/app/settings/account'); }}>Account &amp; Plan</AccountMenuItem>
               <AccountMenuItem onClick={() => { setIsAuthMenuOpen(false); navigate('/app/settings/appearance'); }}>Settings</AccountMenuItem>
               <div className="my-1 h-px bg-panvas-border-subtle" />
               <AccountMenuItem danger onClick={handleSignOut}>Sign out</AccountMenuItem>
-            </div>
+            </div>,
+            document.body,
           )}
         </div>}
 

@@ -6,8 +6,14 @@ import { appendFileSync, cpSync, createReadStream, existsSync, statSync } from '
 import dotenv from 'dotenv';
 import { applyDevelopmentBrowserCsp, applyLinkedProPaymentCsp } from './src/config/browserCsp';
 
+const explicitShellEnv = { ...process.env };
 dotenv.config();
-dotenv.config({ path: path.resolve(__dirname, '.env.local') });
+dotenv.config({ path: path.resolve(__dirname, '.env.local'), override: true });
+for (const [key, value] of Object.entries(explicitShellEnv)) {
+  if (value !== undefined) {
+    process.env[key] = value;
+  }
+}
 
 function normalizeFsPath(raw: string): string {
   let clean = raw.split('?')[0].replaceAll('\\', '/');

@@ -101,7 +101,12 @@ export interface ProAccountExtension {
   SidebarAccountChipComponent: React.ComponentType;
   LifecycleHostComponent: React.ComponentType<{ hideAppChrome?: boolean }>;
   openUpgradeModal: (request?: ProUpgradeRequest) => void;
-  handleAuthCallback?: (callbackUrl: string) => Promise<{ ok: boolean; error?: string }>;
+  handleAuthCallback?: (callbackUrl: string) => Promise<{
+    ok: boolean;
+    needsSignIn?: boolean;
+    message?: string;
+    error?: string;
+  }>;
 }
 
 let registeredFeatures: ProFeaturesExtension | null = null;
@@ -163,6 +168,44 @@ export function registerProAccountExtension(ext: ProAccountExtension | null): ()
 
 export function getProAccountExtension(): ProAccountExtension | null {
   return registeredAccount;
+}
+
+/**
+ * Waits up to `timeoutMs` for Panvas Pro's account extension (including `handleAuthCallback`)
+ * to register when an isolated route such as `/auth/callback` loads cold.
+ */
+export function waitForProAccountExtension(
+  timeoutMs = 5000,
+): Promise<ProAccountExtension | null> {
+  if (registeredAccount?.handleAuthCallback) {
+    return Promise.resolve(registeredAccount);
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer: ReturnType<typeof globalThis.setTimeout> | null = null;
+    let unsubscribe: () => void = () => {};
+    const finish = (ext: ProAccountExtension | null) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) {
+        globalThis.clearTimeout(timer);
+      }
+      unsubscribe();
+      resolve(ext);
+    };
+    unsubscribe = subscribeProExtensionRegistry(() => {
+      if (registeredAccount?.handleAuthCallback) {
+        finish(registeredAccount);
+      }
+    });
+    timer = globalThis.setTimeout(
+      () => finish(registeredAccount),
+      Math.max(0, timeoutMs),
+    );
+    if (registeredAccount?.handleAuthCallback) {
+      finish(registeredAccount);
+    }
+  });
 }
 
 export function hasProFeature(feature: ProFeatureId): boolean {
