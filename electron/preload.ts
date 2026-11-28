@@ -175,4 +175,19 @@ contextBridge.exposeInMainWorld('panvas', {
     set: (key: string, value: string) => ipcRenderer.invoke('secureStore:set', key, value),
     delete: (key: string) => ipcRenderer.invoke('secureStore:delete', key),
   },
+  auth: {
+    onCallback: (listener: (callbackUrl: string) => void) => {
+      const wrapped = (_event: unknown, callbackUrl: unknown) => {
+        if (typeof callbackUrl === 'string') {
+          listener(callbackUrl);
+        }
+      };
+      ipcRenderer.on('auth:deepLinkCallback', wrapped);
+      return () => {
+        ipcRenderer.removeListener('auth:deepLinkCallback', wrapped);
+      };
+    },
+    consumePendingCallback: () => ipcRenderer.invoke('auth:consumePendingCallback'),
+    openExternalUrl: (url: string) => ipcRenderer.invoke('auth:openExternalUrl', url),
+  },
 });

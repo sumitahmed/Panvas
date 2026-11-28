@@ -12,7 +12,7 @@ import {
   useInView,
   type MotionValue,
 } from 'framer-motion';
-import { ArrowRight, Download, Menu, Plus, X, Github, Globe, Mail, CircleDot } from 'lucide-react';
+import { ArrowRight, Coffee, Download, Menu, Plus, X, Github, Globe, Mail, CircleDot } from 'lucide-react';
 import { Link, useLocation } from 'wouter';
 import { captureEvent } from '@/lib/analytics';
 import { FAQ_ITEMS } from './marketingTokens';
@@ -626,7 +626,7 @@ function Footer() {
           <div><span>Product</span><a href="#notebooks">Notebooks</a><a href="#ink">Ink</a><a href="#pdf">PDF</a><a href="#canvas">Canvas</a><a href="#download">Download</a><Link href="/roadmap">Roadmap</Link></div>
           <div><span>Open source</span><a href={PANVAS_RELEASE.project.githubRepoUrl} target="_blank" rel="noreferrer"><Github aria-hidden="true" size={14}/>Repository</a><a href={PANVAS_RELEASE.project.githubReleasesUrl} target="_blank" rel="noreferrer"><Download aria-hidden="true" size={14}/>Releases</a><a href={PANVAS_RELEASE.project.githubIssuesUrl} target="_blank" rel="noreferrer"><CircleDot aria-hidden="true" size={14}/>Issues</a></div>
           <div><span>Trust</span><Link href="/privacy">Privacy</Link><Link href="/terms">Terms</Link><Link href="/security">Security</Link></div>
-          <div><span>Creator</span><a href={PANVAS_RELEASE.project.creatorGithubUrl} target="_blank" rel="noreferrer"><Github aria-hidden="true" size={14}/>Sumit Ahmed</a><a href={PANVAS_RELEASE.project.creatorWebsiteUrl} target="_blank" rel="noreferrer"><Globe aria-hidden="true" size={14}/>Portfolio</a><a href={PANVAS_RELEASE.project.creatorEmailUrl}><Mail aria-hidden="true" size={14}/>Email</a></div>
+          <div><span>Creator</span><a href={PANVAS_RELEASE.project.creatorGithubUrl} target="_blank" rel="noreferrer"><Github aria-hidden="true" size={14}/>Sumit Ahmed</a><a href={PANVAS_RELEASE.project.creatorWebsiteUrl} target="_blank" rel="noreferrer"><Globe aria-hidden="true" size={14}/>Portfolio</a><a href={PANVAS_RELEASE.project.supportUrl} target="_blank" rel="noopener noreferrer"><Coffee aria-hidden="true" size={14}/>Buy Me a Coffee</a><a href={PANVAS_RELEASE.project.creatorEmailUrl}><Mail aria-hidden="true" size={14}/>Email</a></div>
         </nav>
       </motion.div>
       <div className="pl-footer-row">

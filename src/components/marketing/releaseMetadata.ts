@@ -40,6 +40,7 @@ export interface ProjectMetadata {
   creatorGithubUrl: string;
   creatorWebsiteUrl: string;
   creatorEmailUrl: string;
+  supportUrl: string;
   license: string;
 }
 
@@ -56,6 +57,7 @@ export const PANVAS_RELEASE = {
     creatorGithubUrl: 'https://github.com/sumitahmed',
     creatorWebsiteUrl: 'https://sumitahmed.me/',
     creatorEmailUrl: 'mailto:sksumitahmed007@gmail.com',
+    supportUrl: 'https://buymeacoffee.com/sumitahmed',
     license: 'MIT',
   },
   windows: {

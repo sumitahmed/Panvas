@@ -6,6 +6,8 @@ All notable Panvas changes are recorded here. The format follows [Keep a Changel
 
 ### Changed (Pass 6A Architecture Cleanup)
 
+- **Supabase Pro Auth, Deep-Link Protocol & Payment CSP Boundary (Pass 6B)**: Added optional `handleAuthCallback` delegation on `ProAccountExtension` (`AuthCallbackHandler.tsx`), lazy-loaded `panvas://auth/callback` Electron protocol & URL validation (`electron/ipc/auth-protocol.ts`), linked-Pro-only `applyLinkedProPaymentCsp` (`src/config/browserCsp.ts`) preserving strict zero-wildcard checked-in `index.html`, and added the Buy Me a Coffee supporter link in Landing Page footer metadata.
+
 - **Clean Open-Core / Panvas Pro Boundary (`proExtensionRegistry`)**: Isolated proprietary Pro extensions (Panvas AI, 52 Pro Covers, OneNote WASM Importer, Word `.docx` Studio, PowerPoint `.pptx` Studio, PDF-to-Editable-Notebook Converter, Flashcards SM-2 Studio, and Lecture Video Player & PiP) behind `src/lib/proExtensionRegistry.ts` and `src/services/backup/backupExtensions.ts` with zero reverse imports in Core (`0` `.wasm` / Pro assets in OSS-only builds) and extracted the Free `PdfImportHost` handler so core PDF reading, annotations, page editing, and import remain 100% standalone.
 - **Lazy Electron `safeStorage` IPC (`secureStore`)**: Added a dedicated `electron/ipc/secure-store.ts` module loaded lazily on demand from `electron/main.ts` for encrypted local credential/lease storage without bloating main-process startup chunks.
 

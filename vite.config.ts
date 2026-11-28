@@ -4,7 +4,7 @@ import electron from 'vite-plugin-electron/simple';
 import path from 'path';
 import { appendFileSync, cpSync, createReadStream, existsSync, statSync } from 'node:fs';
 import dotenv from 'dotenv';
-import { applyDevelopmentBrowserCsp } from './src/config/browserCsp';
+import { applyDevelopmentBrowserCsp, applyLinkedProPaymentCsp } from './src/config/browserCsp';
 
 dotenv.config();
 dotenv.config({ path: path.resolve(__dirname, '.env.local') });
@@ -238,7 +238,9 @@ export default defineConfig(({ command, mode }) => {
         name: 'panvas-browser-development-csp',
         transformIndexHtml: (html) => {
           const transformed = applyDevelopmentBrowserCsp(html, command === 'serve');
-          return hasLinkedPanvasAi ? applyLinkedPanvasAiConnectSrcCsp(transformed) : transformed;
+          return hasLinkedPanvasAi
+            ? applyLinkedProPaymentCsp(applyLinkedPanvasAiConnectSrcCsp(transformed), true)
+            : transformed;
         },
       },
       localExcalidrawAssets(),

@@ -6,6 +6,8 @@ import React, { useEffect, useState } from 'react';
 import { useLocation } from 'wouter';
 import { Loader2, AlertCircle } from 'lucide-react';
 import { authService } from '@/services/auth/AuthService';
+import { isSupabaseConfigured } from '@/services/supabase/client';
+import { getProAccountExtension } from '@/lib/proExtensionRegistry';
 import { useAuthStore } from '@/stores/authStore';
 
 export function AuthCallbackHandler() {
@@ -31,6 +33,20 @@ export function AuthCallbackHandler() {
         }
 
         if (!mounted) return;
+
+        // When Core Cloud Sync is disabled but Panvas Pro is linked, delegate OAuth callback
+        // handling to the Pro Supabase client so `signInWithGoogle` / email confirmations work seamlessly.
+        const proAccount = getProAccountExtension();
+        if (!isSupabaseConfigured && proAccount?.handleAuthCallback) {
+          const proResult = await proAccount.handleAuthCallback(window.location.href);
+          if (!mounted) return;
+          if (!proResult.ok) {
+            setError(proResult.error || 'Authentication failed during callback processing');
+            return;
+          }
+          navigate('/app/settings/account');
+          return;
+        }
 
         let result;
 

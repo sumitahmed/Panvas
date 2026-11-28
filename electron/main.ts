@@ -176,8 +176,24 @@ function createWindow() {
 if (!gotSingleInstanceLock) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
+  if (process.defaultApp && process.argv.length >= 2) {
+    app.setAsDefaultProtocolClient('panvas', process.execPath, [path.resolve(process.argv[1])]);
+  } else {
+    app.setAsDefaultProtocolClient('panvas');
+  }
+
+  let authProtocolPromise: Promise<typeof import('./ipc/auth-protocol.js')> | null = null;
+  const loadAuthProtocol = () => (authProtocolPromise ??= import('./ipc/auth-protocol.js'));
+
+  app.on('second-instance', (_event, argv) => {
     focusExistingWindow(win);
+    void loadAuthProtocol().then((m) => m.dispatchAuthCallbackFromArgv(argv, win));
+  });
+
+  app.on('open-url', (event, url) => {
+    event.preventDefault();
+    focusExistingWindow(win);
+    void loadAuthProtocol().then((m) => m.dispatchAuthCallbackUrl(url, win));
   });
 
   let mathOcrPromise: Promise<typeof import('./ipc/math-ocr-handlers.js')> | null = null;
@@ -245,6 +261,9 @@ if (!gotSingleInstanceLock) {
     ipcMain.handle('secureStore:get', (e, key) => loadSecureStore().then(m => m.handleSecureStoreGet(e, key)));
     ipcMain.handle('secureStore:set', (e, key, value) => loadSecureStore().then(m => m.handleSecureStoreSet(e, key, value)));
     ipcMain.handle('secureStore:delete', (e, key) => loadSecureStore().then(m => m.handleSecureStoreDelete(e, key)));
+    ipcMain.handle('auth:consumePendingCallback', (e) => loadAuthProtocol().then((m) => m.handleAuthConsumePendingCallback(e)));
+    ipcMain.handle('auth:openExternalUrl', (e, url) => loadAuthProtocol().then((m) => m.handleAuthOpenExternalUrl(e, url)));
+    void loadAuthProtocol().then((m) => m.dispatchAuthCallbackFromArgv(process.argv, win));
     void loadDiscordRpc().then(m => m.initDiscordRpc({
       debugLogs: !app.isPackaged,
     }));

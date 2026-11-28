@@ -219,6 +219,11 @@ export interface PanvasDomainAPI {
     set: (key: string, value: string) => Promise<boolean>;
     delete: (key: string) => Promise<boolean>;
   };
+  auth?: {
+    onCallback: (listener: (callbackUrl: string) => void) => () => void;
+    consumePendingCallback: () => Promise<string | null>;
+    openExternalUrl: (url: string) => Promise<boolean>;
+  };
 }
 
 declare global {
