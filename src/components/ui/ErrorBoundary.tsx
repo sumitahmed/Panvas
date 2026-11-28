@@ -104,10 +104,12 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
 export function ViewportErrorFallback({
   surface,
+  error,
   onRetry,
   onNavigate,
 }: {
   surface: string;
+  error?: Error | null;
   onRetry: () => void;
   onNavigate?: () => void;
 }) {
@@ -116,6 +118,9 @@ export function ViewportErrorFallback({
       <div className="max-w-md rounded-xl border border-panvas-border-default bg-panvas-bg-elevated p-6 text-center shadow-sm">
         <h2 className="text-base font-semibold text-panvas-text-primary">{surface} is unavailable</h2>
         <p className="mt-2 text-sm leading-5 text-panvas-text-secondary">This surface hit an unexpected error. Your local data is unchanged.</p>
+        {import.meta.env?.DEV && error?.message && (
+          <p className="mt-2 break-words font-mono text-xs text-panvas-text-tertiary">{error.message}</p>
+        )}
         <div className="mt-5 flex flex-wrap justify-center gap-2">
           <button type="button" onClick={onRetry} className="panvas-action-button panvas-action-button--primary focus-ring">Retry</button>
           {onNavigate && <button type="button" onClick={onNavigate} className="panvas-action-button panvas-action-button--secondary focus-ring">Open Library</button>}
@@ -140,7 +145,7 @@ export function ViewportErrorBoundary({
     <ErrorBoundary
       surface={surface}
       resetKey={resetKey}
-      fallback={(_, retry) => <ViewportErrorFallback surface={surface} onRetry={retry} onNavigate={onNavigate} />}
+      fallback={(error, retry) => <ViewportErrorFallback surface={surface} error={error} onRetry={retry} onNavigate={onNavigate} />}
     >
       {children}
     </ErrorBoundary>

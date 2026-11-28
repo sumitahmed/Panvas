@@ -9,8 +9,9 @@ import { AccountSection } from './sections/AccountSection';
 import { AppearanceSection } from './sections/AppearanceSection';
 import { WorkspaceSection } from './sections/WorkspaceSection';
 import { AboutSection } from './sections/AboutSection';
+import { useProExtensionRegistry } from '@/lib/proExtensionRegistry';
 
-const SETTINGS_TABS = [
+const BASE_SETTINGS_TABS = [
   { id: 'account', label: 'Account', icon: User },
   { id: 'appearance', label: 'Appearance', icon: Palette },
   { id: 'workspace', label: 'Workspace', icon: HardDrive },
@@ -20,9 +21,13 @@ const SETTINGS_TABS = [
 export function SettingsLayout() {
   const [, params] = useRoute('/app/settings/:tab*');
   const [, navigate] = useLocation();
+  const { account: proAccount } = useProExtensionRegistry();
+  const settingsTabs = BASE_SETTINGS_TABS.map(tab =>
+    tab.id === 'account' && proAccount ? { ...tab, label: 'Account & Plan' } : tab,
+  );
   
   // Default to account tab if no specific tab is provided
-  const activeTab = SETTINGS_TABS.some(tab => tab.id === params?.['tab*']) ? params!['tab*'] : 'account';
+  const activeTab = settingsTabs.some(tab => tab.id === params?.['tab*']) ? params!['tab*'] : 'account';
   const dialogRef = useRef<HTMLDivElement>(null);
 
   // Handle escape key to close settings
@@ -57,7 +62,7 @@ export function SettingsLayout() {
         </div>
         
         <nav className="flex gap-1 overflow-x-auto px-3 pb-3 sm:flex-1 sm:block sm:space-y-1 sm:overflow-visible sm:pb-0" aria-label="Settings sections">
-          {SETTINGS_TABS.map((tab) => {
+          {settingsTabs.map((tab) => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.id;
             return (

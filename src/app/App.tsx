@@ -33,6 +33,8 @@ import { rememberAppRoute } from '@/services/library/libraryRouteState';
 import { PANVAS_LOGO_SRC } from '@/lib/brand';
 import { scheduleDeferredLocalModelPreparation } from '@/services/recognition/modelPreparation';
 import { ViewportErrorBoundary } from '@/components/ui/ErrorBoundary';
+import { PdfImportHost } from '@/components/pdf/PdfImportHost';
+import { useProExtensionRegistry } from '@/lib/proExtensionRegistry';
 
 function AppRouteMemory() {
   const [location] = useLocation();
@@ -56,19 +58,18 @@ const SettingsLayout = React.lazy(() => import('@/components/settings/SettingsLa
 const LazyLibraryWorkspace = React.lazy(() => import('@/components/library/LibraryWorkspace').then(({ LibraryWorkspace }) => ({ default: LibraryWorkspace })));
 const KnowledgeWorkspace = React.lazy(() => import('@/components/knowledge/KnowledgeWorkspace').then(({ KnowledgeWorkspace }) => ({ default: KnowledgeWorkspace })));
 const CommandPalette = React.lazy(() => import('@/components/ui/CommandPalette').then(({ CommandPalette }) => ({ default: CommandPalette })));
-const PptxSlideWorkspace = React.lazy(() => import('@/components/slides/PptxSlideWorkspace').then(({ PptxSlideWorkspace }) => ({ default: PptxSlideWorkspace })));
-const DocxDocumentWorkspace = React.lazy(() => import('@/components/office/DocxDocumentWorkspace').then(({ DocxDocumentWorkspace }) => ({ default: DocxDocumentWorkspace })));
-const OneNoteImportHost = React.lazy(() => import('@/components/import/OneNoteImportHost').then(({ OneNoteImportHost }) => ({ default: OneNoteImportHost })));
-const OfficeActionHost = React.lazy(() => import('@/components/office/OfficeActionHost').then(({ OfficeActionHost }) => ({ default: OfficeActionHost })));
-const FlashcardsHost = React.lazy(() =>
-  import('@/components/flashcards/FlashcardsHost').then((m) => ({
-    default: (m as { default?: React.ComponentType; FlashcardsHost?: React.ComponentType }).default
-      ?? (m as { FlashcardsHost: React.ComponentType }).FlashcardsHost,
-  })),
-);
-const VideoPlayerHost = React.lazy(() =>
-  import('@/components/video/VideoPlayerHost').then(({ VideoPlayerHost }) => ({ default: VideoPlayerHost })),
-);
+
+function ProUnavailableFallback({ label, onBack }: { label: string; onBack: () => void }) {
+  return (
+    <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-panvas-bg-primary p-6 text-center">
+      <p className="text-sm font-medium text-panvas-text-primary">{label} requires Panvas Pro</p>
+      <p className="max-w-sm text-xs text-panvas-text-secondary">This document studio is available when Panvas Pro extensions are enabled.</p>
+      <button type="button" onClick={onBack} className="panvas-action-button panvas-action-button--secondary focus-ring">
+        Back to Library
+      </button>
+    </div>
+  );
+}
 
 function LibraryWorkspace() {
   return (
@@ -87,6 +88,7 @@ export function App() {
   const { loadWorkspaces, loadRecentFiles, loadTrash } = useWorkspaceStore();
   const { initAuth } = useAuthStore();
   const isCommandPaletteOpen = useUIStore(state => state.isCommandPaletteOpen);
+  const { features: proFeatures, account: proAccount } = useProExtensionRegistry();
 
   // Register keyboard shortcuts
   useKeyboardShortcuts();
@@ -249,30 +251,40 @@ export function App() {
           </AuthGuard>
         </Route>}
         <Route path="/app/slides/:deckId">
-          {(params) => (
-            <AuthGuard>
-              <AppShell>
-                <ViewportErrorBoundary surface="Slides studio">
-                  <React.Suspense fallback={<div role="status" aria-live="polite" className="min-h-full grid place-content-center p-8 text-sm text-panvas-text-secondary">Loading Slides studio…</div>}>
-                    <PptxSlideWorkspace deckId={params.deckId} />
-                  </React.Suspense>
-                </ViewportErrorBoundary>
-              </AppShell>
-            </AuthGuard>
-          )}
+          {(params) => {
+            const PptxWorkspace = proFeatures?.PptxWorkspaceComponent;
+            return (
+              <AuthGuard>
+                <AppShell>
+                  <ViewportErrorBoundary surface="Slides studio">
+                    {PptxWorkspace ? (
+                      <PptxWorkspace deckId={params.deckId} />
+                    ) : (
+                      <ProUnavailableFallback label="Slides studio" onBack={() => { window.location.assign('#/app/library'); }} />
+                    )}
+                  </ViewportErrorBoundary>
+                </AppShell>
+              </AuthGuard>
+            );
+          }}
         </Route>
         <Route path="/app/docs/:docId">
-          {(params) => (
-            <AuthGuard>
-              <AppShell>
-                <ViewportErrorBoundary surface="Word document studio">
-                  <React.Suspense fallback={<div role="status" aria-live="polite" className="min-h-full grid place-content-center p-8 text-sm text-panvas-text-secondary">Loading Word studio…</div>}>
-                    <DocxDocumentWorkspace docId={params.docId} />
-                  </React.Suspense>
-                </ViewportErrorBoundary>
-              </AppShell>
-            </AuthGuard>
-          )}
+          {(params) => {
+            const DocxWorkspace = proFeatures?.DocxWorkspaceComponent;
+            return (
+              <AuthGuard>
+                <AppShell>
+                  <ViewportErrorBoundary surface="Word document studio">
+                    {DocxWorkspace ? (
+                      <DocxWorkspace docId={params.docId} />
+                    ) : (
+                      <ProUnavailableFallback label="Word document studio" onBack={() => { window.location.assign('#/app/library'); }} />
+                    )}
+                  </ViewportErrorBoundary>
+                </AppShell>
+              </AuthGuard>
+            );
+          }}
         </Route>
         <Route path="/app/library">
           <AuthGuard>
@@ -299,12 +311,9 @@ export function App() {
           <CommandPalette />
         </React.Suspense>
       )}
-      <React.Suspense fallback={null}>
-        <OneNoteImportHost />
-        <OfficeActionHost />
-        <FlashcardsHost />
-        <VideoPlayerHost />
-      </React.Suspense>
+      <PdfImportHost />
+      {proFeatures && <proFeatures.GlobalProHostsComponent />}
+      {proAccount && <proAccount.LifecycleHostComponent />}
       <CreateDialog />
       <ContextMenu />
       <Toast />

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } fro
 import { Check, ImagePlus, Lock } from 'lucide-react';
 import type { NotebookCover, NotebookCoverCategory } from '@/types/notebook';
 import { loadPanvasAiExtension, usePanvasAiState } from '@/ai/loader';
+import { getProAccountExtension } from '@/lib/proExtensionRegistry';
 import {
   DEFAULT_NOTEBOOK_COVER,
   getAllNotebookCoverCategories,
@@ -72,6 +73,11 @@ export function NotebookCoverPicker({ value, onChange, title = 'Notebook cover' 
   };
 
   const handleUnlock = () => {
+    const proAccount = getProAccountExtension();
+    if (proAccount) {
+      proAccount.openUpgradeModal({ feature: 'covers', contextLabel: lockedPreview?.name });
+      return;
+    }
     if (ext?.isAvailable) ext.open();
     else if (import.meta.env.VITE_ENABLE_PANVAS_AI === 'true') void loadPanvasAiExtension().then(m => { if (m.isAvailable) m.open(); });
   };

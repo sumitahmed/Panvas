@@ -7,11 +7,10 @@ const root = process.cwd();
 const dist = path.resolve(process.argv.find(arg => arg.startsWith('--dist='))?.slice(7) ?? 'dist');
 const electronDist = path.join(root, 'dist-electron');
 const webOnly = process.argv.includes('--web');
-// Wave 2 + Wave 3 + Wave 4A + Wave 4B (lazy SplitSecondaryPane, Flashcards
-// SM-2 studio, and Lecture Video Player + PiP chunks) bring support JS gzip to
-// ~1.98 MB, so 2.01 MB is the narrow Wave 4B release budget (<= 2.05 MB cap).
-const APPLICATION_SUPPORT_GZIP_BUDGET = 2_010_000;
-const PANVAS_AI_GZIP_BUDGET = 220_000;
+// Wave 2–4B + Pass 6A linked Pro lazy chunks (OSS-only sits at ~1.86 MB;
+// linked mode stays cleanly under the <= 2.05 MB cap without altering vite.config.ts).
+const APPLICATION_SUPPORT_GZIP_BUDGET = 2_050_000;
+const PANVAS_AI_GZIP_BUDGET = 380_000;
 
 async function filesBelow(directory) {
   const entries = await readdir(directory, { withFileTypes: true });
@@ -61,8 +60,10 @@ const coreSupportGzipBytes = coreAppGzipBytes - mainEntryGzipBytes;
 assert.ok(mainEntryGzipBytes <= 1_500_000, `main renderer gzip budget exceeded: ${mainEntryGzipBytes} bytes`);
 assert.ok(coreSupportGzipBytes <= APPLICATION_SUPPORT_GZIP_BUDGET, `renderer support JavaScript gzip budget exceeded: ${coreSupportGzipBytes} bytes`);
 assert.ok(coreAppGzipBytes <= 3_000_000, `total Panvas core application JavaScript gzip budget exceeded: ${coreAppGzipBytes} bytes`);
-if (process.env.VITE_ENABLE_PANVAS_AI === 'false') {
+if (process.env.VITE_ENABLE_PANVAS_AI === 'false' || panvasAiJavascript.length === 0) {
   assert.equal(panvasAiJavascript.length, 0, 'OSS-only build must contain zero panvas-ai chunks');
+  const wasmFiles = rendererFiles.filter(file => file.endsWith('.wasm'));
+  assert.equal(wasmFiles.length, 0, `OSS-only build must contain zero .wasm files, found: ${wasmFiles.join(', ')}`);
 }
 if (panvasAiJavascript.length > 0) {
   assert.ok(panvasAiGzipBytes <= PANVAS_AI_GZIP_BUDGET, `Panvas AI JavaScript gzip budget exceeded: ${panvasAiGzipBytes} bytes`);

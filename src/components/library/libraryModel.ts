@@ -1,8 +1,7 @@
 import type { Notebook, NotebookCover, NotebookPage, NotebookSection } from '@/types/notebook';
 import type { CanvasFile, Folder, Workspace } from '@/types/workspace';
 import type { TrashEntityKind } from '@/services/library/trashModel';
-import type { PptxDeckData } from '@/services/office/pptxTypes';
-import type { WordDocumentData } from '@/services/office/docxTypes';
+import type { ProOfficeSummary } from '@/lib/proExtensionRegistry';
 import { trashCountdown } from '../../services/cloudsync/trash.ts';
 
 export type LibraryFileType = 'workspace' | 'folder' | 'notebook' | 'section' | 'page' | 'canvas' | 'pdf'
@@ -52,8 +51,8 @@ export interface ActiveLibraryProjection {
   notebooks: Notebook[];
   notebookPages: NotebookPage[];
   canvasFiles: CanvasFile[];
-  slideDecks?: PptxDeckData[];
-  wordDocs?: WordDocumentData[];
+  slideDecks?: ProOfficeSummary[];
+  wordDocs?: ProOfficeSummary[];
 }
 
 export interface TrashLibraryProjection {
@@ -176,32 +175,33 @@ export function projectActiveLibraryFiles(data: ActiveLibraryProjection, now = D
     });
   const presentations = (data.slideDecks ?? [])
     .filter(deck => deck.workspaceId === workspaceId && !deck.deletedAt)
-    .map(deck => ({
-      id: deck.id,
-      workspaceId: deck.workspaceId,
-      folderId: deck.folderId,
-      type: 'presentation' as const,
-      title: deck.title,
-      modified: relativeTime(deck.lastOpenedAt ?? deck.updatedAt, now),
-      updatedAt: deck.updatedAt,
-      lastOpenedAt: deck.lastOpenedAt,
-      size: `${deck.slides.length} slide${deck.slides.length === 1 ? '' : 's'}`,
-      pageCount: deck.slides.length,
-      tags: deck.isPinned ? ['Slides', 'Favorite'] : ['Slides'],
-      owner: 'Local',
-      isFavorite: Boolean(deck.isPinned),
-    }));
+    .map(deck => {
+      const slideCount = deck.slideCount ?? 0;
+      return {
+        id: deck.id,
+        workspaceId: deck.workspaceId,
+        folderId: deck.folderId ?? null,
+        type: 'presentation' as const,
+        title: deck.title,
+        modified: relativeTime(deck.updatedAt, now),
+        updatedAt: deck.updatedAt,
+        size: `${slideCount} slide${slideCount === 1 ? '' : 's'}`,
+        pageCount: slideCount,
+        tags: deck.isPinned ? ['Slides', 'Favorite'] : ['Slides'],
+        owner: 'Local',
+        isFavorite: Boolean(deck.isPinned),
+      };
+    });
   const documents = (data.wordDocs ?? [])
     .filter(doc => doc.workspaceId === workspaceId && !doc.deletedAt)
     .map(doc => ({
       id: doc.id,
       workspaceId: doc.workspaceId,
-      folderId: doc.folderId,
+      folderId: doc.folderId ?? null,
       type: 'document' as const,
       title: doc.title,
-      modified: relativeTime(doc.lastOpenedAt ?? doc.updatedAt, now),
+      modified: relativeTime(doc.updatedAt, now),
       updatedAt: doc.updatedAt,
-      lastOpenedAt: doc.lastOpenedAt,
       size: 'Word document',
       pageCount: 1,
       tags: doc.isPinned ? ['Word Doc', 'Favorite'] : ['Word Doc'],

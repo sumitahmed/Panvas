@@ -184,6 +184,8 @@ if (!gotSingleInstanceLock) {
   const loadMathOcr = () => (mathOcrPromise ??= import('./ipc/math-ocr-handlers.js'));
   let aiSidecarPromise: Promise<typeof import('./ipc/ai-sidecar.js')> | null = null;
   const loadAiSidecar = () => (aiSidecarPromise ??= import('./ipc/ai-sidecar.js'));
+  let secureStorePromise: Promise<typeof import('./ipc/secure-store.js')> | null = null;
+  const loadSecureStore = () => (secureStorePromise ??= import('./ipc/secure-store.js'));
   let discordRpcPromise: Promise<typeof import('./discord-rpc.js')> | null = null;
   const loadDiscordRpc = () => (discordRpcPromise ??= import('./discord-rpc.js'));
 
@@ -240,6 +242,9 @@ if (!gotSingleInstanceLock) {
     ipcMain.handle('mathOcr:cancel', (e) => loadMathOcr().then(m => m.handleMathOcrCancel(e)));
     ipcMain.handle('mathOcr:removeModel', (e) => loadMathOcr().then(m => m.handleMathOcrRemoveModel(e)));
     ipcMain.handle('aiSidecar:getInfo', (e) => loadAiSidecar().then((m) => m.handleAiSidecarGetInfo(e)));
+    ipcMain.handle('secureStore:get', (e, key) => loadSecureStore().then(m => m.handleSecureStoreGet(e, key)));
+    ipcMain.handle('secureStore:set', (e, key, value) => loadSecureStore().then(m => m.handleSecureStoreSet(e, key, value)));
+    ipcMain.handle('secureStore:delete', (e, key) => loadSecureStore().then(m => m.handleSecureStoreDelete(e, key)));
     void loadDiscordRpc().then(m => m.initDiscordRpc({
       debugLogs: !app.isPackaged,
     }));

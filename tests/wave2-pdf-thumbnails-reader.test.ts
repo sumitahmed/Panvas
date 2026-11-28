@@ -466,3 +466,281 @@ test('Split View PDF+Notebook -> promote secondary fullscreen -> Exit Fullscreen
     else (globalThis as { location?: unknown }).location = prevLocation;
   }
 });
+
+test('PdfWorkspace maintains identical React hook order across loading -> loaded PDF transitions in OSS Free, Registered Expired, and Split View modes', async () => {
+  setupBrowserGlobalsForTest();
+  const prevLocation = (globalThis as { location?: unknown }).location;
+  (globalThis as { location?: unknown }).location = { pathname: '/app', search: '', hash: '' };
+  (globalThis as any).window.location = (globalThis as { location?: unknown }).location;
+  (globalThis as any).window.addEventListener = () => {};
+  (globalThis as any).window.removeEventListener = () => {};
+  (globalThis as any).document.addEventListener = () => {};
+  (globalThis as any).document.removeEventListener = () => {};
+  (globalThis as any).document.body = { appendChild() {}, removeChild() {} };
+  (globalThis as any).ResizeObserver = class {
+    observe() {}
+    disconnect() {}
+  };
+
+  let mockPdfState: {
+    pdfDocument: any;
+    numPages: number;
+    isLoading: boolean;
+    error: Error | null;
+  } = {
+    pdfDocument: null,
+    numPages: 0,
+    isLoading: true,
+    error: null,
+  };
+  (globalThis as any).__TEST_USE_PDF_DOC__ = () => mockPdfState;
+
+  const pdfServer = await createServer({
+    configFile: false,
+    root: process.cwd(),
+    logLevel: 'silent',
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, watch: null, ws: false, hmr: false },
+    resolve: { alias: { '@': path.resolve('src') } },
+    ssr: {
+      noExternal: ['pdfjs-dist', '@supabase/supabase-js', 'dompurify'],
+    },
+    plugins: [
+      {
+        name: 'test-pdf-workspace-stubs',
+        enforce: 'pre',
+        resolveId(id) {
+          const normalized = id.replaceAll('\\', '/');
+          if (normalized === 'pdfjs-dist' || normalized.endsWith('/pdfjs-dist')) return '\0mock-pdfjs-dist';
+          if (normalized.includes('pdf.worker.min.mjs?url')) return '\0mock-pdf-worker';
+          if (normalized === 'dompurify') return '\0mock-dompurify';
+          if (normalized.includes('supabase/client') || normalized === '@supabase/supabase-js') return '\0mock-supabase';
+          if (normalized.includes('useEngineState')) return '\0mock-engine-state';
+          if (normalized.includes('hooks/usePdfDocument')) return '\0mock-use-pdf-document';
+          return null;
+        },
+        load(id) {
+          if (id === '\0mock-use-pdf-document') {
+            return 'export function usePdfDocument() { return globalThis.__TEST_USE_PDF_DOC__(); }';
+          }
+          if (id === '\0mock-engine-state') {
+            return 'export function useToolState(engine) { return engine?.tools?.getState ? engine.tools.getState() : { mode: "hand", tool: 1, strokeColor: "#111", strokeWidth: 2 }; }';
+          }
+          if (id === '\0mock-pdf-worker') return 'export default "mock-worker-url";';
+          if (id === '\0mock-dompurify') {
+            return 'const p = () => ({ addHook: () => {}, sanitize: (s) => s, isSupported: true }); p.addHook = () => {}; p.sanitize = (s) => s; p.isSupported = true; export default p;';
+          }
+          if (id === '\0mock-supabase') {
+            return 'export const supabase = { auth: { getSession: async () => ({ data: { session: null }, error: null }), onAuthStateChange: () => ({ data: { subscription: { unsubscribe: () => {} } } }) } }; export const isSupabaseConfigured = false; export const supabaseConfigError = null; export const createClient = () => supabase; export default supabase;';
+          }
+          if (id === '\0mock-pdfjs-dist') {
+            return 'export const GlobalWorkerOptions = { workerSrc: "" }; export class TextLayer { constructor() {} async render() {} cancel() {} } export function getDocument() { return { destroyed: false, destroy: async () => {}, promise: Promise.resolve({ numPages: 0 }) }; }';
+          }
+          return null;
+        },
+      },
+    ],
+  });
+
+  try {
+    const {
+      PdfWorkspace,
+    } = await pdfServer.ssrLoadModule('/src/components/pdf/PdfWorkspace.tsx');
+    const [
+      registryMod,
+      { useLayoutStore },
+      { ViewportErrorFallback },
+    ] = await Promise.all([
+      pdfServer.ssrLoadModule('/src/lib/proExtensionRegistry.ts'),
+      pdfServer.ssrLoadModule('/src/stores/layoutStore.ts'),
+      pdfServer.ssrLoadModule('/src/components/ui/ErrorBoundary.tsx'),
+    ]);
+
+    // Verify referential stability of getProExtensionSnapshot (no React #185 loop)
+    assert.equal(registryMod.getProExtensionSnapshot(), registryMod.getProExtensionSnapshot());
+
+    // Verify ViewportErrorFallback exposes error details in dev
+    const errHtml = renderToStaticMarkup(
+      React.createElement(ViewportErrorFallback, {
+        surface: 'PDF workspace',
+        error: new Error('Test boundary message'),
+        onRetry: () => {},
+      }),
+    );
+    assert.match(errHtml, /PDF workspace is unavailable/);
+    assert.match(errHtml, /Test boundary message/);
+
+    const samplePdfPage = {
+      id: 'page-pdf-5',
+      notebookId: 'nb-1',
+      sectionId: 'sec-1',
+      title: 'college_resume (2).pdf',
+      type: 'pdf' as const,
+      pdfDataId: 'pdf-blob-5',
+      order: 5,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+
+    const { createRequire } = await import('node:module');
+    const cjsReact = createRequire(import.meta.url)('react');
+    const reactInternals =
+      cjsReact.__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED
+      ?? (React as any).__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED;
+    const captureHookSequence = (renderFn: () => unknown) => {
+      const hookLog: string[] = [];
+      let stateIdx = 0;
+      const states: unknown[] = [];
+      const refIdx = 0;
+      const prevDispatcher = reactInternals?.ReactCurrentDispatcher?.current;
+      const hookDispatcher = {
+        useState: (init: any) => {
+          hookLog.push('useState');
+          const idx = stateIdx++;
+          if (!(idx in states)) states[idx] = typeof init === 'function' ? init() : init;
+          return [states[idx], () => {}];
+        },
+        useReducer: (_r: any, init: any) => {
+          hookLog.push('useReducer');
+          return [init, () => {}];
+        },
+        useEffect: () => {
+          hookLog.push('useEffect');
+        },
+        useLayoutEffect: () => {
+          hookLog.push('useLayoutEffect');
+        },
+        useCallback: (fn: any) => {
+          hookLog.push('useCallback');
+          return fn;
+        },
+        useMemo: (fn: any) => {
+          hookLog.push('useMemo');
+          return fn();
+        },
+        useRef: (init: any) => {
+          hookLog.push(`useRef:${refIdx}`);
+          return { current: init };
+        },
+        useContext: (ctx: any) => {
+          hookLog.push('useContext');
+          return ctx?._currentValue;
+        },
+        useId: () => {
+          hookLog.push('useId');
+          return ':r0:';
+        },
+        useDebugValue: () => {},
+        useSyncExternalStore: (_sub: any, getSnap: any) => {
+          hookLog.push('useSyncExternalStore');
+          return getSnap();
+        },
+        useTransition: () => {
+          hookLog.push('useTransition');
+          return [false, (fn: any) => fn()];
+        },
+        useDeferredValue: (v: any) => {
+          hookLog.push('useDeferredValue');
+          return v;
+        },
+        useInsertionEffect: () => {
+          hookLog.push('useInsertionEffect');
+        },
+      };
+      if (reactInternals?.ReactCurrentDispatcher) {
+        reactInternals.ReactCurrentDispatcher.current = hookDispatcher;
+      }
+      try {
+        renderFn();
+      } finally {
+        if (reactInternals?.ReactCurrentDispatcher) {
+          reactInternals.ReactCurrentDispatcher.current = prevDispatcher;
+        }
+      }
+      return hookLog;
+    };
+
+    const mockLoadedDoc = {
+      numPages: 2,
+      getOutline: async () => null,
+      getPage: async () => ({
+        getViewport: ({ scale }: { scale: number }) => ({ width: 612 * scale, height: 792 * scale }),
+        getAnnotations: async () => [],
+        cleanup: () => {},
+      }),
+    };
+
+    // 1. Unregistered OSS Free mode: loading -> loaded render & hook invariance
+    registryMod.registerProFeaturesExtension(null);
+    useLayoutStore.setState({ paneLayout: 'single' });
+    mockPdfState = { pdfDocument: null, numPages: 0, isLoading: true, error: null };
+    const loadingFreeMarkup = renderToStaticMarkup(React.createElement(PdfWorkspace, { page: samplePdfPage }));
+    assert.match(loadingFreeMarkup, /Loading PDF\.\.\./);
+    const loadingFreeHooks = captureHookSequence(() => PdfWorkspace({ page: samplePdfPage }));
+
+    mockPdfState = { pdfDocument: mockLoadedDoc, numPages: 2, isLoading: false, error: null };
+    const loadedFreeMarkup = renderToStaticMarkup(React.createElement(PdfWorkspace, { page: samplePdfPage }));
+    assert.match(loadedFreeMarkup, /panvas-pdf-workspace/);
+    assert.doesNotMatch(loadedFreeMarkup, /Convert to Notebook/);
+    const loadedFreeHooks = captureHookSequence(() => PdfWorkspace({ page: samplePdfPage }));
+    assert.deepEqual(
+      loadedFreeHooks,
+      loadingFreeHooks,
+      'PdfWorkspace hook sequence MUST stay identical from loading -> loaded (no React #310)',
+    );
+
+    // 2. Registered Pro Extension (Expired / Split View mode): loading -> loaded render & hook invariance
+    const Stub = () => null;
+    const dispose = registryMod.registerProFeaturesExtension({
+      features: ['word', 'pdf-convert'],
+      DocxWorkspaceComponent: Stub,
+      PptxWorkspaceComponent: Stub,
+      FlashcardsDashboardComponent: Stub,
+      VideoLibraryViewComponent: Stub,
+      SplitVideoPlayerComponent: Stub,
+      ConvertPdfToNotebookModalComponent: Stub,
+      GlobalProHostsComponent: Stub,
+      listWordDocs: async () => [],
+      listSlideDecks: async () => [],
+      getWordDocSummary: async () => null,
+      getSlideDeckSummary: async () => null,
+      subscribeWordDocs: () => () => {},
+      subscribeSlideDecks: () => () => {},
+      renameWordDoc: async () => {},
+      renameSlideDeck: async () => {},
+      moveWordDocLocation: async () => {},
+      moveSlideDeckLocation: async () => {},
+      togglePinWordDoc: async () => {},
+      togglePinSlideDeck: async () => {},
+      softDeleteWordDoc: async () => {},
+      exportWordDocById: async () => {},
+      softDeleteOfficeByHierarchy: async () => {},
+      getDueFlashcardCount: async () => 0,
+      subscribeFlashcards: () => () => {},
+      listSplitExternalItems: async () => ({ wordDocs: [], slideDecks: [], videos: [] }),
+    });
+    try {
+      useLayoutStore.setState({ paneLayout: 'vertical-split', splitRatio: 0.5 });
+      mockPdfState = { pdfDocument: null, numPages: 0, isLoading: true, error: null };
+      const loadingSplitHooks = captureHookSequence(() => PdfWorkspace({ page: samplePdfPage }));
+
+      mockPdfState = { pdfDocument: mockLoadedDoc, numPages: 2, isLoading: false, error: null };
+      const loadedSplitMarkup = renderToStaticMarkup(React.createElement(PdfWorkspace, { page: samplePdfPage }));
+      assert.match(loadedSplitMarkup, /panvas-pdf-workspace/);
+      assert.match(loadedSplitMarkup, /Convert to Notebook/);
+      const loadedSplitHooks = captureHookSequence(() => PdfWorkspace({ page: samplePdfPage }));
+      assert.deepEqual(
+        loadedSplitHooks,
+        loadingSplitHooks,
+        'PdfWorkspace hook sequence MUST stay identical in Split View + Registered Pro mode',
+      );
+    } finally {
+      dispose();
+    }
+  } finally {
+    delete (globalThis as any).__TEST_USE_PDF_DOC__;
+    if (prevLocation === undefined) delete (globalThis as { location?: unknown }).location;
+    else (globalThis as { location?: unknown }).location = prevLocation;
+    await pdfServer.close();
+  }
+});

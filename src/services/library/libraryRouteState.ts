@@ -1,4 +1,5 @@
 import type { LibraryView } from '@/components/library/libraryModel';
+import { hasProFeature } from '../../lib/proExtensionRegistry.ts';
 
 const LAST_APP_ROUTE_KEY = 'panvas.lastAppRoute';
 const LAST_LIBRARY_VIEW_KEY = 'panvas.libraryView';
@@ -40,8 +41,8 @@ export function readLastLibraryView(): LibraryView {
       || stored === 'favorites'
       || stored === 'library'
       || stored === 'study'
-      || stored === 'flashcards'
-      || stored === 'videos'
+      || (stored === 'flashcards' && hasProFeature('flashcards'))
+      || (stored === 'videos' && hasProFeature('video'))
       || stored === 'trash'
       || stored === 'cloud'
     ) {

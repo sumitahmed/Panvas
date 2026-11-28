@@ -11,8 +11,9 @@ interface Navigator {
 }
 
 interface ImportMetaEnv {
-  readonly VITE_SUPABASE_URL: string;
-  readonly VITE_SUPABASE_ANON_KEY: string;
+  readonly VITE_SUPABASE_URL?: string;
+  readonly VITE_SUPABASE_PUBLISHABLE_KEY?: string;
+  readonly VITE_SUPABASE_ANON_KEY?: string;
   readonly VITE_MARKETING_ONLY?: string;
   readonly VITE_ENABLE_CLOUD_SYNC?: string;
   readonly VITE_PANVAS_SYNC_V2?: string;

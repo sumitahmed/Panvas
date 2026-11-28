@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { useLocation } from 'wouter';
+import { getProFeaturesExtension, useProExtensionRegistry } from '@/lib/proExtensionRegistry';
 import { useUIStore } from '@/stores/uiStore';
 import { useWorkspaceStore } from '@/stores/workspaceStore';
 import { useAuthStore } from '@/stores/authStore';
@@ -76,57 +77,53 @@ const TopBarBreadcrumbs = React.memo(function TopBarBreadcrumbs({ navigate }: { 
     return null;
   }, [location]);
 
+  const { features: proFeatures } = useProExtensionRegistry();
+
   useEffect(() => {
-    if (!officeRouteMatch) {
+    if (!officeRouteMatch || !proFeatures) {
       setActiveOfficeItem(null);
       return;
     }
     let active = true;
     let unsub: (() => void) | null = null;
     if (officeRouteMatch.type === 'document') {
-      void import('@/services/office/wordDocDb').then(mod => {
-        if (!active) return;
-        const load = () => {
-          void mod.getWordDoc(officeRouteMatch.id).then(doc => {
-            if (!active) return;
-            setActiveOfficeItem(doc ? {
-              id: doc.id,
-              title: doc.title,
-              type: 'document',
-              workspaceId: doc.workspaceId,
-              notebookId: doc.notebookId,
-              sectionId: doc.sectionId,
-            } : null);
-          }).catch(() => {});
-        };
-        load();
-        unsub = mod.subscribeWordDocs(load);
-      }).catch(() => {});
+      const load = () => {
+        void proFeatures.getWordDocSummary(officeRouteMatch.id).then(doc => {
+          if (!active) return;
+          setActiveOfficeItem(doc ? {
+            id: doc.id,
+            title: doc.title,
+            type: 'document',
+            workspaceId: doc.workspaceId,
+            notebookId: doc.notebookId,
+            sectionId: doc.sectionId,
+          } : null);
+        }).catch(() => {});
+      };
+      load();
+      unsub = proFeatures.subscribeWordDocs(load);
     } else {
-      void import('@/services/office/slideDeckDb').then(mod => {
-        if (!active) return;
-        const load = () => {
-          void mod.getSlideDeck(officeRouteMatch.id).then(deck => {
-            if (!active) return;
-            setActiveOfficeItem(deck ? {
-              id: deck.id,
-              title: deck.title,
-              type: 'presentation',
-              workspaceId: deck.workspaceId,
-              notebookId: deck.notebookId,
-              sectionId: deck.sectionId,
-            } : null);
-          }).catch(() => {});
-        };
-        load();
-        unsub = mod.subscribeSlideDecks(load);
-      }).catch(() => {});
+      const load = () => {
+        void proFeatures.getSlideDeckSummary(officeRouteMatch.id).then(deck => {
+          if (!active) return;
+          setActiveOfficeItem(deck ? {
+            id: deck.id,
+            title: deck.title,
+            type: 'presentation',
+            workspaceId: deck.workspaceId,
+            notebookId: deck.notebookId,
+            sectionId: deck.sectionId,
+          } : null);
+        }).catch(() => {});
+      };
+      load();
+      unsub = proFeatures.subscribeSlideDecks(load);
     }
     return () => {
       active = false;
       unsub?.();
     };
-  }, [officeRouteMatch]);
+  }, [officeRouteMatch, proFeatures]);
 
   useEffect(() => {
     if (!isOverflowOpen) return;

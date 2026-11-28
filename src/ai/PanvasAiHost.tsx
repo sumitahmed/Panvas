@@ -31,6 +31,10 @@ function PanvasAiHostInner({ hideAppChrome = false }: { hideAppChrome?: boolean 
   hideChromeRef.current = hideAppChrome;
 
   useEffect(() => {
+    void loadPanvasAiExtension().catch(() => {});
+  }, []);
+
+  useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
 

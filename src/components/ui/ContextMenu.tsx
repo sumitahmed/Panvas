@@ -29,6 +29,7 @@ import { useLayoutStore } from '@/stores/layoutStore';
 import { useUIStore } from '@/stores/uiStore';
 import { useWorkspaceStore } from '@/stores/workspaceStore';
 import { MAX_HIERARCHY_DEPTH, getNestingDepth } from '@/lib/hierarchyTree';
+import { hasProFeature } from '@/lib/proExtensionRegistry';
 
 export function ContextMenu() {
   const [location, setLocation] = useLocation();
@@ -202,14 +203,16 @@ export function ContextMenu() {
         closeContextMenu();
       },
     });
-    menuItems.push({
-      label: 'Import Word / PowerPoint',
-      icon: <FileText size={13} />,
-      action: () => {
-        window.dispatchEvent(new CustomEvent('panvas:import-office-file', { detail: { accept: '.docx,.pptx', notebookId: targetId } }));
-        closeContextMenu();
-      },
-    });
+    if (hasProFeature('word') || hasProFeature('slides')) {
+      menuItems.push({
+        label: 'Import Word / PowerPoint',
+        icon: <FileText size={13} />,
+        action: () => {
+          window.dispatchEvent(new CustomEvent('panvas:import-office-file', { detail: { accept: '.docx,.pptx', notebookId: targetId } }));
+          closeContextMenu();
+        },
+      });
+    }
     menuItems.push({
       label: 'Export Notebook to PDF',
       icon: <Download size={13} />,
@@ -220,19 +223,21 @@ export function ContextMenu() {
           .catch(err => console.error('[ContextMenu] Failed to load PDF export:', err));
       },
     });
-    menuItems.push({
-      label: 'Add Flashcard',
-      icon: <Layers size={13} />,
-      action: () => {
-        const nb = notebooks.find(n => n.id === targetId);
-        closeContextMenu();
-        window.dispatchEvent(
-          new CustomEvent('panvas:create-flashcard', {
-            detail: { notebookId: targetId, deckName: nb?.name },
-          }),
-        );
-      },
-    });
+    if (hasProFeature('flashcards')) {
+      menuItems.push({
+        label: 'Add Flashcard',
+        icon: <Layers size={13} />,
+        action: () => {
+          const nb = notebooks.find(n => n.id === targetId);
+          closeContextMenu();
+          window.dispatchEvent(
+            new CustomEvent('panvas:create-flashcard', {
+              detail: { notebookId: targetId, deckName: nb?.name },
+            }),
+          );
+        },
+      });
+    }
     menuItems.push({
       label: 'Print Notebook',
       icon: <Printer size={13} />,
@@ -269,23 +274,25 @@ export function ContextMenu() {
         });
       },
     });
-    menuItems.push({
-      label: 'Add Flashcard',
-      icon: <Layers size={13} />,
-      action: () => {
-        closeContextMenu();
-        window.dispatchEvent(
-          new CustomEvent('panvas:create-flashcard', {
-            detail: {
-              notebookId: targetPage?.notebookId,
-              pageId: targetId,
-              deckName: targetNotebook?.name,
-            },
-          }),
-        );
-      },
-    });
-    if (targetPage?.type === 'pdf' && targetPage.pdfDataId) {
+    if (hasProFeature('flashcards')) {
+      menuItems.push({
+        label: 'Add Flashcard',
+        icon: <Layers size={13} />,
+        action: () => {
+          closeContextMenu();
+          window.dispatchEvent(
+            new CustomEvent('panvas:create-flashcard', {
+              detail: {
+                notebookId: targetPage?.notebookId,
+                pageId: targetId,
+                deckName: targetNotebook?.name,
+              },
+            }),
+          );
+        },
+      });
+    }
+    if (targetPage?.type === 'pdf' && targetPage.pdfDataId && hasProFeature('pdf-convert')) {
       menuItems.push({
         label: 'Convert to Editable Notebook',
         icon: <FileEdit size={13} />,
@@ -304,7 +311,7 @@ export function ContextMenu() {
         },
       });
     }
-    if (targetPage?.type !== 'pdf') {
+    if (targetPage?.type !== 'pdf' && hasProFeature('word')) {
       menuItems.push({
         label: 'Export Page to Word (.docx)',
         icon: <FileText size={13} />,
@@ -371,22 +378,26 @@ export function ContextMenu() {
       icon: <Plus size={13} />,
       action: () => { openCreateDialog('page', targetId); closeContextMenu(); },
     });
-    menuItems.push({
-      label: 'New Word Doc (.docx)',
-      icon: <FileText size={13} />,
-      action: () => {
-        window.dispatchEvent(new CustomEvent('panvas:new-docx', { detail: { notebookId: targetSec?.notebookId, sectionId: targetId } }));
-        closeContextMenu();
-      },
-    });
-    menuItems.push({
-      label: 'New Slide Deck (.pptx)',
-      icon: <Presentation size={13} />,
-      action: () => {
-        window.dispatchEvent(new CustomEvent('panvas:new-pptx', { detail: { notebookId: targetSec?.notebookId, sectionId: targetId } }));
-        closeContextMenu();
-      },
-    });
+    if (hasProFeature('word')) {
+      menuItems.push({
+        label: 'New Word Doc (.docx)',
+        icon: <FileText size={13} />,
+        action: () => {
+          window.dispatchEvent(new CustomEvent('panvas:new-docx', { detail: { notebookId: targetSec?.notebookId, sectionId: targetId } }));
+          closeContextMenu();
+        },
+      });
+    }
+    if (hasProFeature('slides')) {
+      menuItems.push({
+        label: 'New Slide Deck (.pptx)',
+        icon: <Presentation size={13} />,
+        action: () => {
+          window.dispatchEvent(new CustomEvent('panvas:new-pptx', { detail: { notebookId: targetSec?.notebookId, sectionId: targetId } }));
+          closeContextMenu();
+        },
+      });
+    }
     menuItems.push({
       label: 'Import PDF (.pdf)',
       icon: <FileUp size={13} />,
@@ -395,14 +406,16 @@ export function ContextMenu() {
         closeContextMenu();
       },
     });
-    menuItems.push({
-      label: 'Import Word / PowerPoint',
-      icon: <FileUp size={13} />,
-      action: () => {
-        window.dispatchEvent(new CustomEvent('panvas:import-office-file', { detail: { accept: '.docx,.pptx', notebookId: targetSec?.notebookId, sectionId: targetId } }));
-        closeContextMenu();
-      },
-    });
+    if (hasProFeature('word') || hasProFeature('slides')) {
+      menuItems.push({
+        label: 'Import Word / PowerPoint',
+        icon: <FileUp size={13} />,
+        action: () => {
+          window.dispatchEvent(new CustomEvent('panvas:import-office-file', { detail: { accept: '.docx,.pptx', notebookId: targetSec?.notebookId, sectionId: targetId } }));
+          closeContextMenu();
+        },
+      });
+    }
     menuItems.push({
       label: 'Export Section to PDF',
       icon: <Download size={13} />,

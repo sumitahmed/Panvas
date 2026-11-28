@@ -34,9 +34,7 @@ import { isAnyWorkspaceFullscreen } from '@/lib/splitScreenState';
 import { canvasRepository } from '@/repositories/CanvasRepository';
 import { extractPdfSourcePage, normalizePdfPageState } from '@/services/pdf/pdfPageOperations';
 import type { PdfPageEditOperation, PdfPageEditUndoSnapshot } from '@/services/pdf/pdfPageEditor';
-import type { ConvertPdfToNotebookResult } from '@/services/pdf/pdfToNotebookConverter';
-
-const ConvertPdfToNotebookModal = lazy(() => import('./ConvertPdfToNotebookModal'));
+import { hasProFeature, useProExtensionRegistry } from '@/lib/proExtensionRegistry';
 import { pdfAnnotationStorageId } from '@/services/search/searchIndexEvents';
 import { pdfSurroundingGeometry } from '@/components/notebook/engine/pdfCoordinates';
 import { pageAudioPersistence } from '@/services/audio/pageAudioPersistenceInstance';
@@ -150,6 +148,8 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
     isBrowserFullscreen,
   });
   const useToolDock = isPhone || compactTouchViewport;
+  const { features: proFeatures } = useProExtensionRegistry();
+  const canConvertToNotebook = hasProFeature('pdf-convert') && Boolean(proFeatures?.ConvertPdfToNotebookModalComponent);
   const pdfResidentRadius = resolvePdfResidentRadius({ isCompactViewport: useToolDock, hasTouchInput });
   const isPropertiesPanelOpen = useUIStore(s => s.isPropertiesPanelOpen), { togglePropertiesPanel } = useUIStore.getState();
 
@@ -1019,12 +1019,18 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
   const handleDeletePage = (pageNumber: number) =>
     void handleEditPdfPage({ type: 'delete', pageNumber });
 
-  const handleOpenConvertedNotebook = async (res: ConvertPdfToNotebookResult) => {
+  const handleOpenConvertedNotebook = async (res: {
+    notebookId: string;
+    notebookName?: string;
+    sectionId: string;
+    firstPageId: string;
+    pageCount: number;
+  }) => {
     if (workspace) await loadWorkspaceContents(workspace.id);
     await setActiveNotebook(res.notebookId);
     await setActiveNotebookSection(res.sectionId);
     if (res.firstPageId) await setActivePage(res.firstPageId);
-    toast(`Opened "${res.notebookName}".`, 'success');
+    toast(res.notebookName ? `Opened "${res.notebookName}".` : 'Opened converted notebook.', 'success');
   };
 
   const handleExtractPage = async (sourcePage: number) => {
@@ -1081,7 +1087,7 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
     ? Math.max(240, containerSize.width - (desktopInspectorDocked ? 288 : 0))
     : 0;
   const renderBottomNav = (isSheet?: boolean) => (
-    <BottomNavigation page={currentOrderIndex + 1} totalPages={numPages} onPageChange={goToOrderPage} engine={notebookEngine} zoom={viewport.scale} onZoom={setZoomStable} onFitWidth={handleFitWidth} onFitPage={handleFitPage} onExport={handleExport} isExporting={isExporting} onConvertToNotebook={page?.pdfDataId ? () => setConvertModalOpen(true) : undefined} documentId={documentSessionId ?? undefined} currentPage={currentPage} workspaceId={workspace?.id} onToggleBookmark={handleToggleBookmark} onCollapse={isSheet ? undefined : () => setIsBottomNavCollapsed(true)} onToggleFullscreen={isSheet ? undefined : handleToggleFullscreen} isFullscreen={isFullscreenActive} variant={isSheet ? 'sheet' : 'footer'} containerWidth={effectiveFooterWidth} />
+    <BottomNavigation page={currentOrderIndex + 1} totalPages={numPages} onPageChange={goToOrderPage} engine={notebookEngine} zoom={viewport.scale} onZoom={setZoomStable} onFitWidth={handleFitWidth} onFitPage={handleFitPage} onExport={handleExport} isExporting={isExporting} onConvertToNotebook={page?.pdfDataId && canConvertToNotebook ? () => setConvertModalOpen(true) : undefined} documentId={documentSessionId ?? undefined} currentPage={currentPage} workspaceId={workspace?.id} onToggleBookmark={handleToggleBookmark} onCollapse={isSheet ? undefined : () => setIsBottomNavCollapsed(true)} onToggleFullscreen={isSheet ? undefined : handleToggleFullscreen} isFullscreen={isFullscreenActive} variant={isSheet ? 'sheet' : 'footer'} containerWidth={effectiveFooterWidth} />
   );
 
   return (
@@ -1301,7 +1307,7 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
               <NotebookWorkspaceControls focusOnly embedded showLabel />
               <button type="button" className="panvas-pdf-sheet-action" aria-label="PDF pages" onClick={toggleSidebar}><PanelLeftOpen size={18} />PDF pages</button>
               <button type="button" className="panvas-pdf-sheet-action" aria-label="PDF page controls" onClick={() => setMobileControlsOpen(true)}><BookOpen size={18} />Page {currentOrderIndex + 1} of {numPages} · Zoom and export</button>
-              {page?.pdfDataId && <button type="button" className="panvas-pdf-sheet-action" aria-label="Convert to Editable Notebook" onClick={() => setConvertModalOpen(true)}><FileEdit size={18} />Convert to Notebook</button>}
+              {page?.pdfDataId && canConvertToNotebook && <button type="button" className="panvas-pdf-sheet-action" aria-label="Convert to Editable Notebook" onClick={() => setConvertModalOpen(true)}><FileEdit size={18} />Convert to Notebook</button>}
               <button type="button" className="panvas-pdf-sheet-action" aria-label="Fit PDF width" onClick={handleFitWidth}><Maximize2 size={18} />Fit width</button>
               <button type="button" className="panvas-pdf-sheet-action" aria-label="Fit PDF page" onClick={handleFitPage}><Scan size={18} />Fit page</button>
               <button type="button" className="panvas-pdf-sheet-action" aria-label="Open page and view inspector" onClick={togglePropertiesPanel}><PanelRight size={18} />Page and view</button>
@@ -1312,20 +1318,18 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
       )}
       {isPropertiesPanelOpen && notPresent && <WorkspaceViewInspectorPanel onClose={togglePropertiesPanel}><PdfNoteSpaceControl engine={notebookEngine} /></WorkspaceViewInspectorPanel>}
       {!notPresent && <PresentationOverlay />}
-      {convertModalOpen && page?.pdfDataId && (
-        <Suspense fallback={null}>
-          <ConvertPdfToNotebookModal
-            open={convertModalOpen}
-            onClose={() => setConvertModalOpen(false)}
-            pdfDataId={page.pdfDataId}
-            pdfTitle={page.title}
-            totalPages={numPages}
-            sourcePageId={page.id}
-            sourceNotebookId={notebook?.id}
-            sourceWorkspaceId={workspace?.id}
-            onOpenConvertedNotebook={res => void handleOpenConvertedNotebook(res)}
-          />
-        </Suspense>
+      {convertModalOpen && page?.pdfDataId && proFeatures?.ConvertPdfToNotebookModalComponent && (
+        <proFeatures.ConvertPdfToNotebookModalComponent
+          open={convertModalOpen}
+          onClose={() => setConvertModalOpen(false)}
+          pdfDataId={page.pdfDataId}
+          pdfTitle={page.title}
+          totalPages={numPages}
+          sourcePageId={page.id}
+          sourceNotebookId={notebook?.id}
+          sourceWorkspaceId={workspace?.id}
+          onOpenConvertedNotebook={res => void handleOpenConvertedNotebook(res)}
+        />
       )}
     </main>
   );

@@ -1314,10 +1314,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     for (const p of childPages) cancelQueuedPageDrawing(p.id);
     await notebookRepository.delete(wsId, id);
     journalChange({ entityType: 'notebook', entityId: id, workspaceId: wsId, operation: 'delete', deletedAt: Date.now() });
-    void Promise.all([
-      import('@/services/office/wordDocDb').then(m => m.softDeleteWordDocsByHierarchy({ workspaceId: wsId, notebookIds: allNbIds })),
-      import('@/services/office/slideDeckDb').then(m => m.softDeleteSlideDecksByHierarchy({ workspaceId: wsId, notebookIds: allNbIds })),
-    ]).catch(() => {});
+    void import('@/lib/proExtensionRegistry')
+      .then(m => m.getProFeaturesExtension()?.softDeleteOfficeByHierarchy({ workspaceId: wsId, notebookIds: [...allNbIds] }))
+      .catch(() => {});
     const latest = get();
     const activePage = latest.activePageId ? latest.notebookPages.find(p => p.id === latest.activePageId) : undefined;
     const activeCanvas = latest.activeCanvasId ? latest.canvasFiles.find(c => c.id === latest.activeCanvasId) : undefined;
@@ -1349,10 +1348,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     for (const p of childPages) cancelQueuedPageDrawing(p.id);
     await notebookRepository.deleteSection(wsId, id);
     journalChange({ entityType: 'notebookSection', entityId: id, workspaceId: wsId, operation: 'delete', deletedAt: Date.now() });
-    void Promise.all([
-      import('@/services/office/wordDocDb').then(m => m.softDeleteWordDocsByHierarchy({ workspaceId: wsId, sectionIds: allSecIds })),
-      import('@/services/office/slideDeckDb').then(m => m.softDeleteSlideDecksByHierarchy({ workspaceId: wsId, sectionIds: allSecIds })),
-    ]).catch(() => {});
+    void import('@/lib/proExtensionRegistry')
+      .then(m => m.getProFeaturesExtension()?.softDeleteOfficeByHierarchy({ workspaceId: wsId, sectionIds: [...allSecIds] }))
+      .catch(() => {});
     const latest = get();
     const activePage = latest.activePageId ? latest.notebookPages.find(p => p.id === latest.activePageId) : undefined;
     const activeCanvas = latest.activeCanvasId ? latest.canvasFiles.find(c => c.id === latest.activeCanvasId) : undefined;

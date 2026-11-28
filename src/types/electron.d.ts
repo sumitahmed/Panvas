@@ -214,6 +214,11 @@ export interface PanvasDomainAPI {
   aiSidecar?: {
     getInfo: () => Promise<PanvasAiSidecarInfo | null>;
   };
+  secureStore?: {
+    get: (key: string) => Promise<string | null>;
+    set: (key: string, value: string) => Promise<boolean>;
+    delete: (key: string) => Promise<boolean>;
+  };
 }
 
 declare global {

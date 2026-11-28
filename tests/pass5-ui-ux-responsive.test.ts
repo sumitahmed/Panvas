@@ -84,28 +84,3 @@ test('Live visual sweep: AuthGuard Local Mode prompt uses panvas-layer-floating 
   assert.match(authSource, /w-\[min\(300px,calc\(100vw-1\.5rem\)\)\]/);
   assert.match(authSource, /env\(safe-area-inset-bottom\)/);
 });
-
-test('Cross-device responsive guards in DocxDocumentWorkspace, PptxSlideWorkspace, VideoPlayerHost, and FlashcardsDashboard', async () => {
-  const docxSource = await read('../src/components/office/DocxDocumentWorkspace.tsx');
-  const pptxSource = await read('../src/components/slides/PptxSlideWorkspace.tsx');
-  const videoHostSource = await read('../src/components/video/VideoPlayerHost.tsx');
-  const flashcardsSource = await read('../src/components/flashcards/FlashcardsDashboard.tsx');
-
-  assert.match(docxSource, /w-\[min\(18rem,calc\(100vw-1\.5rem\)\)\]/);
-  assert.match(docxSource, /max-h-\[calc\(100dvh-6rem\)\]/);
-  assert.match(docxSource, /min-w-0\s+flex-1\s+overflow-auto/);
-
-  assert.match(pptxSource, /flex-col\s+md:flex-row/);
-  assert.match(pptxSource, /max-h-40\s+md:max-h-none/);
-  assert.match(pptxSource, /max-w-\[calc\(100vw-1\.5rem\)\]/);
-
-  assert.match(videoHostSource, /w-\[min\(360px,calc\(100vw-1\.5rem\)\)\]/);
-  assert.match(videoHostSource, /max-w-\[calc\(100vw-1\.5rem\)\]/);
-  assert.match(videoHostSource, /addEventListener\('resize'/);
-  assert.match(videoHostSource, /max-h-\[calc\(100dvh-2rem\)\]\s+overflow-y-auto/);
-
-  assert.match(flashcardsSource, /grid-cols-2\s+gap-3\s+lg:grid-cols-4/);
-  assert.match(flashcardsSource, /grid-cols-2\s+gap-2\.5\s+sm:grid-cols-4/);
-  assert.match(flashcardsSource, /flex-wrap/);
-  assert.match(flashcardsSource, /min-w-0/);
-});

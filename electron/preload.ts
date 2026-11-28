@@ -170,4 +170,9 @@ contextBridge.exposeInMainWorld('panvas', {
   aiSidecar: {
     getInfo: () => ipcRenderer.invoke('aiSidecar:getInfo'),
   },
+  secureStore: {
+    get: (key: string) => ipcRenderer.invoke('secureStore:get', key),
+    set: (key: string, value: string) => ipcRenderer.invoke('secureStore:set', key, value),
+    delete: (key: string) => ipcRenderer.invoke('secureStore:delete', key),
+  },
 });

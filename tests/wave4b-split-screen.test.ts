@@ -186,15 +186,23 @@ test('WorkspaceContent preserves contracts and uses rAF + CSS variable + lazy Sp
   }
 });
 
-test('SplitSecondaryPane loads studios, DBs, and video player strictly dynamically', async () => {
+test('SplitSecondaryPane delegates Pro external items and studios through proExtensionRegistry with zero direct Pro imports', async () => {
   const source = await read('../src/components/workspace/SplitSecondaryPane.tsx');
-  assert.match(source, /lazy\(\(\)\s*=>[\s\S]*import\(['"]@\/components\/office\/DocxDocumentWorkspace['"]\)/);
-  assert.match(source, /lazy\(\(\)\s*=>[\s\S]*import\(['"]@\/components\/slides\/PptxSlideWorkspace['"]\)/);
-  assert.match(source, /lazy\(\(\)\s*=>[\s\S]*import\(['"]@\/components\/video\/LectureVideoPlayer['"]\)/);
-  assert.match(source, /import\(['"]@\/services\/office\/wordDocDb['"]\)/);
-  assert.match(source, /import\(['"]@\/services\/office\/slideDeckDb['"]\)/);
-  assert.match(source, /import\(['"]@\/services\/videoService['"]\)/);
-  assert.doesNotMatch(source, /^import\s+.*(DocxDocumentWorkspace|PptxSlideWorkspace|LectureVideoPlayer|wordDocDb|slideDeckDb|videoService)/m);
+  assert.match(source, /useProExtensionRegistry/);
+  assert.match(source, /listSplitExternalItems/);
+  assert.match(source, /proFeatures\.DocxWorkspaceComponent/);
+  assert.match(source, /proFeatures\.PptxWorkspaceComponent/);
+  assert.match(source, /proFeatures\.SplitVideoPlayerComponent/);
+  for (const forbidden of [
+    'DocxDocumentWorkspace',
+    'PptxSlideWorkspace',
+    'LectureVideoPlayer',
+    'wordDocDb',
+    'slideDeckDb',
+    'videoService',
+  ]) {
+    assert.doesNotMatch(source, new RegExp(`@/[^'"]*${forbidden}`));
+  }
 });
 
 test('ContextMenu and WorkspaceViewControls expose Wave 4B split & flashcard actions', async () => {
@@ -315,8 +323,8 @@ test('PdfWorkspace declares zero React hooks after its loading/error early retur
 
   assert.doesNotMatch(
     afterEarlyReturn,
-    /\buse(?:State|Effect|LayoutEffect|Callback|Memo|Ref|Context|Reducer|Id|Transition|DeferredValue|Location|LayoutStore|WorkspaceStore|UIStore|BookmarkStore|AuthStore)\s*\(/,
-    'No React hooks may be called after PdfWorkspace early return (prevents React #310 crash on Split View return)',
+    /\buse[A-Z]\w*\s*\(/,
+    'No React hooks (including custom hooks like useProExtensionRegistry) may be called after PdfWorkspace early return (prevents React #310 crash)',
   );
 });
 

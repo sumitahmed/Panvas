@@ -9,6 +9,7 @@ import type { PageAudioOwner } from '@/services/audio/audioLifecycle';
 import { OverlayManager } from '@/components/ui/OverlayManager';
 import { useBookmarkStore } from '@/stores/bookmarkStore';
 import { toggleBookmarkWithHistory } from '@/services/bookmarks/bookmarkHistory';
+import { hasProFeature, useProExtensionRegistry } from '@/lib/proExtensionRegistry';
 
 interface NotebookPageUtilitiesProps {
   engine: NotebookEngine;
@@ -43,6 +44,8 @@ export function NotebookPageUtilities({ engine, workspaceId, notebookId, ownerId
   const effectivePageId = pageId || ownerId;
   const effectiveNotebookId = notebookId;
   const effectiveTitle = pageTitle;
+  useProExtensionRegistry();
+  const canExportWord = hasProFeature('word');
 
   const isBookmarked = useBookmarkStore(state => {
     if (!effectiveNotebookId || !effectivePageId) return false;
@@ -111,21 +114,23 @@ export function NotebookPageUtilities({ engine, workspaceId, notebookId, ownerId
         <OverlayManager isOpen={isPdfMenuOpen} onClose={() => setIsPdfMenuOpen(false)} anchorRef={pdfMenuRef} placement="bottom-end">
         <div role="menu" aria-label="Export and print" className="panvas-floating-surface min-w-56 p-1 shadow-xl rounded-xl border border-panvas-border-subtle">
           <button role="menuitem" type="button" onClick={() => { setIsPdfMenuOpen(false); onExportPage(); }} disabled={isExporting} className="panvas-menu-item w-full disabled:opacity-50"><FileDown size={15} />Export Page to PDF</button>
-          <button
-            role="menuitem"
-            type="button"
-            onClick={() => {
-              setIsPdfMenuOpen(false);
-              if (!effectivePageId) return;
-              window.dispatchEvent(new CustomEvent('panvas:export-page-docx', {
-                detail: { pageId: effectivePageId, notebookId: effectiveNotebookId, workspaceId, title: effectiveTitle },
-              }));
-            }}
-            disabled={isExporting || !effectivePageId}
-            className="panvas-menu-item w-full disabled:opacity-50"
-          >
-            <FileText size={15} />Export Page as Word (.docx)
-          </button>
+          {canExportWord && (
+            <button
+              role="menuitem"
+              type="button"
+              onClick={() => {
+                setIsPdfMenuOpen(false);
+                if (!effectivePageId) return;
+                window.dispatchEvent(new CustomEvent('panvas:export-page-docx', {
+                  detail: { pageId: effectivePageId, notebookId: effectiveNotebookId, workspaceId, title: effectiveTitle },
+                }));
+              }}
+              disabled={isExporting || !effectivePageId}
+              className="panvas-menu-item w-full disabled:opacity-50"
+            >
+              <FileText size={15} />Export Page as Word (.docx)
+            </button>
+          )}
           <button role="menuitem" type="button" onClick={() => { setIsPdfMenuOpen(false); onExportNotebook(); }} disabled={isExporting} className="panvas-menu-item w-full disabled:opacity-50"><Download size={15} />Export Notebook to PDF</button>
           {onPrintPage && <button role="menuitem" type="button" onClick={() => { setIsPdfMenuOpen(false); onPrintPage(); }} disabled={isExporting} className="panvas-menu-item w-full disabled:opacity-50"><Printer size={15} />Print Page</button>}
           {onPrintNotebook && <button role="menuitem" type="button" onClick={() => { setIsPdfMenuOpen(false); onPrintNotebook(); }} disabled={isExporting} className="panvas-menu-item w-full disabled:opacity-50"><Printer size={15} />Print Notebook</button>}

@@ -43,6 +43,7 @@ import { notebookRepository } from '@/repositories/NotebookRepository';
 import { NEURAL_STATUS_EVENT, type NeuralStatusDetail } from '@/services/recognition';
 import { OverlayManager } from '@/components/ui/OverlayManager';
 import { useIsMobileViewport } from '@/hooks/useIsMobileViewport';
+import { hasProFeature, useProExtensionRegistry } from '@/lib/proExtensionRegistry';
 import { useIsCompactTouchViewport } from '@/hooks/useIsCompactTouchViewport';
 import { useViewportTier } from '@/hooks/useViewportTier';
 import { useToolState } from './useEngineState';
@@ -1528,6 +1529,8 @@ function TextFormatMenuContent({ engine, commandEditor, applyTextCommand, onDism
  * Retain the editor's native selection while their inputs take focus.
  */
 function TextFormattingStrip({ editor, engine, enabled }: { editor: Editor | null; engine: NotebookEngine; enabled: boolean }) {
+  useProExtensionRegistry();
+  const hasProFlashcards = hasProFeature('flashcards');
   const resolvedEditor = resolveFormattingEditor(editor, engine);
   const textHighlighter = useTextHighlightMode(engine, enabled);
   const [openMenu, setOpenMenu] = useState<'aa' | 'textStyle' | 'highlight' | null>(null);
@@ -1604,35 +1607,38 @@ function TextFormattingStrip({ editor, engine, enabled }: { editor: Editor | nul
       <Highlighter size={15} /><span aria-hidden="true" className={`h-1 w-4 rounded ${displayedHighlight === null ? 'panvas-transparent-swatch' : ''}`} style={displayedHighlight === null ? undefined : { backgroundColor: displayedHighlight }} />
     </button>
     <button disabled={!canFormat} ref={menuAnchorRef} type="button" aria-label="More text formatting" title="More text formatting" aria-haspopup="dialog" aria-expanded={openMenu === 'aa'} className={`${colorButton} text-xs font-semibold`} onMouseDown={event => event.preventDefault()} onClick={() => open('aa')}>Aa</button>
-    <div aria-hidden="true" className="mx-0.5 h-6 w-px bg-panvas-border-subtle" />
-    <button
-      type="button"
-      aria-label="Create flashcard from selected text"
-      title="Create flashcard from selected text"
-      className={colorButton}
-      onMouseDown={event => event.preventDefault()}
-      onClick={() => {
-        let selectedText = '';
-        if (resolvedEditor && !resolvedEditor.isDestroyed && !resolvedEditor.state.selection.empty) {
-          const { from, to } = resolvedEditor.state.selection;
-          selectedText = resolvedEditor.state.doc.textBetween(from, to, ' ').trim();
-        }
-        if (!selectedText && typeof window !== 'undefined') {
-          selectedText = window.getSelection()?.toString().trim() ?? '';
-        }
-        const { activeNotebookId, activePageId } = useWorkspaceStore.getState();
-        window.dispatchEvent(new CustomEvent('panvas:create-flashcard', {
-          detail: {
-            front: selectedText || undefined,
-            notebookId: activeNotebookId ?? undefined,
-            pageId: activePageId ?? undefined,
-          },
-        }));
-      }}
-    >
-      <Layers size={15} />
-    </button>
-    {(openMenu === 'highlight' || canFormat && resolvedEditor && openMenu === 'textStyle') && <TextColorPalette kind={openMenu} anchorRef={openMenu === 'highlight' ? highlightRef : textColorRef} value={openMenu === 'highlight' ? paletteHighlight ?? undefined : textColor} mixed={formattingColorIsMixed(resolvedEditor, openMenu)} noneSelected={!formattingColorIsMixed(resolvedEditor, openMenu) && (openMenu === 'highlight' ? hasTextRange ? !active('highlight') : textHighlighter.color === null : !textColor)} onChange={value => openMenu === 'highlight' ? chooseHighlight(value) : apply(c => value ? c.setColor(value) : c.unsetColor())} onClose={() => setOpenMenu(null)} onEscape={restoreFocus} />}
+    {hasProFlashcards && (
+      <>
+        <div aria-hidden="true" className="mx-0.5 h-6 w-px bg-panvas-border-subtle" />
+        <button
+          type="button"
+          aria-label="Create flashcard from selected text"
+          title="Create flashcard from selected text"
+          className={colorButton}
+          onMouseDown={event => event.preventDefault()}
+          onClick={() => {
+            let selectedText = '';
+            if (resolvedEditor && !resolvedEditor.isDestroyed && !resolvedEditor.state.selection.empty) {
+              const { from, to } = resolvedEditor.state.selection;
+              selectedText = resolvedEditor.state.doc.textBetween(from, to, ' ').trim();
+            }
+            if (!selectedText && typeof window !== 'undefined') {
+              selectedText = window.getSelection()?.toString().trim() ?? '';
+            }
+            const { activeNotebookId, activePageId } = useWorkspaceStore.getState();
+            window.dispatchEvent(new CustomEvent('panvas:create-flashcard', {
+              detail: {
+                front: selectedText || undefined,
+                notebookId: activeNotebookId ?? undefined,
+                pageId: activePageId ?? undefined,
+              },
+            }));
+          }}
+        >
+          <Layers size={15} />
+        </button>
+      </>
+    )}
     <OverlayManager isOpen={openMenu === 'aa'} onClose={() => setOpenMenu(null)} onEscape={restoreFocus} initialFocus='[role="tab"][aria-selected="true"]' anchorRef={menuAnchorRef} placement="bottom-end" exclusiveGroup="documentation">
       <div role="dialog" aria-label="Text formatting options" className="w-[288px] rounded-xl border border-panvas-border-strong bg-panvas-bg-primary shadow-xl overflow-y-auto max-h-[min(400px,calc(100dvh-8rem))] py-2" onMouseDown={event => event.stopPropagation()}>
         <TextFormatMenuContent engine={engine} commandEditor={resolvedEditor} applyTextCommand={apply} onDismiss={() => { setOpenMenu(null); restoreFocus(); }} />

@@ -11,6 +11,7 @@ import { createNotebookExportTarget, createPageExportTarget, createSectionExport
 import { validateEntityName } from '@/lib/entityName';
 import { NotebookCoverThumbnail } from '@/components/library/NotebookCoverThumbnail';
 import { MAX_HIERARCHY_DEPTH } from '@/lib/hierarchyTree';
+import { getProFeaturesExtension, useProExtensionRegistry } from '@/lib/proExtensionRegistry';
 
 export type DropPosition = 'before' | 'inside' | 'after';
 
@@ -46,40 +47,35 @@ export const WorkspaceTree = React.memo(function WorkspaceTree({ workspaceId }: 
   const [isDragOverRoot, setIsDragOverRoot] = React.useState(false);
   const inlineCreate = useUIStore(state => state.inlineCreate);
   const [officeItems, setOfficeItems] = React.useState<{ wordDocs: OfficeTreeEntry[]; slideDecks: OfficeTreeEntry[] }>({ wordDocs: [], slideDecks: [] });
+  const { features: proFeatures } = useProExtensionRegistry();
 
   React.useEffect(() => {
+    if (!proFeatures) {
+      setOfficeItems({ wordDocs: [], slideDecks: [] });
+      return;
+    }
     let active = true;
-    let unsubDocs: (() => void) | null = null;
-    let unsubDecks: (() => void) | null = null;
-
-    void import('@/services/office/wordDocDb').then(mod => {
-      if (!active) return;
-      const load = () => {
-        void mod.listWordDocsByWorkspace(workspaceId).then(docs => {
-          if (active) setOfficeItems(prev => ({ ...prev, wordDocs: docs.map(d => ({ id: d.id, title: d.title, notebookId: d.notebookId, sectionId: d.sectionId })) }));
-        }).catch(() => {});
-      };
-      load();
-      unsubDocs = mod.subscribeWordDocs(load);
-    }).catch(() => {});
-
-    void import('@/services/office/slideDeckDb').then(mod => {
-      if (!active) return;
-      const load = () => {
-        void mod.listSlideDecksByWorkspace(workspaceId).then(decks => {
-          if (active) setOfficeItems(prev => ({ ...prev, slideDecks: decks.map(d => ({ id: d.id, title: d.title, notebookId: d.notebookId, sectionId: d.sectionId })) }));
-        }).catch(() => {});
-      };
-      load();
-      unsubDecks = mod.subscribeSlideDecks(load);
-    }).catch(() => {});
+    const loadDocs = () => {
+      void proFeatures.listWordDocs(workspaceId).then(docs => {
+        if (active) setOfficeItems(prev => ({ ...prev, wordDocs: docs.map(d => ({ id: d.id, title: d.title, notebookId: d.notebookId, sectionId: d.sectionId })) }));
+      }).catch(() => {});
+    };
+    const loadDecks = () => {
+      void proFeatures.listSlideDecks(workspaceId).then(decks => {
+        if (active) setOfficeItems(prev => ({ ...prev, slideDecks: decks.map(d => ({ id: d.id, title: d.title, notebookId: d.notebookId, sectionId: d.sectionId })) }));
+      }).catch(() => {});
+    };
+    loadDocs();
+    loadDecks();
+    const unsubDocs = proFeatures.subscribeWordDocs(loadDocs);
+    const unsubDecks = proFeatures.subscribeSlideDecks(loadDecks);
 
     return () => {
       active = false;
-      unsubDocs?.();
-      unsubDecks?.();
+      unsubDocs();
+      unsubDecks();
     };
-  }, [workspaceId]);
+  }, [proFeatures, workspaceId]);
 
   const rootFolders = React.useMemo(
     () => folders.filter(folder => folder.workspaceId === workspaceId && folder.parentId === null),
@@ -122,12 +118,10 @@ export const WorkspaceTree = React.memo(function WorkspaceTree({ workspaceId }: 
         if (item && item.parentId !== null) await moveFolder(data.id, workspaceId, null);
       }
       else if (data.type === 'document') {
-        const { moveWordDocLocation } = await import('@/services/office/wordDocDb');
-        await moveWordDocLocation(data.id, { notebookId: null, sectionId: null, folderId: null });
+        await getProFeaturesExtension()?.moveWordDocLocation(data.id, { notebookId: null, sectionId: null, folderId: null });
       }
       else if (data.type === 'presentation') {
-        const { moveSlideDeckLocation } = await import('@/services/office/slideDeckDb');
-        await moveSlideDeckLocation(data.id, { notebookId: null, sectionId: null, folderId: null });
+        await getProFeaturesExtension()?.moveSlideDeckLocation(data.id, { notebookId: null, sectionId: null, folderId: null });
       }
     } catch (error) {
       useUIStore.getState().showToast(error instanceof Error ? error.message : 'Could not move item.', 'error');
@@ -417,11 +411,9 @@ const SectionNode = React.memo(function SectionNode({ section, pages, depth }: {
         } else if (data.type === 'canvas') {
           await moveCanvas(data.id, workspaceId, null, null, section.id); // For section canvases, Notebook ancestry is derived
         } else if (data.type === 'document') {
-          const { moveWordDocLocation } = await import('@/services/office/wordDocDb');
-          await moveWordDocLocation(data.id, { notebookId: section.notebookId, sectionId: section.id, folderId: null });
+          await getProFeaturesExtension()?.moveWordDocLocation(data.id, { notebookId: section.notebookId, sectionId: section.id, folderId: null });
         } else if (data.type === 'presentation') {
-          const { moveSlideDeckLocation } = await import('@/services/office/slideDeckDb');
-          await moveSlideDeckLocation(data.id, { notebookId: section.notebookId, sectionId: section.id, folderId: null });
+          await getProFeaturesExtension()?.moveSlideDeckLocation(data.id, { notebookId: section.notebookId, sectionId: section.id, folderId: null });
         }
       } else {
         if (data.type !== 'section') return;
@@ -505,11 +497,9 @@ const OfficeTreeNode = React.memo(function OfficeTreeNode({
     if (trimmed && trimmed !== item.title) {
       try {
         if (kind === 'document') {
-          const { renameWordDoc } = await import('@/services/office/wordDocDb');
-          await renameWordDoc(item.id, trimmed);
+          await getProFeaturesExtension()?.renameWordDoc(item.id, trimmed);
         } else {
-          const { renameSlideDeck } = await import('@/services/office/slideDeckDb');
-          await renameSlideDeck(item.id, trimmed);
+          await getProFeaturesExtension()?.renameSlideDeck(item.id, trimmed);
         }
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Rename failed.', 'error');

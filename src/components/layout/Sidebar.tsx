@@ -35,9 +35,16 @@ import { navigateToLibraryView } from '@/services/library/libraryRouteState';
 import { focusWorkspaceTree, navigateWorkspaceTree } from '@/components/workspace/workspaceTreeKeyboard';
 import { validateEntityName } from '@/lib/entityName';
 import { PanvasAiTriggerButton } from '@/ai/PanvasAiTriggerButton';
+import { hasProFeature, useProExtensionRegistry } from '@/lib/proExtensionRegistry';
 
 export function Sidebar() {
   const [, navigate] = useLocation();
+  const { account: proAccount } = useProExtensionRegistry();
+  const hasProWord = hasProFeature('word');
+  const hasProSlides = hasProFeature('slides');
+  const hasProOneNote = hasProFeature('onenote');
+  const hasProFlashcards = hasProFeature('flashcards');
+  const hasProVideo = hasProFeature('video');
   const {
     workspaces,
     activeWorkspaceId,
@@ -255,14 +262,14 @@ export function Sidebar() {
                   ? openCreateDialog('canvas', activeNotebookId, 'notebook')
                   : openCreateDialog('canvas')} close={() => setIsNewMenuOpen(false)} />
               <div className="my-1 h-px bg-panvas-border-subtle" />
-              <NewItemAction icon={<FileText size={14} strokeWidth={1.75} />} label="New Word Doc (.docx)" description="Standalone or in active section" onClick={() => window.dispatchEvent(new CustomEvent('panvas:new-docx', { detail: { notebookId: activeNotebookId ?? undefined, sectionId: activeNotebookSectionId ?? undefined } }))} close={() => setIsNewMenuOpen(false)} />
-              <NewItemAction icon={<Presentation size={14} strokeWidth={1.75} />} label="New Slide Deck (.pptx)" description="Editable slide presentation" onClick={() => window.dispatchEvent(new CustomEvent('panvas:new-pptx', { detail: { notebookId: activeNotebookId ?? undefined, sectionId: activeNotebookSectionId ?? undefined } }))} close={() => setIsNewMenuOpen(false)} />
-              <NewItemAction icon={<FileUp size={14} strokeWidth={1.75} />} label="Import PDF (.pdf)" description="Annotate, edit pages & convert" onClick={() => window.dispatchEvent(new CustomEvent('panvas:import-pdf-file', { detail: { notebookId: activeNotebookId ?? undefined, sectionId: activeNotebookSectionId ?? undefined } }))} close={() => setIsNewMenuOpen(false)} />
-              <NewItemAction icon={<FileUp size={14} strokeWidth={1.75} />} label="Import OneNote (.one, .onepkg)" description="Sections, ink, outlines, and images" onClick={() => window.dispatchEvent(new CustomEvent('panvas:open-onenote-import', { detail: { targetNotebookId: activeNotebookId ?? undefined } }))} close={() => setIsNewMenuOpen(false)} />
-              <NewItemAction icon={<FileUp size={14} strokeWidth={1.75} />} label="Import Word / PowerPoint" description="Import .docx or .pptx files" onClick={() => window.dispatchEvent(new CustomEvent('panvas:import-office-file', { detail: { accept: '.docx,.pptx', notebookId: activeNotebookId ?? undefined, sectionId: activeNotebookSectionId ?? undefined } }))} close={() => setIsNewMenuOpen(false)} />
-              <div className="my-1 h-px bg-panvas-border-subtle" />
-              <NewItemAction icon={<Layers size={14} strokeWidth={1.75} />} label="New Flashcard" description="Create an active-recall card" onClick={() => window.dispatchEvent(new CustomEvent('panvas:create-flashcard', { detail: { notebookId: activeNotebookId ?? undefined, pageId: activePageId ?? undefined } }))} close={() => setIsNewMenuOpen(false)} />
-              <NewItemAction icon={<Video size={14} strokeWidth={1.75} />} label="Add Lecture Video" description="Local video or YouTube lecture" onClick={() => window.dispatchEvent(new CustomEvent('panvas:open-video-player', { detail: { mode: 'add-modal', notebookId: activeNotebookId ?? undefined, sectionId: activeNotebookSectionId ?? undefined } }))} close={() => setIsNewMenuOpen(false)} />
+              {hasProWord && <NewItemAction icon={<FileText size={14} strokeWidth={1.75} />} label="New Word Doc (.docx)" description="Standalone or in active section" onClick={() => window.dispatchEvent(new CustomEvent('panvas:new-docx', { detail: { notebookId: activeNotebookId ?? undefined, sectionId: activeNotebookSectionId ?? undefined } }))} close={() => setIsNewMenuOpen(false)} />}
+              {hasProSlides && <NewItemAction icon={<Presentation size={14} strokeWidth={1.75} />} label="New Slide Deck (.pptx)" description="Editable slide presentation" onClick={() => window.dispatchEvent(new CustomEvent('panvas:new-pptx', { detail: { notebookId: activeNotebookId ?? undefined, sectionId: activeNotebookSectionId ?? undefined } }))} close={() => setIsNewMenuOpen(false)} />}
+              <NewItemAction icon={<FileUp size={14} strokeWidth={1.75} />} label="Import PDF (.pdf)" description="Annotate & edit pages" onClick={() => window.dispatchEvent(new CustomEvent('panvas:import-pdf-file', { detail: { notebookId: activeNotebookId ?? undefined, sectionId: activeNotebookSectionId ?? undefined } }))} close={() => setIsNewMenuOpen(false)} />
+              {hasProOneNote && <NewItemAction icon={<FileUp size={14} strokeWidth={1.75} />} label="Import OneNote (.one, .onepkg)" description="Sections, ink, outlines, and images" onClick={() => window.dispatchEvent(new CustomEvent('panvas:open-onenote-import', { detail: { targetNotebookId: activeNotebookId ?? undefined } }))} close={() => setIsNewMenuOpen(false)} />}
+              {(hasProWord || hasProSlides) && <NewItemAction icon={<FileUp size={14} strokeWidth={1.75} />} label="Import Word / PowerPoint" description="Import .docx or .pptx files" onClick={() => window.dispatchEvent(new CustomEvent('panvas:import-office-file', { detail: { accept: '.docx,.pptx', notebookId: activeNotebookId ?? undefined, sectionId: activeNotebookSectionId ?? undefined } }))} close={() => setIsNewMenuOpen(false)} />}
+              {(hasProFlashcards || hasProVideo) && <div className="my-1 h-px bg-panvas-border-subtle" />}
+              {hasProFlashcards && <NewItemAction icon={<Layers size={14} strokeWidth={1.75} />} label="New Flashcard" description="Create an active-recall card" onClick={() => window.dispatchEvent(new CustomEvent('panvas:create-flashcard', { detail: { notebookId: activeNotebookId ?? undefined, pageId: activePageId ?? undefined } }))} close={() => setIsNewMenuOpen(false)} />}
+              {hasProVideo && <NewItemAction icon={<Video size={14} strokeWidth={1.75} />} label="Add Lecture Video" description="Local video or YouTube lecture" onClick={() => window.dispatchEvent(new CustomEvent('panvas:open-video-player', { detail: { mode: 'add-modal', notebookId: activeNotebookId ?? undefined, sectionId: activeNotebookSectionId ?? undefined } }))} close={() => setIsNewMenuOpen(false)} />}
             </div>
           )}
         </div>
@@ -335,6 +342,7 @@ export function Sidebar() {
 
       <div className="px-2.5 py-1 border-t border-panvas-border-subtle flex-shrink-0">
         <PanvasAiTriggerButton />
+        {proAccount && <proAccount.SidebarAccountChipComponent />}
         <button type="button" aria-label="Local storage details" title="Stored on this device. View storage location, usage and backup controls. Google Drive sync is optional."
           onClick={() => navigate('/app/settings/workspace')} className="flex h-8 w-full items-center gap-2 px-2 text-[11px] text-panvas-text-tertiary hover:text-panvas-text-primary focus-ring">
           <HardDrive size={14} aria-hidden="true" /><span>On this device</span><ChevronRight size={12} className="ml-auto" aria-hidden="true" />

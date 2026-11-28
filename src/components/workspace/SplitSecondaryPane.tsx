@@ -35,16 +35,7 @@ import { useWorkspaceStore } from '@/stores/workspaceStore';
 import { getSuggestedReferencePage } from './ReferencePagePane';
 import { promoteSplitTargetFullscreen } from './workspaceFullscreenActions';
 import type { NotebookPage, PdfPageRotation } from '@/types/notebook';
-
-const DocxDocumentWorkspace = lazy(() =>
-  import('@/components/office/DocxDocumentWorkspace').then(m => ({ default: m.DocxDocumentWorkspace })),
-);
-const PptxSlideWorkspace = lazy(() =>
-  import('@/components/slides/PptxSlideWorkspace').then(m => ({ default: m.PptxSlideWorkspace })),
-);
-const LectureVideoPlayer = lazy(() =>
-  import('@/components/video/LectureVideoPlayer').then(m => ({ default: m.LectureVideoPlayer })),
-);
+import { useProExtensionRegistry } from '@/lib/proExtensionRegistry';
 
 interface PickerItem {
   id: string;
@@ -374,9 +365,18 @@ export function SplitSecondaryPane() {
     }
   }, [hasExplicitReferenceSelection, secondaryPageId, secondaryTarget, setSuggestedSecondaryPageId, suggestedPage]);
 
+  const { features: proFeatures } = useProExtensionRegistry();
+
   // Lazily load Word docs, Slide decks, and Lecture videos when the Document Picker opens
   // (or when resolving a title for a non-page target).
   useEffect(() => {
+    if (!proFeatures) {
+      setWordDocItems([]);
+      setSlideDeckItems([]);
+      setVideoItems([]);
+      setIsLoadingExternal(false);
+      return;
+    }
     const needsExternalTitles = Boolean(
       resolvedTarget && (resolvedTarget.kind === 'word-doc' || resolvedTarget.kind === 'slide-deck' || resolvedTarget.kind === 'video') && !resolvedTarget.title,
     );
@@ -385,49 +385,20 @@ export function SplitSecondaryPane() {
     setIsLoadingExternal(true);
 
     const wsFilter = activeWorkspaceId ?? undefined;
-    void Promise.allSettled([
-      import('@/services/office/wordDocDb').then(m => m.listWordDocs(wsFilter)),
-      import('@/services/office/slideDeckDb').then(m => m.listSlideDecks(wsFilter)),
-      import('@/services/videoService').then(m => m.listVideos(wsFilter)),
-    ]).then(([docsResult, decksResult, videosResult]) => {
+    void proFeatures.listSplitExternalItems(wsFilter).then(({ wordDocs, slideDecks, videos }) => {
       if (cancelled) return;
-      if (docsResult.status === 'fulfilled') {
-        setWordDocItems(
-          docsResult.value.map(doc => ({
-            id: doc.id,
-            kind: 'word-doc',
-            title: doc.title || 'Untitled Document',
-            subtitle: 'Word Document',
-          })),
-        );
-      }
-      if (decksResult.status === 'fulfilled') {
-        setSlideDeckItems(
-          decksResult.value.map(deck => ({
-            id: deck.id,
-            kind: 'slide-deck',
-            title: deck.title || 'Untitled Presentation',
-            subtitle: `${deck.slides?.length ?? 0} slide${deck.slides?.length === 1 ? '' : 's'}`,
-          })),
-        );
-      }
-      if (videosResult.status === 'fulfilled') {
-        setVideoItems(
-          videosResult.value.map(video => ({
-            id: video.id,
-            kind: 'video',
-            title: video.title || 'Lecture Video',
-            subtitle: video.sourceType === 'youtube' ? 'YouTube Lecture' : 'Local Video',
-          })),
-        );
-      }
+      setWordDocItems(wordDocs);
+      setSlideDeckItems(slideDecks);
+      setVideoItems(videos);
       setIsLoadingExternal(false);
+    }).catch(() => {
+      if (!cancelled) setIsLoadingExternal(false);
     });
 
     return () => {
       cancelled = true;
     };
-  }, [activeWorkspaceId, isPickerOpen, resolvedTarget]);
+  }, [activeWorkspaceId, isPickerOpen, proFeatures, resolvedTarget]);
 
   // Dismiss picker on outside click or Escape.
   useEffect(() => {
@@ -783,25 +754,37 @@ export function SplitSecondaryPane() {
 
         {resolvedTarget?.kind === 'word-doc' && (
           <ViewportErrorBoundary surface="Split Word document" resetKey={`split-doc:${resolvedTarget.id}`}>
-            <Suspense fallback={<PaneLoadingFallback label="Loading Word document…" />}>
-              <DocxDocumentWorkspace key={resolvedTarget.id} docId={resolvedTarget.id} />
-            </Suspense>
+            {proFeatures ? (
+              <proFeatures.DocxWorkspaceComponent key={resolvedTarget.id} docId={resolvedTarget.id} />
+            ) : (
+              <div className="flex h-full items-center justify-center p-6 text-center text-xs text-panvas-text-tertiary">
+                Word Document studio requires Panvas Pro. Pick another document above.
+              </div>
+            )}
           </ViewportErrorBoundary>
         )}
 
         {resolvedTarget?.kind === 'slide-deck' && (
           <ViewportErrorBoundary surface="Split slide deck" resetKey={`split-deck:${resolvedTarget.id}`}>
-            <Suspense fallback={<PaneLoadingFallback label="Loading slide deck…" />}>
-              <PptxSlideWorkspace key={resolvedTarget.id} deckId={resolvedTarget.id} />
-            </Suspense>
+            {proFeatures ? (
+              <proFeatures.PptxWorkspaceComponent key={resolvedTarget.id} deckId={resolvedTarget.id} />
+            ) : (
+              <div className="flex h-full items-center justify-center p-6 text-center text-xs text-panvas-text-tertiary">
+                Slide Deck studio requires Panvas Pro. Pick another document above.
+              </div>
+            )}
           </ViewportErrorBoundary>
         )}
 
         {resolvedTarget?.kind === 'video' && (
           <ViewportErrorBoundary surface="Split lecture video" resetKey={`split-video:${resolvedTarget.id}`}>
-            <Suspense fallback={<PaneLoadingFallback label="Loading lecture video…" />}>
-              <LectureVideoPlayer key={resolvedTarget.id} videoId={resolvedTarget.id} mode="embedded" onClose={closeSplitPane} />
-            </Suspense>
+            {proFeatures ? (
+              <proFeatures.SplitVideoPlayerComponent key={resolvedTarget.id} videoId={resolvedTarget.id} mode="embedded" onClose={closeSplitPane} />
+            ) : (
+              <div className="flex h-full items-center justify-center p-6 text-center text-xs text-panvas-text-tertiary">
+                Lecture Video Player requires Panvas Pro. Pick another document above.
+              </div>
+            )}
           </ViewportErrorBoundary>
         )}
       </div>

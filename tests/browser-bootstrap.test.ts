@@ -23,13 +23,43 @@ test('development CSP permits only the eval capability required by the local dep
   }
 });
 
-test('Supabase construction is opt-in and validates the complete project root', () => {
+test('Supabase construction is opt-in, supports VITE_SUPABASE_PUBLISHABLE_KEY & legacy anonKey, and validates the complete project root', () => {
   const valid = { cloudEnabled: true, url: 'https://project-id.supabase.co', anonKey: 'public-anon-key' };
   assert.equal(resolveSupabaseConfiguration({ ...valid, cloudEnabled: false }).enabled, false);
   assert.equal(resolveSupabaseConfiguration({ ...valid, anonKey: '' }).enabled, false);
   assert.equal(resolveSupabaseConfiguration({ ...valid, url: 'https://project-id.supabase.co.evil.example' }).enabled, false);
   assert.equal(resolveSupabaseConfiguration({ ...valid, url: 'http://project-id.supabase.co' }).enabled, false);
   assert.equal(resolveSupabaseConfiguration(valid).enabled, true);
+
+  // Modern publishable key without legacy anonKey
+  const publishableOnly = resolveSupabaseConfiguration({
+    cloudEnabled: true,
+    url: 'https://project-id.supabase.co',
+    publishableKey: 'sb_publishable_modern_key',
+  });
+  assert.equal(publishableOnly.enabled, true);
+  assert.equal(publishableOnly.anonKey, 'sb_publishable_modern_key');
+
+  // Modern publishable key takes priority over stale legacy anonKey
+  const bothKeys = resolveSupabaseConfiguration({
+    cloudEnabled: true,
+    url: 'https://project-id.supabase.co',
+    publishableKey: 'sb_publishable_preferred',
+    anonKey: 'legacy_stale_anon',
+  });
+  assert.equal(bothKeys.enabled, true);
+  assert.equal(bothKeys.anonKey, 'sb_publishable_preferred');
+
+  // Secret keys must never initialize client SDK
+  assert.equal(
+    resolveSupabaseConfiguration({
+      cloudEnabled: true,
+      url: 'https://project-id.supabase.co',
+      publishableKey: 'sb_secret_forbidden',
+    }).enabled,
+    false,
+  );
+
   assert.equal(normalizeSupabaseUrl(' https://project-id.supabase.co/auth/v1/ '), 'https://project-id.supabase.co');
 });
 
@@ -51,6 +81,7 @@ test('browser bootstrap degrades locally before React and never assumes Electron
   assert.doesNotMatch(bootstrap, /window\.panvas\.(?!\?)/);
   assert.match(boundary, /getDerivedStateFromError/);
   assert.match(client, /cloudEnabled: CLOUD_SYNC_ENABLED/);
+  assert.match(client, /VITE_SUPABASE_PUBLISHABLE_KEY/);
   assert.match(client, /autoRefreshToken: false/);
   assert.match(authStore, /if \(authInitialization\) return authInitialization/);
   assert.match(authStore, /continuing in local-only mode/);
