@@ -153,11 +153,18 @@ test('Pass 6B Core: vite.config.ts gives .env.local precedence over .env while k
 
 test('Pass 6B Core: Google profile avatar is allowed in img-src CSP, has no-referrer + onError fallback, and TopBar account menu uses createPortal', () => {
   const indexHtml = readRepoFile('index.html');
+  const vercelJson = readRepoFile('vercel.json');
   const avatarTsx = readRepoFile('src/components/ui/UserAvatar.tsx');
   const topBarTsx = readRepoFile('src/components/layout/TopBar.tsx');
 
   assert.ok(indexHtml.includes('https://*.googleusercontent.com'));
   assert.ok(indexHtml.includes('https://lh3.googleusercontent.com'));
+  assert.ok(vercelJson.includes('https://*.googleusercontent.com'));
+  assert.ok(vercelJson.includes('https://checkout.razorpay.com'));
+  assert.ok(vercelJson.includes("'wasm-unsafe-eval'"));
+  assert.ok(vercelJson.includes('wss://*.supabase.co'));
+  assert.equal(vercelJson.includes('Panvas-AI'), false);
+  assert.equal(vercelJson.includes('PANVAS_AI_MODULE_PATH'), false);
   assert.ok(avatarTsx.includes('referrerPolicy="no-referrer"'));
   assert.ok(avatarTsx.includes('onError'));
   assert.ok(avatarTsx.includes('setImgError(false)'));

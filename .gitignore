@@ -32,6 +32,7 @@ xournalpp/
 
 # Deployment, testing, and IDE state
 .vercel/
+.panvas-ai/
 coverage/
 .vscode/
 .idea/
