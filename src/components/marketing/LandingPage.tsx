@@ -197,6 +197,7 @@ function Nav({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
         {links.map(([label, href]) => (
           <button type="button" key={href} onClick={() => go(href)}>{label}</button>
         ))}
+        <Link href="/pricing">Pricing</Link>
         <Link href="/download">Download</Link>
         <Link href="/roadmap">Roadmap</Link>
       </nav>
@@ -220,6 +221,7 @@ function Nav({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
                 {links.map(([label, href]) => (
                   <button type="button" key={href} onClick={() => go(href)}>{label}<ArrowRight aria-hidden="true" /></button>
                 ))}
+                <Link href="/pricing" onClick={() => setOpen(false)}>Pricing <ArrowRight aria-hidden="true" /></Link>
                 <Link href="/download" onClick={() => setOpen(false)}>Download <ArrowRight aria-hidden="true" /></Link>
                 <Link href="/roadmap" onClick={() => setOpen(false)}>Roadmap <ArrowRight aria-hidden="true" /></Link>
               </nav>
@@ -623,10 +625,10 @@ function Footer() {
           <p>Structured when you need it. Spatial when you do not. Local by default.</p>
         </div>
         <nav className="pl-footer-nav" aria-label="Footer navigation">
-          <div><span>Product</span><a href="#notebooks">Notebooks</a><a href="#ink">Ink</a><a href="#pdf">PDF</a><a href="#canvas">Canvas</a><a href="#download">Download</a><Link href="/roadmap">Roadmap</Link></div>
+          <div><span>Product</span><a href="#notebooks">Notebooks</a><a href="#ink">Ink</a><a href="#pdf">PDF</a><a href="#canvas">Canvas</a><Link href="/pricing">Pricing</Link><a href="#download">Download</a><Link href="/roadmap">Roadmap</Link></div>
           <div><span>Open source</span><a href={PANVAS_RELEASE.project.githubRepoUrl} target="_blank" rel="noreferrer"><Github aria-hidden="true" size={14}/>Repository</a><a href={PANVAS_RELEASE.project.githubReleasesUrl} target="_blank" rel="noreferrer"><Download aria-hidden="true" size={14}/>Releases</a><a href={PANVAS_RELEASE.project.githubIssuesUrl} target="_blank" rel="noreferrer"><CircleDot aria-hidden="true" size={14}/>Issues</a></div>
-          <div><span>Trust</span><Link href="/privacy">Privacy</Link><Link href="/terms">Terms</Link><Link href="/security">Security</Link></div>
-          <div><span>Creator</span><a href={PANVAS_RELEASE.project.creatorGithubUrl} target="_blank" rel="noreferrer"><Github aria-hidden="true" size={14}/>Sumit Ahmed</a><a href={PANVAS_RELEASE.project.creatorWebsiteUrl} target="_blank" rel="noreferrer"><Globe aria-hidden="true" size={14}/>Portfolio</a><a href={PANVAS_RELEASE.project.supportUrl} target="_blank" rel="noopener noreferrer"><Coffee aria-hidden="true" size={14}/>Buy Me a Coffee</a><a href={PANVAS_RELEASE.project.creatorEmailUrl}><Mail aria-hidden="true" size={14}/>Email</a></div>
+          <div><span>Trust</span><Link href="/privacy">Privacy</Link><Link href="/terms">Terms</Link><Link href="/security">Security</Link><Link href="/refund">Refund Policy</Link><Link href="/delivery">Delivery Policy</Link></div>
+          <div><span>Creator</span><a href={PANVAS_RELEASE.project.creatorGithubUrl} target="_blank" rel="noreferrer"><Github aria-hidden="true" size={14}/>Sumit Ahmed</a><a href={PANVAS_RELEASE.project.creatorWebsiteUrl} target="_blank" rel="noreferrer"><Globe aria-hidden="true" size={14}/>Portfolio</a><a href={PANVAS_RELEASE.project.supportUrl} target="_blank" rel="noopener noreferrer"><Coffee aria-hidden="true" size={14}/>Buy Me a Coffee</a><Link href="/contact">Contact</Link><a href={PANVAS_RELEASE.project.creatorEmailUrl}><Mail aria-hidden="true" size={14}/>Email</a></div>
         </nav>
       </motion.div>
       <div className="pl-footer-row">
