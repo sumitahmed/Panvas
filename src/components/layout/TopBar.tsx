@@ -341,6 +341,7 @@ export function TopBar() {
     setTheme: state.setTheme,
     requestCloudSyncReview: state.requestCloudSyncReview,
   })));
+  const { account: proAccount } = useProExtensionRegistry();
   const { isAuthenticated, user, signOut } = useAuthStore(useShallow(state => ({
     isAuthenticated: state.isAuthenticated,
     user: state.user,
@@ -413,7 +414,7 @@ export function TopBar() {
 
   const handleSignOut = async () => {
     setIsAuthMenuOpen(false);
-    await signOut();
+    await Promise.all([signOut(), proAccount?.signOut?.()]);
     navigate('/');
   };
 

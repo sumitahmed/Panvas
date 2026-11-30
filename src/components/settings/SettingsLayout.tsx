@@ -23,7 +23,9 @@ export function SettingsLayout() {
   const [, navigate] = useLocation();
   const { account: proAccount } = useProExtensionRegistry();
   const settingsTabs = BASE_SETTINGS_TABS.map(tab =>
-    tab.id === 'account' && proAccount ? { ...tab, label: 'Account & Plan' } : tab,
+    tab.id === 'account' && (proAccount || import.meta.env.VITE_ENABLE_PANVAS_AI === 'true')
+      ? { ...tab, label: 'Account & Plan' }
+      : tab,
   );
   
   // Default to account tab if no specific tab is provided

@@ -101,6 +101,7 @@ export interface ProAccountExtension {
   SidebarAccountChipComponent: React.ComponentType;
   LifecycleHostComponent: React.ComponentType<{ hideAppChrome?: boolean }>;
   openUpgradeModal: (request?: ProUpgradeRequest) => void;
+  signOut?: () => Promise<void>;
   handleAuthCallback?: (callbackUrl: string) => Promise<{
     ok: boolean;
     needsSignIn?: boolean;

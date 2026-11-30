@@ -1,6 +1,7 @@
-﻿import React from 'react';
+﻿import React, { useEffect } from 'react';
 import { useAuthStore } from '@/stores/authStore';
 import { UserAvatar } from '@/components/ui/UserAvatar';
+import { loadPanvasAiExtension } from '@/ai/loader';
 import { getCloudSyncPresentation } from '@/services/cloudsync/presentation';
 import { SettingsCloudConnection, useSettingsCloudState } from '../SettingsCloudConnection';
 import { useProExtensionRegistry } from '@/lib/proExtensionRegistry';
@@ -10,11 +11,17 @@ export function AccountSection() {
   const loading = useAuthStore(state => state.isLoading);
   const cloud = useSettingsCloudState();
   const { account: proAccount } = useProExtensionRegistry();
+  const proEnabled = import.meta.env.VITE_ENABLE_PANVAS_AI === 'true';
+  useEffect(() => {
+    if (proEnabled && !proAccount) void loadPanvasAiExtension();
+  }, [proEnabled, proAccount]);
   const name = user?.user_metadata?.full_name || user?.user_metadata?.name;
   const created = user?.created_at ? new Date(user.created_at) : null;
   return <div className="flex flex-col gap-6">
-    <header className="pr-8"><h2 className="mb-1 text-xl font-semibold text-panvas-text-primary">{proAccount ? 'Account & Plan' : 'Account'}</h2><p className="text-sm text-panvas-text-secondary">Your Panvas account and Google Drive connection are separate.</p></header>
-    {proAccount ? <proAccount.AccountPlanSectionComponent /> : (
+    <header className="pr-8"><h2 className="mb-1 text-xl font-semibold text-panvas-text-primary">{proAccount || proEnabled ? 'Account & Plan' : 'Account'}</h2><p className="text-sm text-panvas-text-secondary">Your Panvas account and Google Drive connection are separate.</p></header>
+    {proAccount ? <proAccount.AccountPlanSectionComponent /> : proEnabled ? (
+      <section aria-label="Panvas account" className="panvas-surface p-4"><p role="status" className="text-sm text-panvas-text-secondary">Loading account…</p></section>
+    ) : (
       <section aria-label="Panvas account" className="panvas-surface p-4">
         <h3 className="mb-3 text-sm font-medium text-panvas-text-primary">Panvas account</h3>
         {loading ? <p role="status" className="text-sm text-panvas-text-secondary">Restoring account…</p> : user ? <>
