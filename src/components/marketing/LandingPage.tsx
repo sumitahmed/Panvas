@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Dialog } from '@base-ui/react/dialog';
 import {
   AnimatePresence,
@@ -21,6 +21,9 @@ import { LandingAtmosphere } from './LandingAtmosphere';
 import { HeroInkPlayground } from './HeroInkPlayground';
 import { ProductDepth } from './ProductDepth';
 import { FlowPath, useLandingChoreography } from './LandingChoreography';
+import { HERO_SHOWCASE_POSTER_SRC, HERO_SHOWCASE_VIDEO_SRC } from './showcaseMedia';
+import { ShowcaseMediaFrame } from './ShowcaseMediaFrame';
+import LandingV0117Sections from './LandingV0117Sections';
 import './landing.css';
 import './landing-choreography.css';
 
@@ -32,12 +35,29 @@ const imageDimensions: Record<string, [number, number]> = {
   'PreferenceStationary.png': [1536, 1024], 'InkGestures.png': [1448, 1086],
   'HeroResearchWorkSpace.png': [1536, 1024], 'printNotes_ExportPDF.png': [1536, 1024],
   'StickyNotes.png': [1347, 1168], 'Voice Notes.png': [1536, 1024], 'ToolBar.png': [756, 70],
-  'e.png': [1586, 992],
+  'e.png': [1586, 992], '/images/landing/feature-covers-pro.webp': [809, 766],
 };
 
 type ProductImageProps = { src: string; alt: string; className?: string; eager?: boolean; sizes?: string };
 
 function ProductImage({ src, alt, className = '', eager = false, sizes }: ProductImageProps) {
+  if (src.startsWith('/')) {
+    return (
+      <picture>
+        <source type="image/webp" srcSet={encodeURI(src)} />
+        <img
+          src={encodeURI(src)}
+          alt={alt}
+          className={className}
+          loading="eager"
+          decoding="async"
+          width={imageDimensions[src]?.[0]}
+          height={imageDimensions[src]?.[1]}
+          {...(eager ? ({ fetchpriority: 'high' } as Record<string, string>) : {})}
+        />
+      </picture>
+    );
+  }
   return (
     <picture>
       <source
@@ -49,12 +69,12 @@ function ProductImage({ src, alt, className = '', eager = false, sizes }: Produc
         src={encodeURI(`${PRODUCT_ASSET_ROOT}/${src}`)}
         alt={alt}
         className={className}
-        loading={eager ? 'eager' : 'lazy'}
+        loading="eager"
         decoding="async"
         sizes={sizes ?? '(max-width: 760px) 92vw, 65vw'}
         width={imageDimensions[src]?.[0]}
         height={imageDimensions[src]?.[1]}
-        fetchPriority={eager ? 'high' : 'auto'}
+        {...(eager ? ({ fetchpriority: 'high' } as Record<string, string>) : {})}
       />
     </picture>
   );
@@ -173,11 +193,8 @@ function Nav({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
   const reduceMotion = useReducedMotion();
   const { scrollY } = useScroll();
   const links = [
-    ['Notebooks', '#notebooks'],
-    ['Ink', '#ink'],
-    ['PDF', '#pdf'],
-    ['Canvas', '#canvas'],
-    ['Local-first', '#local-first'],
+    ['Features', '#notebooks'],
+    ['AI & Pro', '#panvas-ai'],
   ];
 
   useMotionValueEvent(scrollY, 'change', value => setScrolled(value > 36));
@@ -238,29 +255,11 @@ function Nav({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
 
 function Hero({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
   const reduceMotion = useReducedMotion();
-  const videoRef = useRef<HTMLVideoElement>(null);
-
-  useEffect(() => {
-    const video = videoRef.current;
-    if (!video || reduceMotion) return;
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        if (entry.isIntersecting) {
-          void video.play().catch(() => {});
-        } else {
-          video.pause();
-        }
-      },
-      { threshold: 0.1 }
-    );
-    observer.observe(video);
-    return () => observer.disconnect();
-  }, [reduceMotion]);
 
   return (
     <section className="pl-hero" id="top" data-scroll-scene>
       <div className="pl-hero-inner">
-        <div className="pl-hero-copy" data-parallax="-65">
+        <div className="pl-hero-copy">
           <span className="pl-eyebrow">A little structure. Room to wander.</span>
           <motion.h1 initial={false} animate={reduceMotion ? undefined : { transform: ['translate3d(0,12px,0)', 'translate3d(0,0,0)'] }}
             transition={{ duration: .45, ease: easeOut }}>
@@ -268,45 +267,23 @@ function Hero({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
           </motion.h1>
           <p className="pl-hero-support">A local-first visual workspace for technical thinking. Notebooks, ink, PDFs, and an infinite Canvas, with room for your own way of working.</p>
           <div className="pl-actions">
-            <a className="pl-button pl-button-primary" href={PANVAS_RELEASE.windows.downloadUrl}><Download aria-hidden="true" /> Windows</a>
-            <button type="button" className="pl-button pl-button-secondary" onClick={onOpenWorkspace}>Explore Panvas <ArrowRight aria-hidden="true" /></button>
+            <a className="pl-button pl-button-primary" href={PANVAS_RELEASE.windows.downloadUrl}><Download aria-hidden="true" /> Download for Windows</a>
+            <button type="button" className="pl-button pl-button-secondary" onClick={onOpenWorkspace}>Open Panvas <ArrowRight aria-hidden="true" /></button>
           </div>
-          <span className="pl-hero-availability">Panvas v{PANVAS_RELEASE.project.version} · Windows 64-bit &amp; Browser Build</span>
+          <span className="pl-hero-availability">Panvas v{PANVAS_RELEASE.project.version} · Windows 64-bit &amp; Browser Build · <Link href="/pricing" style={{ textDecoration: 'underline' }}>Pricing</Link></span>
         </div>
         <div className="pl-hero-art">
           <SketchNote className="pl-hero-note">a place for the way you think <span aria-hidden="true">✧</span></SketchNote>
           <SketchArrow className="pl-hero-arrow" />
           <div className="pl-hero-depth">
-            <div className="pl-hero-video-frame">
-              {reduceMotion ? (
-                <img
-                  src="/media/panvas-product-showcase-poster.webp"
-                  alt="Panvas product showcase demonstration"
-                  className="pl-hero-video"
-                  width={1920}
-                  height={1080}
-                  loading="eager"
-                  decoding="async"
-                />
-              ) : (
-                <video
-                  ref={videoRef}
-                  className="pl-hero-video"
-                  autoPlay
-                  muted
-                  loop
-                  playsInline
-                  preload="metadata"
-                  poster="/media/panvas-product-showcase-poster.webp"
-                  width={1920}
-                  height={1080}
-                  aria-label="Panvas workspace product showcase video demonstration"
-                >
-                  <source src="/media/panvas-product-showcase-web.mp4" type="video/mp4" />
-                  Your browser does not support the video tag.
-                </video>
-              )}
-            </div>
+            <ShowcaseMediaFrame
+              videoSrc={HERO_SHOWCASE_VIDEO_SRC}
+              posterSrc={HERO_SHOWCASE_POSTER_SRC}
+              alt="Panvas local-first workspace showing nested notebooks, technical notes, and syntax-highlighted code"
+              width={1600}
+              height={878}
+              priority="high"
+            />
             <span className="pl-hero-edge" aria-hidden="true" />
           </div>
           <div className="pl-hero-caption"><span>Your ideas. Your handwriting. Your space.</span><span>Local by default ↗</span></div>
@@ -321,7 +298,7 @@ function Hero({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
 function Notebooks() {
   const ref = useRef<HTMLElement>(null);
   const reduce = useReducedMotion();
-  const { scrollYProgress } = useScroll({ target: ref, offset: ['start start', 'end end'] });
+  const { scrollYProgress } = useScroll({ target: ref, offset: ['start end', 'end start'] });
   const turn = useTransform(scrollYProgress, [0, .15, .85, 1], ['perspective(1400px) rotateY(-6deg) rotateZ(-1deg) scale(.96)', 'perspective(1400px) rotateY(-6deg) rotateZ(-1deg) scale(.96)', 'perspective(1400px) rotateY(1deg) rotateZ(0deg) scale(1)', 'perspective(1400px) rotateY(1deg) rotateZ(0deg) scale(1)']);
   const meter = useTransform(scrollYProgress, value => `scaleX(${value})`);
   return (
@@ -339,7 +316,7 @@ function Notebooks() {
           <div className="pl-scene-readout"><span>01 / Arrange your notebook</span><span>Scroll to turn the page ↓</span><motion.i style={{ transform: meter }} /></div>
           <CaptureSwitcher name="notebook" storyProgress={scrollYProgress} captures={[
             { label: 'Paper & templates', src: 'NotebookStyle_Template.png', alt: 'Panvas template chooser showing ruled, dotted, engineering, Cornell and other papers', note: 'find the paper that fits your thinking' },
-            { label: 'Covers & character', src: 'CustomizeYourNotebook.png', alt: 'Panvas notebook creation dialog with cover choices', note: 'make it feel like yours' },
+            { label: 'Covers & character', src: '/images/landing/feature-covers-pro.webp', alt: 'Panvas Cover Studio with 52 designer covers across Classic, ASCII, Mosaic, Halftone, Cyber/Y2K, and Subjects plus live 3D spine preview', note: 'make it feel like yours' },
           ]} />
           <SketchArrow className="pl-notebook-arrow" />
         </motion.div>
@@ -415,7 +392,7 @@ function CanvasSection() {
   const sceneRef = useRef<HTMLElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const reduceMotion = useReducedMotion();
-  const { scrollYProgress } = useScroll({ target: sceneRef, offset: ['start start', 'end end'] });
+  const { scrollYProgress } = useScroll({ target: sceneRef, offset: ['start end', 'end start'] });
   const leftTransform = useTransform(scrollYProgress, [0, 1], ['translate3d(-18px,16px,0) rotate(-4deg)', 'translate3d(0,0,0) rotate(-2deg)']);
   const rightTransform = useTransform(scrollYProgress, [0, 1], ['translate3d(18px,24px,0) rotate(4deg)', 'translate3d(0,0,0) rotate(2deg)']);
   return (
@@ -514,30 +491,23 @@ function Distribution({ onOpenWorkspace }: { onOpenWorkspace: () => void }) {
       <div className="pl-section-inner">
         <div className="pl-download-intro">
           <h2>Choose your surface.</h2>
-          <p>A place to begin, with your files on your device. Windows pre-release and browser development builds.</p>
           <p>A place to begin, with your files on your device. Windows installer and browser build.</p>
         </div>
         <div className="pl-distribution-table">
           <div className="pl-distribution-row">
             <div><span className="pl-platform">Panvas Desktop</span><h3>Windows</h3></div>
-            <dl><div><dt>Architecture</dt><dd>x64</dd></div><div><dt>System</dt><dd>Windows 10 / 11</dd></div><div><dt>Status</dt><dd>Pre-release verification</dd></div></dl>
-            <a className="pl-button pl-button-primary" href={PANVAS_RELEASE.windows.downloadUrl} target="_blank" rel="noreferrer" onClick={() => captureEvent('cta_click', { placement: 'download_windows' })}>
-              View release candidates <Download aria-hidden="true" />
-            </a>
             <dl><div><dt>Architecture</dt><dd>x64</dd></div><div><dt>System</dt><dd>Windows 10 / 11</dd></div><div><dt>Status</dt><dd>v{PANVAS_RELEASE.windows.version} Release</dd></div></dl>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', alignItems: 'flex-start' }}>
               <a className="pl-button pl-button-primary" href={PANVAS_RELEASE.windows.downloadUrl} target="_blank" rel="noreferrer" onClick={() => captureEvent('cta_click', { placement: 'download_windows' })}>
                 Download Installer (.exe) <Download aria-hidden="true" />
               </a>
-              <Link href="/download" style={{ fontSize: '0.82rem', color: 'var(--pl-ink-dim)', textDecoration: 'underline' }}>
+              <Link href="/download" style={{ fontSize: '0.82rem', color: 'var(--muted)', textDecoration: 'underline' }}>
                 Verify SHA-256 Checksum ↗
               </Link>
             </div>
           </div>
           <div className="pl-distribution-row">
             <div><span className="pl-platform">Panvas Web</span><h3>Browser</h3></div>
-            <dl><div><dt>Storage</dt><dd>IndexedDB</dd></div><div><dt>Support</dt><dd>Chromium-first</dd></div><div><dt>Account</dt><dd>Not required</dd></div></dl>
-            <button type="button" className="pl-button pl-button-secondary" onClick={onOpenWorkspace}>Explore browser build <ArrowRight aria-hidden="true" /></button>
             <dl><div><dt>Storage</dt><dd>IndexedDB</dd></div><div><dt>Support</dt><dd>Chromium / Modern</dd></div><div><dt>Account</dt><dd>Not required</dd></div></dl>
             <button type="button" className="pl-button pl-button-secondary" onClick={onOpenWorkspace}>Open Panvas in Browser <ArrowRight aria-hidden="true" /></button>
           </div>
@@ -625,7 +595,7 @@ function Footer() {
           <p>Structured when you need it. Spatial when you do not. Local by default.</p>
         </div>
         <nav className="pl-footer-nav" aria-label="Footer navigation">
-          <div><span>Product</span><a href="#notebooks">Notebooks</a><a href="#ink">Ink</a><a href="#pdf">PDF</a><a href="#canvas">Canvas</a><Link href="/pricing">Pricing</Link><a href="#download">Download</a><Link href="/roadmap">Roadmap</Link></div>
+          <div><span>Product</span><a href="#notebooks">Notebooks</a><a href="#ink">Ink</a><a href="#pdf">PDF</a><a href="#canvas">Canvas</a><a href="#panvas-ai">Panvas AI</a><a href="#v0117-studios">Studios</a><a href="#panvas-pro">Panvas Pro</a><Link href="/pricing">Pricing</Link><a href="#download">Download</a><Link href="/roadmap">Roadmap</Link></div>
           <div><span>Open source</span><a href={PANVAS_RELEASE.project.githubRepoUrl} target="_blank" rel="noreferrer"><Github aria-hidden="true" size={14}/>Repository</a><a href={PANVAS_RELEASE.project.githubReleasesUrl} target="_blank" rel="noreferrer"><Download aria-hidden="true" size={14}/>Releases</a><a href={PANVAS_RELEASE.project.githubIssuesUrl} target="_blank" rel="noreferrer"><CircleDot aria-hidden="true" size={14}/>Issues</a></div>
           <div><span>Trust</span><Link href="/privacy">Privacy</Link><Link href="/terms">Terms</Link><Link href="/security">Security</Link><Link href="/refund">Refund Policy</Link><Link href="/delivery">Delivery Policy</Link></div>
           <div><span>Creator</span><a href={PANVAS_RELEASE.project.creatorGithubUrl} target="_blank" rel="noreferrer"><Github aria-hidden="true" size={14}/>Sumit Ahmed</a><a href={PANVAS_RELEASE.project.creatorWebsiteUrl} target="_blank" rel="noreferrer"><Globe aria-hidden="true" size={14}/>Portfolio</a><a href={PANVAS_RELEASE.project.supportUrl} target="_blank" rel="noopener noreferrer"><Coffee aria-hidden="true" size={14}/>Buy Me a Coffee</a><Link href="/contact">Contact</Link><a href={PANVAS_RELEASE.project.creatorEmailUrl}><Mail aria-hidden="true" size={14}/>Email</a></div>
@@ -682,6 +652,7 @@ export function LandingPage() {
         <PdfSection />
         <CanvasSection />
         <ResearchStory />
+        <LandingV0117Sections />
         <LocalFirst />
         <Distribution onOpenWorkspace={handleOpenWorkspace} />
         <Faq />

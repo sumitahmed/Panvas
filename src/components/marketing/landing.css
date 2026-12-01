@@ -349,10 +349,10 @@
 .pl-evidence-label { display: block; color: #667e8c; margin-bottom: 22px; }
 .pl-research-evidence picture { box-shadow: 0 28px 35px -24px #172a4160; transform: perspective(1200px) rotateY(-3deg); transform-origin: left center; }
 .pl-research-evidence img { width: 100%; }
-.pl-research-evidence[data-entered="true"] picture { animation: pl-proof-reveal 600ms cubic-bezier(.77,0,.175,1); }
+.pl-research-evidence[data-entered="true"] picture { animation: pl-stage-in 380ms cubic-bezier(.23,1,.32,1); }
 .pl-research-caption { display: flex; justify-content: space-between; margin-top: 24px; font: 11px ui-monospace, Consolas, monospace; color: #557083; }
-@keyframes pl-proof-reveal { from { clip-path: inset(0 0 85% 0); } to { clip-path: inset(0); } }
-.pl-capture-switcher[data-entered="true"] .pl-capture-frame { animation: pl-proof-reveal 600ms cubic-bezier(.77,0,.175,1); }
+@keyframes pl-proof-reveal { from { opacity: .88; translate: 0 12px; } to { opacity: 1; translate: 0 0; } }
+.pl-capture-switcher[data-entered="true"] .pl-capture-frame { animation: pl-proof-reveal 380ms cubic-bezier(.23,1,.32,1); }
 .pl-eyebrow { font-family: ui-monospace, Consolas, monospace; font-weight: 500; }
 @media (hover:hover) and (pointer:fine) { .pl-playground-console button:not(:disabled):hover { background: #dbe7f5; color: #1c1917; } }
 @media (max-width: 760px) {
