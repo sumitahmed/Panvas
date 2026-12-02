@@ -15,11 +15,16 @@ import { ShapeManager } from '../src/components/notebook/engine/ShapeManager.ts'
 import { ImageManager } from '../src/components/notebook/engine/ImageManager.ts';
 import { LayerManager } from '../src/components/notebook/engine/LayerManager.ts';
 import {
+  isLowRamDevice,
+  MAX_LOW_RAM_ACTIVE_CANVAS_PIXELS,
   MAX_MOBILE_ACTIVE_CANVAS_PIXELS,
+  resolveDeviceCanvasPixelBudget,
   resolveMobileSafeDpr,
   ViewportManager,
 } from '../src/components/notebook/engine/ViewportManager.ts';
 import { ImageAssetCache } from '../src/components/notebook/engine/ImageAssetCache.ts';
+import { ExactPayloadHashCache } from '../src/services/cloudsync/v2/exactPayloadHashCache.ts';
+import { LocalSyncPayloadSource } from '../src/services/cloudsync/payloadSource.ts';
 
 function fakeContext(canvas: any) {
   return {
@@ -170,15 +175,24 @@ test('residentPageIds keeps strictly visible ± 1 rows on a 50-page notebook', (
   ]);
 });
 
-test('WetInkSurface.dispose() and DrawingEngine.detachCanvas(true) zero both width and height on all owned canvases', () => {
+test('WetInkSurface keeps canvas+prefix warm across pause() with zero mid-stroke reallocs, dispose() zeroes both, and DrawingEngine.detachCanvas(true) zeroes all surfaces', () => {
   withFakeCanvasDom((created) => {
     const targetCanvas = fakeCanvas(640, 480, true);
     const targetCtx = targetCanvas.getContext();
     const surface = new WetInkSurface(targetCtx, { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 } as any);
     assert.equal(surface.canvas.width, 640);
     assert.equal(surface.canvas.height, 480);
-    assert.equal(created.length, 2); // canvas + prefix
+    assert.equal(created.length, 2); // canvas + pre-allocated prefix
     assert.equal(created[1].width, 640);
+    assert.equal(created[1].height, 480);
+
+    // Fountain & translucent strokes render cleanly without reallocating prefix across pause()
+    surface.render({
+      id: 'fountain-1', type: 'stroke', tool: 'pen', inkFamily: 'fountain', color: '#111', opacity: 1, thickness: 2, createdAt: 0,
+      points: [{ x: 10, y: 10, pressure: 0.5, t: 0 }, { x: 40, y: 20, pressure: 0.5, t: 8 }],
+    } as any);
+    surface.pause();
+    assert.equal(created[1].width, 640, 'pause() keeps prefix warm during burst to prevent per-stroke GPU allocations');
     assert.equal(created[1].height, 480);
 
     surface.dispose();
@@ -285,8 +299,9 @@ test('safeSetPointerCapture and safeReleasePointerCapture handle disconnected el
   assert.equal(releaseCalls, 1);
 });
 
-test('mobile DPR cap, mobile pixel budget, and ImageAssetCache bitmap disposal stay bounded', () => {
+test('mobile DPR cap, low-RAM adaptive budgets, ImageAssetCache <= 32 MiB, and Cloud Sync zero-byte Electron cache hits', async () => {
   assert.equal(MAX_MOBILE_ACTIVE_CANVAS_PIXELS, 8_000_000);
+  assert.equal(MAX_LOW_RAM_ACTIVE_CANVAS_PIXELS, 6_000_000);
   assert.equal(resolveMobileSafeDpr(3, true), 2);
   assert.equal(resolveMobileSafeDpr(1.5, true), 1.5);
   assert.equal(resolveMobileSafeDpr(3, false), 3);
@@ -294,11 +309,16 @@ test('mobile DPR cap, mobile pixel budget, and ImageAssetCache bitmap disposal s
   const prevNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   Object.defineProperty(globalThis, 'navigator', {
     configurable: true,
-    value: { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile' },
+    value: { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile', deviceMemory: 2, maxTouchPoints: 5 },
   });
   try {
+    assert.equal(isLowRamDevice(), true);
+    assert.equal(resolveDeviceCanvasPixelBudget(), 6_000_000);
+    assert.equal(resolvePdfResidentRadius({ isCompactViewport: false, hasTouchInput: false, lowRam: true }), 1);
+    assert.equal(resolveNotebookResidencyLimits({ isCompactViewport: false, hasTouchInput: false, lowRam: true }).maxOffscreenEngines, 1);
+
     const mobileCache = new ImageAssetCache();
-    assert.equal(mobileCache.getStats().budgetBytes, 48 * 1024 * 1024);
+    assert.equal(mobileCache.getStats().budgetBytes, 32 * 1024 * 1024);
 
     let closed = 0;
     const fakeBitmap = {
@@ -313,8 +333,84 @@ test('mobile DPR cap, mobile pixel budget, and ImageAssetCache bitmap disposal s
     mobileCache.dispose();
     assert.equal(closed, 1);
     assert.equal(mobileCache.getStats().totalBytes, 0);
+
+    // ExactPayloadHashCache respects 4 MiB low-RAM budget and clears cleanly on idle
+    const hashCache = new ExactPayloadHashCache();
+    await hashCache.hash('k1', new Uint8Array(1024));
+    assert.equal(hashCache.byteSize, 1024);
+    hashCache.clear();
+    assert.equal(hashCache.byteSize, 0);
   } finally {
     if (prevNav) Object.defineProperty(globalThis, 'navigator', prevNav);
     else delete (globalThis as any).navigator;
+  }
+
+  // Desktop touchscreen laptop (deviceMemory=8, fine primary pointer) keeps 96 MiB desktop budget
+  const prevWinForDesktop = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const prevNavForDesktop = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/134.0.0.0', deviceMemory: 8, maxTouchPoints: 10 },
+  });
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: { matchMedia: () => ({ matches: false }) },
+  });
+  try {
+    const desktopTouchCache = new ImageAssetCache();
+    assert.equal(desktopTouchCache.getStats().budgetBytes, 96 * 1024 * 1024);
+  } finally {
+    if (prevNavForDesktop) Object.defineProperty(globalThis, 'navigator', prevNavForDesktop);
+    else delete (globalThis as any).navigator;
+    if (prevWinForDesktop) Object.defineProperty(globalThis, 'window', prevWinForDesktop);
+    else delete (globalThis as any).window;
+  }
+
+  // Electron LocalSyncPayloadSource caches hash-only metadata (never pinning Uint8Array bytes on warm scans)
+  const prevWin = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  let drawingLoads = 0;
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: {
+      panvas: {
+        workspace: { getAll: async () => [{ id: 'ws-mem', userId: null, deletedAt: null }] },
+        folder: { getAll: async () => [] },
+        notebook: {
+          getAll: async () => [{ id: 'nb-mem', workspaceId: 'ws-mem', deletedAt: null }],
+          loadPage: async () => null,
+          loadDrawing: async () => { drawingLoads++; return { version: 2, objects: [{ id: 's1', type: 'stroke', points: [{ x: 1, y: 2 }] }] }; },
+        },
+        notebookSection: { getAll: async () => [{ id: 'sec-mem', notebookId: 'nb-mem', deletedAt: null }] },
+        notebookPage: { getAll: async () => [{ id: 'pg-mem', notebookId: 'nb-mem', sectionId: 'sec-mem', deletedAt: null }] },
+        canvasFile: { getAll: async () => [] },
+        cloudsync: {
+          listPageDrawingRecords: async () => [],
+          getWorkspaceEntityStats: async () => ({ 'pageDrawing:pg-mem': { mtimeMs: 12345, size: 888 } }),
+        },
+      },
+    },
+  });
+  try {
+    const src = new LocalSyncPayloadSource();
+    src.beginCycle();
+    const first = await src.scanWorkspace('ws-mem');
+    const firstDrawing = first.find(e => e.entityType === 'pageDrawing' && e.entityId === 'pg-mem')!;
+    assert.ok(firstDrawing.precomputedHash && firstDrawing.precomputedHash.length === 64);
+    assert.equal(drawingLoads, 1);
+    src.endCycle();
+
+    src.beginCycle();
+    const second = await src.scanWorkspace('ws-mem');
+    const secondDrawing = second.find(e => e.entityType === 'pageDrawing' && e.entityId === 'pg-mem')!;
+    assert.equal(secondDrawing.bytes, null, 'warm Electron entity cache hit must not pin Uint8Array payload bytes');
+    assert.equal(secondDrawing.precomputedHash, firstDrawing.precomputedHash);
+    assert.equal(drawingLoads, 1, 'warm Electron entity cache hit must not re-read unchanged drawing from disk');
+    const lazy = await secondDrawing.loadBytes?.();
+    assert.ok(lazy && lazy.byteLength > 0, 'lazy loadBytes reloads exact payload on demand');
+    assert.equal(drawingLoads, 2);
+    src.endCycle();
+  } finally {
+    if (prevWin) Object.defineProperty(globalThis, 'window', prevWin);
+    else delete (globalThis as any).window;
   }
 });

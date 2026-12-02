@@ -2604,12 +2604,16 @@ export class DrawingEngine {
     this.liveStrokeScratch.pattern = pattern;
     this.liveStrokeScratch.inkFamily = inkFamily;
     this.pendingInk = this.liveStrokeScratch;
-    this.pendingLiveRevisionFrom = revisedFrom;
+    this.pendingLiveRevisionFrom = Math.min(this.pendingLiveRevisionFrom, revisedFrom);
     this.pendingPredictedPoints = predictedPoints;
     this.lastLiveInk = this.pendingInk;
     const ctx = this.layerCanvases.get(this.layerManager.getActiveLayerId()) ?? this.ctx;
     const isFastWetInk = tool === 'pen' && pattern === 'solid' && Boolean(ctx.canvas.parentElement);
-    if (isFastWetInk) {
+    // Paint pen-down immediately (0ms initial mark), then coalesce high-Hz
+    // pointerrawupdate/pointermove bursts to 1 GPU flush per vsync so Skia's
+    // command buffer never saturates across continuous writing while all 240Hz
+    // coalesced samples remain intact in points.
+    if (typeof requestAnimationFrame !== 'function' || (isFastWetInk && (!this.wetInk || points.length <= 1))) {
       if (this.liveFrame !== null) {
         cancelAnimationFrame(this.liveFrame);
         this.liveFrame = null;
@@ -2699,6 +2703,10 @@ export class DrawingEngine {
       (shape.layerId ?? DEFAULT_PAGE_LAYER_ID) === (stroke.layerId ?? DEFAULT_PAGE_LAYER_ID))) {
       this.redraw(eraseBounds(stroke));
       return;
+    }
+    if (this.liveFrame !== null) {
+      cancelAnimationFrame(this.liveFrame);
+      this.liveFrame = null;
     }
     this.pendingInk = stroke;
     this.flushLiveInk(true);

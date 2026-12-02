@@ -22,6 +22,7 @@ import { resolveNotebookNavigationDelta, shouldNotebookHandleNavigationKey } fro
 import { NotebookPageView } from './NotebookPageView';
 import { LOGICAL_SCROLL_WINDOW } from './logicalScrollWindow';
 import { residentPageIds, reuseResidentPageIds, dominantPageId, resolveNotebookResidencyLimits } from './pageVisualWindow';
+import { isLowRamDevice } from './engine/ViewportManager';
 import { NotebookContextMenu, type ContextMenuState } from './NotebookContextMenu';
 import { enterPrimaryWorkspaceFullscreen, exitFullscreenSession } from '@/components/workspace/workspaceFullscreenActions';
 import type { Editor } from '@tiptap/react';
@@ -188,6 +189,7 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
     () => resolveNotebookResidencyLimits({
       isCompactViewport: isMobileViewport || isCompactWorkspace,
       hasTouchInput,
+      lowRam: isLowRamDevice(),
     }),
     [isMobileViewport, isCompactWorkspace, hasTouchInput],
   );
@@ -454,7 +456,12 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
         }
         persistDrawingRef.current(snapshot);
       },
-      { onEvent: event => recordHandwritingTraceMarker(event.type, event) },
+      {
+        debounceMs: 1800,
+        quietMs: 1800,
+        maxDeferralMs: 60_000,
+        onEvent: event => recordHandwritingTraceMarker(event.type, event),
+      },
     );
   }
   const syncSaveGestureActive = useCallback(() => {
@@ -535,23 +542,26 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
     : undefined;
   const initialRestoredNotebookRef = useRef<string | null>(null);
   const zoomGestureActiveRef = useRef(false);
+  const wheelContainerRectRef = useRef<DOMRect | null>(null);
   const wheelZoomReleaseRef = useRef<(() => void) | null>(null);
   const wheelZoomIdleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const layoutTotalRef = useRef({ width: 0, height: 0 });
   const isMobileViewportRef = useRef(false);
 
-  const applyImperativeZoomDom = useCallback((scale: number, activeGesture: boolean) => {
+  const applyImperativeZoomDom = useCallback((scale: number, activeGesture: boolean, knownContainerWidth?: number) => {
     const sizer = sizerRef.current;
     const surface = surfaceRef.current;
     const { width: totalWidth, height: totalHeight } = layoutTotalRef.current;
     if (!sizer || !surface || totalWidth <= 0 || totalHeight <= 0) return;
-    const container = containerRef.current;
-    const containerWidth = container?.clientWidth || containerSizeRef.current.width;
+    const containerWidth = knownContainerWidth ?? containerRef.current?.clientWidth ?? containerSizeRef.current.width;
     const pad = isMobileViewportRef.current ? 16 : 64;
     sizer.style.width = `${Math.max(containerWidth, totalWidth * scale + pad)}px`;
     sizer.style.height = `${totalHeight * scale}px`;
     surface.style.transform = `scale(${scale})`;
-    surface.style.willChange = activeGesture ? 'transform' : '';
+    const nextWillChange = activeGesture ? 'transform' : '';
+    if (surface.style.willChange !== nextWillChange) {
+      surface.style.willChange = nextWillChange;
+    }
   }, []);
 
   useEffect(() => {
@@ -581,6 +591,7 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
       wheelZoomIdleTimerRef.current = null;
     }
     zoomGestureActiveRef.current = false;
+    wheelContainerRectRef.current = null;
     const state = notebookEngine.viewport.getState();
     applyImperativeZoomDom(state.scale, false);
     const release = wheelZoomReleaseRef.current;
@@ -603,11 +614,11 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
     }
   }, [notebookEngine, applyImperativeZoomDom]);
 
-  const beginWheelZoomGesture = useCallback((isZoomOutFromWindow = false) => {
+  const beginWheelZoomGesture = useCallback((_isZoomOutFromWindow = false) => {
     zoomGestureActiveRef.current = true;
     wheelZoomReleaseRef.current ??= navigationGestures.begin();
     if (wheelZoomIdleTimerRef.current !== null) clearTimeout(wheelZoomIdleTimerRef.current);
-    wheelZoomIdleTimerRef.current = setTimeout(endWheelZoomGesture, isZoomOutFromWindow ? 150 : 220);
+    wheelZoomIdleTimerRef.current = setTimeout(endWheelZoomGesture, 220);
   }, [navigationGestures, endWheelZoomGesture]);
 
   useEffect(() => () => {
@@ -756,6 +767,7 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
     const observer = new ResizeObserver(entries => {
       const entry = entries[0];
       if (!entry) return;
+      wheelContainerRectRef.current = null;
       pendingWidth = entry.contentRect.width;
       pendingHeight = entry.contentRect.height;
       if (rafId === 0) rafId = requestAnimationFrame(flush);
@@ -778,6 +790,7 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
     const observer = new ResizeObserver(entries => {
       const entry = entries[0];
       if (!entry) return;
+      wheelContainerRectRef.current = null;
       pendingWidth = entry.contentRect.width;
       if (rafId === 0) {
         rafId = requestAnimationFrame(() => {
@@ -1022,8 +1035,9 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
 
     const totalWidth = layoutTotalRef.current.width;
     const pad = isMobileViewportRef.current ? 16 : 64;
+    const containerWidth = container.clientWidth || containerSizeRef.current.width;
     const oldW = totalWidth * oldScale;
-    const offsetX = Math.max(pad / 2, (container.clientWidth - oldW) / 2);
+    const offsetX = Math.max(pad / 2, (containerWidth - oldW) / 2);
 
     const contentX = container.scrollLeft + originX - offsetX;
     const contentY = container.scrollTop + originY;
@@ -1038,16 +1052,18 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
         wheelZoomIdleTimerRef.current = null;
       }
       zoomGestureActiveRef.current = false;
+      wheelContainerRectRef.current = null;
+      markNavigationActivity();
       const release = wheelZoomReleaseRef.current;
       wheelZoomReleaseRef.current = null;
       release?.();
     }
 
-    applyImperativeZoomDom(newScale, isGesture);
+    applyImperativeZoomDom(newScale, isGesture, containerWidth);
     notebookEngine.viewport.setZoom(newScale);
 
     const newW = totalWidth * newScale;
-    const newOffsetX = Math.max(pad / 2, (container.clientWidth - newW) / 2);
+    const newOffsetX = Math.max(pad / 2, (containerWidth - newW) / 2);
     container.scrollLeft = Math.max(0, docX * newScale + newOffsetX - originX);
     container.scrollTop = Math.max(0, docY * newScale - originY);
     return true;
@@ -1101,7 +1117,9 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
 
-        const rect = container.getBoundingClientRect();
+        const rect = (zoomGestureActiveRef.current && wheelContainerRectRef.current)
+          ? wheelContainerRectRef.current
+          : (wheelContainerRectRef.current = container.getBoundingClientRect());
         const originX = e.clientX - rect.left;
         const originY = e.clientY - rect.top;
 
@@ -1116,7 +1134,10 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
       }
     };
     container.addEventListener('wheel', handleWheel, { passive: false });
-    return () => container.removeEventListener('wheel', handleWheel);
+    return () => {
+      wheelContainerRectRef.current = null;
+      container.removeEventListener('wheel', handleWheel);
+    };
   }, [applyZoom, schedulePinchFlush]);
 
 
@@ -1428,7 +1449,27 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
   // queues before their timers are cleared.
   useEffect(() => {
     drawingPersistenceRef.current?.setRetriesEnabled(true);
+    const flushNow = () => {
+      drawingSaveSchedulerRef.current?.flush();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flushNow();
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('blur', flushNow);
+      window.addEventListener('beforeunload', flushNow);
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibility);
+    }
     return () => {
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('blur', flushNow);
+        window.removeEventListener('beforeunload', flushNow);
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibility);
+      }
       const pendingProperty = pendingPropertySaveRef.current;
       pendingPropertySaveRef.current = null;
       if (propertySaveTimeoutRef.current) clearTimeout(propertySaveTimeoutRef.current);
@@ -4066,7 +4107,7 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
       {!useCompactDocumentChrome && workspaceViewMode !== 'present' && notebookModeLevel !== 2 && (
         useTwoTierHeader ? (
           <div
-            className={`panvas-notebook-chrome panvas-notebook-chrome--two-tier panvas-layer-toolbar relative shrink-0 flex flex-col gap-2 px-4 pt-3 pb-2 pointer-events-none border-b border-panvas-border-subtle bg-panvas-bg-primary/90 backdrop-blur-md ${isPropertiesPanelOpen ? 'pr-72 xl:pr-4 max-[599px]:right-0' : ''}`}
+            className={`panvas-notebook-chrome panvas-notebook-chrome--two-tier panvas-layer-toolbar relative shrink-0 flex flex-col gap-2 px-4 pt-3 pb-2 pointer-events-none border-b border-panvas-border-subtle bg-panvas-bg-primary ${isPropertiesPanelOpen ? 'pr-72 xl:pr-4 max-[599px]:right-0' : ''}`}
           >
             <div className="flex items-center justify-between gap-3 min-w-0">
               <div className="pointer-events-auto flex flex-shrink items-center gap-1 min-w-0 overflow-hidden max-w-[65%]">
@@ -4126,9 +4167,11 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
         onDragEnter={handleDragOver}
         onContextMenu={workspaceViewMode === 'edit' ? handleContextMenu : event => event.preventDefault()}
         onPointerDown={e => {
-          if (e.pointerType === 'touch') setIsTouchDevice(true);
-          else setIsTouchDevice(false);
-          containerRef.current?.focus({ preventScroll: true });
+          const nextTouch = e.pointerType === 'touch';
+          if (nextTouch !== isTouchDevice) setIsTouchDevice(nextTouch);
+          if (containerRef.current && document.activeElement !== containerRef.current) {
+            containerRef.current.focus({ preventScroll: true });
+          }
           if (contextMenu.isOpen) {
             setContextMenu(prev => (prev.isOpen ? { ...prev, isOpen: false } : prev));
           }

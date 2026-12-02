@@ -257,10 +257,13 @@ export class StylusCursorOverlayController {
   private isVisible = false;
   private isPenDown = false;
   private latestCoords = { x: -1000, y: -1000 };
+  private lastTransform = '';
+  private lastHoverTarget: EventTarget | null = null;
+  private lastHoverIsOverUI = false;
   // Pen input reaches 120–240 Hz through pointermove AND pointerrawupdate; a
   // getBoundingClientRect per event forces layout between ink-pipeline DOM
   // writes and makes the overlay stutter. Cache the container rect and refresh
-  // it at most once per frame.
+  // it only during hover (<= 10 Hz) or explicit layout boundaries.
   private containerRect: DOMRect | null = null;
   private containerRectAt = -Infinity;
 
@@ -268,11 +271,16 @@ export class StylusCursorOverlayController {
     this.options = options;
   }
 
+  invalidateContainerRect(): void {
+    this.containerRect = null;
+    this.containerRectAt = -Infinity;
+  }
+
   private isInsideContainer(clientX: number, clientY: number, forceRefresh = false): boolean {
     const container = this.options.getContainer();
     if (!container || typeof container.getBoundingClientRect !== 'function') return false;
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    if (forceRefresh || this.containerRect === null || now - this.containerRectAt >= 16) {
+    if (forceRefresh || this.containerRect === null || now - this.containerRectAt >= 1000) {
       this.containerRect = container.getBoundingClientRect();
       this.containerRectAt = now;
     }
@@ -289,12 +297,15 @@ export class StylusCursorOverlayController {
       desc.hotspotX,
       desc.hotspotY,
     );
+    if (transform === this.lastTransform) return;
+    this.lastTransform = transform;
     this.options.onPositionChange(transform);
   }
 
   private setVisible(visible: boolean): void {
     if (this.isVisible !== visible) {
       this.isVisible = visible;
+      if (!visible) this.lastTransform = '';
       this.options.onVisibilityChange(visible);
       this.options.onStylusActiveChange?.(visible);
     }
@@ -312,13 +323,35 @@ export class StylusCursorOverlayController {
       return;
     }
 
-    this.latestCoords = { x: e.clientX, y: e.clientY };
+    // Fast path during active pen-down: shouldShowPenCursor is always true,
+    // so skip getBoundingClientRect() and the 22-selector .closest() DOM walk.
+    if (this.isPenDown) {
+      this.latestCoords.x = e.clientX;
+      this.latestCoords.y = e.clientY;
+      this.applyPosition();
+      this.setVisible(true);
+      return;
+    }
+
+    if (this.isVisible && e.clientX === this.latestCoords.x && e.clientY === this.latestCoords.y && e.target === this.lastHoverTarget) {
+      return;
+    }
+
+    this.latestCoords.x = e.clientX;
+    this.latestCoords.y = e.clientY;
     const inContainer = this.isInsideContainer(e.clientX, e.clientY);
 
-    const targetEl = resolveEventTargetElement(e.target, e.clientX, e.clientY);
-    const isOverUI = isInteractiveUIElement(targetEl);
+    let isOverUI: boolean;
+    if (e.target && e.target === this.lastHoverTarget) {
+      isOverUI = this.lastHoverIsOverUI;
+    } else {
+      const targetEl = resolveEventTargetElement(e.target, e.clientX, e.clientY);
+      isOverUI = isInteractiveUIElement(targetEl);
+      this.lastHoverTarget = e.target ?? null;
+      this.lastHoverIsOverUI = isOverUI;
+    }
 
-    if (shouldShowPenCursor(e.pointerType, true, inContainer, this.isPenDown, isOverUI)) {
+    if (shouldShowPenCursor(e.pointerType, true, inContainer, false, isOverUI)) {
       this.applyPosition();
       this.setVisible(true);
     } else {
@@ -344,12 +377,12 @@ export class StylusCursorOverlayController {
       return;
     }
 
-    const container = this.options.getContainer();
-    const inContainer = this.isInsideContainer(e.clientX, e.clientY, true);
+    const inContainer = this.isInsideContainer(e.clientX, e.clientY, false);
 
     if (inContainer) {
       this.isPenDown = true;
-      this.latestCoords = { x: e.clientX, y: e.clientY };
+      this.latestCoords.x = e.clientX;
+      this.latestCoords.y = e.clientY;
       this.applyPosition();
       this.setVisible(true);
     }
@@ -362,7 +395,7 @@ export class StylusCursorOverlayController {
     }
 
     this.isPenDown = false;
-    const inContainer = this.isInsideContainer(e.clientX, e.clientY, true);
+    const inContainer = this.isInsideContainer(e.clientX, e.clientY, false);
 
     const targetEl = resolveEventTargetElement(e.target, e.clientX, e.clientY);
     if (!inContainer || isInteractiveUIElement(targetEl)) {
@@ -379,7 +412,8 @@ export class StylusCursorOverlayController {
 
   handleContainerPointerEnter(e: { pointerType: string; clientX: number; clientY: number }): void {
     if (e.pointerType === 'pen' && this.options.getDescriptor()) {
-      this.latestCoords = { x: e.clientX, y: e.clientY };
+      this.latestCoords.x = e.clientX;
+      this.latestCoords.y = e.clientY;
       this.applyPosition();
       this.setVisible(true);
     }
@@ -393,10 +427,13 @@ export class StylusCursorOverlayController {
 
   handleBlur(): void {
     this.isPenDown = false;
+    this.lastHoverTarget = null;
+    this.lastHoverIsOverUI = false;
     this.setVisible(false);
   }
 
   syncDescriptor(desc: ToolCursorDescriptor | undefined): void {
+    this.lastTransform = '';
     if (!desc) {
       this.isPenDown = false;
       this.setVisible(false);
@@ -406,6 +443,8 @@ export class StylusCursorOverlayController {
   }
 
   destroy(): void {
+    this.lastHoverTarget = null;
+    this.lastHoverIsOverUI = false;
     this.setVisible(false);
   }
 

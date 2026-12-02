@@ -49,6 +49,7 @@ export interface GoogleDriveProviderOptions {
 const DEFAULT_API_BASE = 'https://www.googleapis.com/drive/v3';
 const DEFAULT_UPLOAD_BASE = 'https://www.googleapis.com/upload/drive/v3';
 const LARGE_OBJECT_BYTES = 5 * 1024 * 1024;
+const MAX_OBJECT_FILES_CACHE = 2000;
 const EMPTY_METRICS = (): ProviderRequestMetrics => ({ requests: 0, retries: 0, backoffMs: 0, timeouts: 0 });
 const escapeQuery = (value: string) => value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 
@@ -503,6 +504,15 @@ export class GoogleDriveSyncProvider implements CloudSyncProvider {
     return { etag: this.etag(file) };
   }
 
+  private rememberObjectFile(hash: string, file: DriveFile): void {
+    this.objectFiles.delete(hash);
+    if (this.objectFiles.size >= MAX_OBJECT_FILES_CACHE) {
+      const oldest = this.objectFiles.keys().next().value;
+      if (oldest !== undefined) this.objectFiles.delete(oldest);
+    }
+    this.objectFiles.set(hash, file);
+  }
+
   private async resolveObjectFile(hash: string, validateCached = true): Promise<DriveFile | null> {
     // Incremental V2 sync needs exact hashes, not every historical Drive object.
     if (this.remoteNamespace !== 'sync-v2') await this.ensureObjectIndex();
@@ -511,13 +521,13 @@ export class GoogleDriveSyncProvider implements CloudSyncProvider {
       if (!validateCached) return cached;
       const current = await this.getFileMetadata(cached.id);
       if (current && (this.remoteNamespace !== 'sync-v2' || (current.name === hash && Number(current.size) > 0))) {
-        this.objectFiles.set(hash, current);
+        this.rememberObjectFile(hash, current);
         return current;
       }
       this.objectFiles.delete(hash);
     }
     const file = await this.findFile(hash, this.objectsFolderId!, true);
-    if (file) this.objectFiles.set(hash, file);
+    if (file) this.rememberObjectFile(hash, file);
     return file;
   }
 

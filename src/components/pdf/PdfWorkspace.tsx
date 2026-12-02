@@ -46,6 +46,7 @@ import { useIsMobileViewport } from '@/hooks/useIsMobileViewport';
 import { useIsCompactTouchViewport } from '@/hooks/useIsCompactTouchViewport';
 import { useHasTouchInput } from '@/hooks/useHasTouchInput';
 import { resolvePdfResidentRadius } from '@/components/notebook/pageVisualWindow';
+import { isLowRamDevice } from '@/components/notebook/engine/ViewportManager';
 import { useFullDarkView } from '@/hooks/useFullDarkView';
 import { fullDarkSurfaceColor } from '@/lib/fullDarkView';
 import { savePdfPosition, getPdfPosition } from '@/lib/readingPosition';
@@ -150,7 +151,7 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
   const useToolDock = isPhone || compactTouchViewport;
   const { features: proFeatures } = useProExtensionRegistry();
   const canConvertToNotebook = hasProFeature('pdf-convert') && Boolean(proFeatures?.ConvertPdfToNotebookModalComponent);
-  const pdfResidentRadius = resolvePdfResidentRadius({ isCompactViewport: useToolDock, hasTouchInput });
+  const pdfResidentRadius = resolvePdfResidentRadius({ isCompactViewport: useToolDock, hasTouchInput, lowRam: isLowRamDevice() });
   const isPropertiesPanelOpen = useUIStore(s => s.isPropertiesPanelOpen), { togglePropertiesPanel } = useUIStore.getState();
 
   const notebook = page ? notebooks.find(item => item.id === page.notebookId) : undefined;

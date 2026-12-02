@@ -8,6 +8,7 @@ import { notebookRepository } from '@/repositories/NotebookRepository';
 import { useAuthStore } from '@/stores/authStore';
 import { extractNotebookOutline, type OutlinePage, type NotebookOutlineEntry } from './outlineModel';
 import { createPageExportTarget } from '@/services/pdf/notebookExportTargets';
+import { isDrawingRecentlyActive } from '@/services/cloudsync/drawingActivity';
 
 export function NotebookSidebar() {
   const { 
@@ -49,8 +50,10 @@ export function NotebookSidebar() {
   const hasHeadings = outline.some(item => item.kind === 'heading');
 
   useEffect(() => {
-    if (!activeNotebookId || !activeWorkspaceId) return;
+    if (!activeNotebookId || !activeWorkspaceId || sidebarView !== 'outlines') return;
     let cancelled = false;
+    let deferredTimer: ReturnType<typeof setTimeout> | null = null;
+    const pendingIds = new Set<string>();
     const notebookPagesForOutline = notebookPages.filter(page => page.notebookId === activeNotebookId && !page.deletedAt);
     const loadPagePayload = async (pageId: string) => {
       const page = notebookPagesForOutline.find(item => item.id === pageId);
@@ -61,17 +64,35 @@ export function NotebookSidebar() {
       ]);
       if (!cancelled) setPagePayloads(previous => ({ ...previous, [page.id]: { content, drawing } }));
     };
+    const flushPending = () => {
+      deferredTimer = null;
+      if (cancelled || pendingIds.size === 0) return;
+      if (isDrawingRecentlyActive(2500)) {
+        deferredTimer = setTimeout(flushPending, 1000);
+        return;
+      }
+      const ids = [...pendingIds];
+      pendingIds.clear();
+      for (const id of ids) void loadPagePayload(id);
+    };
     void Promise.all(notebookPagesForOutline.map(page => loadPagePayload(page.id)));
     const handleContentChanged = (event: Event) => {
       const pageId = (event as CustomEvent<{ pageId?: string }>).detail?.pageId;
-      if (pageId) void loadPagePayload(pageId);
+      if (!pageId) return;
+      if (isDrawingRecentlyActive(2500)) {
+        pendingIds.add(pageId);
+        if (!deferredTimer) deferredTimer = setTimeout(flushPending, 1500);
+        return;
+      }
+      void loadPagePayload(pageId);
     };
     window.addEventListener('panvas:notebook-content-changed', handleContentChanged);
     return () => {
       cancelled = true;
+      if (deferredTimer) clearTimeout(deferredTimer);
       window.removeEventListener('panvas:notebook-content-changed', handleContentChanged);
     };
-  }, [activeNotebookId, activeWorkspaceId, notebookPages]);
+  }, [activeNotebookId, activeWorkspaceId, notebookPages, sidebarView]);
 
   const handlePdfImport = async (file: File, sectionId: string) => {
     if (!activeNotebookId || !activeWorkspaceId) {

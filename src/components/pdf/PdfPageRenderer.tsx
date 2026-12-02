@@ -2,7 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist';
 import { TextLayer } from 'pdfjs-dist';
 import 'pdfjs-dist/web/pdf_viewer.css';
-import { MAX_ACTIVE_CANVAS_PIXELS, MAX_MOBILE_ACTIVE_CANVAS_PIXELS, resolveCanvasBackingScale, resolveMobileSafeDpr } from '@/components/notebook/engine/ViewportManager';
+import { isLowRamDevice, MAX_ACTIVE_CANVAS_PIXELS, MAX_LOW_RAM_ACTIVE_CANVAS_PIXELS, MAX_MOBILE_ACTIVE_CANVAS_PIXELS, resolveCanvasBackingScale, resolveMobileSafeDpr } from '@/components/notebook/engine/ViewportManager';
 import { useFullDarkView } from '@/hooks/useFullDarkView';
 import { useHasTouchInput } from '@/hooks/useHasTouchInput';
 import { useIsMobileViewport } from '@/hooks/useIsMobileViewport';
@@ -32,7 +32,7 @@ export const PdfPageRenderer = React.memo(function PdfPageRenderer({
 }: PdfPageRendererProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const fullDarkView = useFullDarkView();
-  const isCompactOrTouch = useIsMobileViewport(1023) || useHasTouchInput();
+  const isCompactOrTouch = useIsMobileViewport(1023) || useHasTouchInput() || isLowRamDevice();
   const [brightDocument, setBrightDocument] = useState(false);
   const [rendered, setRendered] = useState(false);
   const [links, setLinks] = useState<PdfLinkAnnotationItem[]>([]);
@@ -62,7 +62,11 @@ export const PdfPageRenderer = React.memo(function PdfPageRenderer({
         const backingScale = resolveCanvasBackingScale(
           resolveMobileSafeDpr(window.devicePixelRatio || 1, isCompactOrTouch, 2),
           scale, base.width, base.height, 1,
-          isCompactOrTouch ? MAX_MOBILE_ACTIVE_CANVAS_PIXELS : MAX_ACTIVE_CANVAS_PIXELS,
+          isLowRamDevice()
+            ? MAX_LOW_RAM_ACTIVE_CANVAS_PIXELS
+            : isCompactOrTouch
+              ? MAX_MOBILE_ACTIVE_CANVAS_PIXELS
+              : MAX_ACTIVE_CANVAS_PIXELS,
         );
         const renderViewport = page.getViewport({ scale: backingScale, rotation: effectiveRotation });
         nextCanvas.width = Math.max(1, Math.floor(renderViewport.width));

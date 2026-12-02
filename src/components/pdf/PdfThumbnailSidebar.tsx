@@ -485,6 +485,34 @@ function OrganizePagesModal({
 }) {
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const [overIdx, setOverIdx] = useState<number | null>(null);
+  const gridRef = useRef<HTMLDivElement>(null);
+  const cardRefs = useRef(new Map<number, HTMLDivElement>());
+  const [visiblePages, setVisiblePages] = useState<Set<number>>(() => new Set(ordered.slice(0, 12)));
+
+  useEffect(() => {
+    const root = gridRef.current;
+    if (!root || typeof IntersectionObserver === 'undefined') {
+      setVisiblePages(new Set(ordered));
+      return;
+    }
+    const obs = new IntersectionObserver(entries => {
+      setVisiblePages(prev => {
+        const next = new Set(prev);
+        let dirty = false;
+        for (const e of entries) {
+          const p = Number((e.target as HTMLElement).dataset.organizePage);
+          if (Number.isFinite(p) && e.isIntersecting !== next.has(p)) {
+            if (e.isIntersecting) next.add(p);
+            else next.delete(p);
+            dirty = true;
+          }
+        }
+        return dirty ? next : prev;
+      });
+    }, { root, rootMargin: '200px 0px' });
+    cardRefs.current.forEach(el => obs.observe(el));
+    return () => obs.disconnect();
+  }, [ordered]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -541,12 +569,14 @@ function OrganizePagesModal({
           </div>
         </div>
 
-        <div className="panvas-pdf-organize-grid">
+        <div ref={gridRef} className="panvas-pdf-organize-grid">
           {ordered.map((p, idx) => {
             const active = p === currentPage;
             return (
               <div
                 key={p}
+                ref={el => { if (el) cardRefs.current.set(p, el); else cardRefs.current.delete(p); }}
+                data-organize-page={p}
                 draggable={Boolean(onReorderPage) && !isEditingPages && ordered.length > 1}
                 onDragStart={e => {
                   setDragIdx(idx);
@@ -578,7 +608,7 @@ function OrganizePagesModal({
                   onClick={() => onSelectPage(p)}
                   className="panvas-pdf-thumb-trigger"
                 >
-                  <Thumbnail page={p} pdfDocument={pdfDocument} rotation={rotations[p] ?? 0} documentId={documentId} isVisible />
+                  <Thumbnail page={p} pdfDocument={pdfDocument} rotation={rotations[p] ?? 0} documentId={documentId} isVisible={visiblePages.has(p)} />
                 </button>
                 <div className="mt-2 flex items-center justify-between gap-1">
                   <span className="text-[11px] font-medium tabular-nums text-panvas-text-secondary">Page {idx + 1}</span>

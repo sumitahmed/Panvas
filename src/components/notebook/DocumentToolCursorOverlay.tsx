@@ -33,19 +33,47 @@ export const DocumentToolCursorOverlay: React.FC<DocumentToolCursorOverlayProps>
   descriptorRef.current = descriptor;
 
   const controllerRef = useRef<StylusCursorOverlayController | null>(null);
+  const pendingTransformRef = useRef<string | null>(null);
+  const positionRafRef = useRef<number | null>(null);
 
   if (!controllerRef.current) {
+    const cancelPositionRaf = () => {
+      if (positionRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(positionRafRef.current);
+      }
+      positionRafRef.current = null;
+      pendingTransformRef.current = null;
+    };
+    const flushPosition = () => {
+      positionRafRef.current = null;
+      const next = pendingTransformRef.current;
+      pendingTransformRef.current = null;
+      if (next !== null && overlayRef.current) {
+        overlayRef.current.style.transform = next;
+      }
+    };
     controllerRef.current = new StylusCursorOverlayController({
       getDescriptor: () => descriptorRef.current,
       getContainer: () => containerRef.current,
       onVisibilityChange: visible => {
+        if (!visible) {
+          cancelPositionRaf();
+        } else if (pendingTransformRef.current !== null && overlayRef.current) {
+          overlayRef.current.style.transform = pendingTransformRef.current;
+          cancelPositionRaf();
+        }
         if (overlayRef.current) {
           overlayRef.current.style.display = visible ? 'block' : 'none';
         }
       },
       onPositionChange: transform => {
-        if (overlayRef.current) {
-          overlayRef.current.style.transform = transform;
+        if (typeof requestAnimationFrame !== 'function') {
+          if (overlayRef.current) overlayRef.current.style.transform = transform;
+          return;
+        }
+        pendingTransformRef.current = transform;
+        if (positionRafRef.current === null) {
+          positionRafRef.current = requestAnimationFrame(flushPosition);
         }
       },
       onStylusActiveChange: active => {
@@ -75,26 +103,26 @@ export const DocumentToolCursorOverlay: React.FC<DocumentToolCursorOverlayProps>
     const onPointerUp = (e: PointerEvent) => controller.handlePointerUp(e);
     const onPointerCancel = (e: PointerEvent) => controller.handlePointerCancel(e);
     const onBlur = () => controller.handleBlur();
+    const onResize = () => controller.invalidateContainerRect();
 
     const onContainerEnter = (e: PointerEvent) => controller.handleContainerPointerEnter(e);
     const onContainerLeave = (e: PointerEvent) => controller.handleContainerPointerLeave(e);
 
-    // Attach to window using capture phase to guarantee interception even under pointer capture
+    // Attach to window using capture phase to guarantee interception even under pointer capture.
+    // Deliberately omit pointerrawupdate: a DOM overlay cannot present faster than vsync,
+    // and mutating styles at 240-1000Hz causes style-recalc churn and GPU compositor contention.
     window.addEventListener('pointermove', onPointerMove, { capture: true, passive: true });
     window.addEventListener('pointerdown', onPointerDown, { capture: true, passive: true });
     window.addEventListener('pointerup', onPointerUp, { capture: true, passive: true });
     window.addEventListener('pointercancel', onPointerCancel, { capture: true, passive: true });
     window.addEventListener('blur', onBlur);
-
-    const hasRawUpdate = typeof window !== 'undefined' && 'onpointerrawupdate' in window;
-    if (hasRawUpdate) {
-      window.addEventListener('pointerrawupdate' as any, onPointerMove, { capture: true, passive: true });
-    }
+    window.addEventListener('resize', onResize, { passive: true });
 
     const container = containerRef.current;
     if (container) {
       container.addEventListener('pointerenter', onContainerEnter);
       container.addEventListener('pointerleave', onContainerLeave);
+      container.addEventListener('scroll', onResize, { passive: true });
     }
 
     return () => {
@@ -103,14 +131,18 @@ export const DocumentToolCursorOverlay: React.FC<DocumentToolCursorOverlayProps>
       window.removeEventListener('pointerup', onPointerUp, { capture: true });
       window.removeEventListener('pointercancel', onPointerCancel, { capture: true });
       window.removeEventListener('blur', onBlur);
-      if (hasRawUpdate) {
-        window.removeEventListener('pointerrawupdate' as any, onPointerMove, { capture: true });
-      }
+      window.removeEventListener('resize', onResize);
       if (container) {
         container.removeEventListener('pointerenter', onContainerEnter);
         container.removeEventListener('pointerleave', onContainerLeave);
+        container.removeEventListener('scroll', onResize);
         container.classList.remove('panvas-stylus-canvas-active');
       }
+      if (positionRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(positionRafRef.current);
+        positionRafRef.current = null;
+      }
+      pendingTransformRef.current = null;
       controller.destroy();
     };
   }, [containerRef]);
@@ -127,6 +159,7 @@ export const DocumentToolCursorOverlay: React.FC<DocumentToolCursorOverlayProps>
         pointerEvents: 'none',
         zIndex: 99999,
         display: 'none',
+        contain: 'layout style paint',
         willChange: 'transform',
         transform: 'translate3d(-1000px, -1000px, 0)',
         transition: 'none',

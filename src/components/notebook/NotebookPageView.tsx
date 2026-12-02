@@ -27,9 +27,11 @@ import type { NotebookPage, PagePropertySet } from '@/types/notebook';
 import type { NotebookEngine } from './engine/NotebookEngine';
 import {
   getBrowserCanvasVisualScale,
+  isLowRamDevice,
   MAX_ACTIVE_CANVAS_PIXELS,
   MAX_CANVAS_DIMENSION,
   MAX_INACTIVE_PAGE_RENDER_ZOOM,
+  MAX_LOW_RAM_ACTIVE_CANVAS_PIXELS,
   MAX_MOBILE_ACTIVE_CANVAS_PIXELS,
   resolveCanvasBackingScale,
   resolveMobileSafeDpr,
@@ -202,7 +204,8 @@ const NotebookPageViewComponent: React.FC<NotebookPageViewProps> = ({
   const workspaceViewMode = useLayoutStore(state => state.workspaceViewMode);
   const isCompactViewport = useIsMobileViewport(1023);
   const hasTouchInput = useHasTouchInput();
-  const isCompactOrTouch = isCompactViewport || hasTouchInput;
+  const lowRamDevice = isLowRamDevice();
+  const isCompactOrTouch = isCompactViewport || hasTouchInput || lowRamDevice;
   const isCompactOrTouchRef = useRef(isCompactOrTouch);
   isCompactOrTouchRef.current = isCompactOrTouch;
   const expandedSurface = properties.pageSize === 'Infinite' || properties.layoutMode === 'document';
@@ -255,11 +258,15 @@ const NotebookPageViewComponent: React.FC<NotebookPageViewProps> = ({
     const root = pageRootRef.current;
     const scroller = root?.closest('.notebook-viewport');
     const rawDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-    const dpr = resolveMobileSafeDpr(rawDpr, isCompactOrTouch && !isFocused, 2);
+    const dpr = resolveMobileSafeDpr(rawDpr, (isCompactViewport || lowRamDevice) || (hasTouchInput && !isFocused), 2);
     const targetBackingScale = Math.max(0.25, dpr * targetWindowScale * getBrowserCanvasVisualScale());
     const safePageW = Math.max(1, Math.round(width));
     const safePageH = Math.max(1, Math.round(height));
-    const pixelBudget = isCompactOrTouch ? MAX_MOBILE_ACTIVE_CANVAS_PIXELS : MAX_ACTIVE_CANVAS_PIXELS;
+    const pixelBudget = lowRamDevice
+      ? MAX_LOW_RAM_ACTIVE_CANVAS_PIXELS
+      : isCompactOrTouch
+        ? MAX_MOBILE_ACTIVE_CANVAS_PIXELS
+        : MAX_ACTIVE_CANVAS_PIXELS;
     const layerPixelBudget = Math.floor(pixelBudget / Math.max(1, activeLayerCount));
     const pageFitsFullBacking = !isInfinite
       && safePageW * safePageH * targetBackingScale * targetBackingScale <= layerPixelBudget
@@ -970,7 +977,7 @@ const NotebookPageViewComponent: React.FC<NotebookPageViewProps> = ({
           ))}
         </div>
 
-        <canvas ref={canvasRef} data-committed-page-id={page.id} className={`absolute ${canvasStyle ? '' : 'inset-0 w-full h-full '}z-10 pointer-events-none`}
+        <canvas ref={canvasRef} width={page.type === 'pdf' ? undefined : 0} height={page.type === 'pdf' ? undefined : 0} data-committed-page-id={page.id} className={`absolute ${canvasStyle ? '' : 'inset-0 w-full h-full '}z-10 pointer-events-none`}
           style={{ ...canvasStyle, filter: page.type === 'pdf' ? (fullDarkView && brightPdfPreview ? FULL_DARK_PDF_FILTER : 'none') : undefined }} />
         </div>
         {!data && <div role="status" className="absolute inset-0 flex items-center justify-center text-xs opacity-60">Loading page?</div>}
@@ -1042,8 +1049,8 @@ const NotebookPageViewComponent: React.FC<NotebookPageViewProps> = ({
           data-scene-owner-page-id={sceneOwnerPageId}
           data-render-ready={sceneReady ? 'true' : 'false'}
           onPointerDown={e => {
-            if (e.pointerType === 'touch') setIsTouchDevice(true);
-            else setIsTouchDevice(false);
+            const nextTouch = e.pointerType === 'touch';
+            if (nextTouch !== isTouchDevice) setIsTouchDevice(nextTouch);
           }}
           onPointerMove={e => {
             if (e.pointerType === 'touch' && !isTouchDevice) setIsTouchDevice(true);

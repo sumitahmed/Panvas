@@ -345,9 +345,30 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
   }), [engine]);
 
   useEffect(() => {
-    const bump = () => setSelectionRevision(revision => revision + 1);
-    const unsubScene = engine.onSceneMutation(bump);
-    const unsubHistory = engine.history.subscribe(bump);
+    const computeSceneSignature = () => {
+      const shapes = engine.shapes.getShapes();
+      let tapeCount = 0;
+      let tapeRevealed = 0;
+      for (let i = 0; i < shapes.length; i += 1) {
+        if (isRecallTapeShape(shapes[i])) {
+          tapeCount += 1;
+          if (isRecallTapeRevealed(shapes[i])) tapeRevealed += 1;
+        }
+      }
+      const selected = engine.selection.getSelectedElements();
+      const selSig = selected.length === 1 ? `${selected[0].type}:${selected[0].id}` : String(selected.length);
+      return `${tapeCount}:${tapeRevealed}:${selSig}`;
+    };
+    let lastSig = computeSceneSignature();
+    const syncIfChanged = () => {
+      const nextSig = computeSceneSignature();
+      if (nextSig !== lastSig) {
+        lastSig = nextSig;
+        setSelectionRevision(revision => revision + 1);
+      }
+    };
+    const unsubScene = engine.onSceneMutation(syncIfChanged);
+    const unsubHistory = engine.history.subscribe(syncIfChanged);
     return () => {
       unsubScene();
       unsubHistory();

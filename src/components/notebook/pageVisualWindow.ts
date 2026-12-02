@@ -10,8 +10,9 @@ export interface NotebookResidencyLimits {
 export function resolveNotebookResidencyLimits(options: {
   isCompactViewport: boolean;
   hasTouchInput: boolean;
+  lowRam?: boolean;
 }): NotebookResidencyLimits {
-  if (options.isCompactViewport || options.hasTouchInput) {
+  if (options.isCompactViewport || options.hasTouchInput || options.lowRam) {
     return {
       maxOffscreenEngines: 1,
       maxOffscreenVramBytes: 12 * 1024 * 1024,
@@ -30,8 +31,9 @@ export function resolveNotebookResidencyLimits(options: {
 export function resolvePdfResidentRadius(options: {
   isCompactViewport: boolean;
   hasTouchInput: boolean;
+  lowRam?: boolean;
 }): number {
-  return options.isCompactViewport || options.hasTouchInput ? 1 : 2;
+  return options.isCompactViewport || options.hasTouchInput || options.lowRam ? 1 : 2;
 }
 
 /** Preserve React state identity when scrolling leaves the resident rows unchanged. */

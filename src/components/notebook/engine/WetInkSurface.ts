@@ -156,12 +156,16 @@ export class WetInkSurface {
   }
   resume(transform: DOMMatrix): void {
     this.transform = transform;
-    Object.assign(this.canvas.style, {
-      left: this.target.canvas.style.left || '0px',
-      top: this.target.canvas.style.top || '0px',
-      width: this.target.canvas.style.width || '100%',
-      height: this.target.canvas.style.height || '100%',
-    });
+    const targetStyle = this.target.canvas.style;
+    const s = this.canvas.style;
+    const left = targetStyle.left || '0px';
+    const top = targetStyle.top || '0px';
+    const width = targetStyle.width || '100%';
+    const height = targetStyle.height || '100%';
+    if (s.left !== left) s.left = left;
+    if (s.top !== top) s.top = top;
+    if (s.width !== width) s.width = width;
+    if (s.height !== height) s.height = height;
     if (!this.canvas.isConnected) this.target.canvas.insertAdjacentElement('afterend', this.canvas);
   }
   matches(target: CanvasRenderingContext2D): boolean {

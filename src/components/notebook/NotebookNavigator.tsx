@@ -717,7 +717,7 @@ export function NotebookNavigator() {
   };
 
   return (
-    <div className="flex items-center gap-1 bg-panvas-bg-primary/80 backdrop-blur-md rounded-lg p-1 border border-panvas-border-subtle shadow-sm select-none shrink min-w-0 max-w-full overflow-hidden">
+    <div className="flex items-center gap-1 bg-panvas-bg-primary/95 rounded-lg p-1 border border-panvas-border-subtle shadow-sm select-none shrink min-w-0 max-w-full overflow-hidden">
       
       <div ref={managerRef} className="min-w-0">
         <button 

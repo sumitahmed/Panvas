@@ -311,9 +311,8 @@
   .panvas-floating-surface {
     border: 1px solid rgb(var(--border-strong));
     border-radius: var(--radius-floating);
-    background: rgb(var(--bg-elevated) / 0.96);
+    background: rgb(var(--bg-elevated) / 0.98);
     box-shadow: var(--shadow-floating);
-    backdrop-filter: blur(16px);
   }
 
   .panvas-icon-control {
@@ -1051,9 +1050,8 @@
 
 .panvas-topbar {
   height: 3.25rem;
-  background: rgb(var(--bg-primary) / 0.94);
+  background: rgb(var(--bg-primary) / 0.98);
   border-color: rgb(var(--border-subtle));
-  backdrop-filter: blur(18px);
 }
 
 .panvas-document-tabs {

@@ -45,10 +45,11 @@ export function usePdfDocument(pdfDataId?: string, revision = 0) {
         // Pass a fresh copy of the bytes directly: pdf.js transfers/detaches the
         // buffer it receives when posting to the worker.
         const rawSrc = pdfData.data as ArrayBuffer | Uint8Array;
-        const rawBytes = rawSrc instanceof Uint8Array
+        let rawBytes: Uint8Array | null = rawSrc instanceof Uint8Array
           ? rawSrc.slice()
           : new Uint8Array(rawSrc.slice(0));
         loadingTask = pdfjsLib.getDocument({ data: rawBytes });
+        rawBytes = null;
 
         const doc = await loadingTask.promise;
         loadedDoc = doc;

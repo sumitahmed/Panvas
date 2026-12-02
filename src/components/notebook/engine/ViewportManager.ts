@@ -16,11 +16,18 @@ export type ViewportChangeListener = (state: Readonly<ViewportState>) => void;
 export const MAX_CANVAS_DIMENSION = 8192;
 export const MAX_ACTIVE_CANVAS_PIXELS = 28_000_000;
 export const MAX_MOBILE_ACTIVE_CANVAS_PIXELS = 8_000_000;
+export const MAX_LOW_RAM_ACTIVE_CANVAS_PIXELS = 6_000_000;
 export const MAX_INACTIVE_PAGE_RENDER_ZOOM = 1.25;
 export const MAX_MOBILE_RASTER_DPR = 2;
 const RENDER_WINDOW_OVERSCAN_RATIO = 0.45;
 const RENDER_WINDOW_EDGE_MARGIN_RATIO = 0.15;
 const RENDER_WINDOW_STEP_RATIO = 0.20;
+
+export function isLowRamDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const mem = (navigator as { deviceMemory?: number }).deviceMemory;
+  return typeof mem === 'number' && Number.isFinite(mem) && mem <= 4;
+}
 
 export function isTouchOrMobileEnvironment(): boolean {
   if (typeof navigator !== 'undefined' && (navigator.maxTouchPoints > 0 || /Mobi|Android|iPad|iPhone/i.test(navigator.userAgent))) {
@@ -33,7 +40,11 @@ export function isTouchOrMobileEnvironment(): boolean {
 }
 
 export function resolveDeviceCanvasPixelBudget(maxPixels?: number): number {
-  const baseline = isTouchOrMobileEnvironment() ? MAX_MOBILE_ACTIVE_CANVAS_PIXELS : MAX_ACTIVE_CANVAS_PIXELS;
+  const baseline = isLowRamDevice()
+    ? MAX_LOW_RAM_ACTIVE_CANVAS_PIXELS
+    : isTouchOrMobileEnvironment()
+      ? MAX_MOBILE_ACTIVE_CANVAS_PIXELS
+      : MAX_ACTIVE_CANVAS_PIXELS;
   if (typeof maxPixels === 'number' && Number.isFinite(maxPixels) && maxPixels > 0) {
     return Math.min(maxPixels, baseline);
   }
