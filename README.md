@@ -77,7 +77,7 @@ Panvas bridges structured notebooks and infinite canvases into a single, distrac
 - **SHA-256 Checksum Verification**: Verify the downloaded installer against the official checksum published in `SHA256SUMS.txt`:
   ```powershell
   Get-FileHash Panvas-0.1.17-Setup.exe -Algorithm SHA256
-  # SHA-256: 4f8d92f65e9add9fb019cc7646e676bb7250c9a953ef6b6ec289be214b2f3d6e
+  # SHA-256: 4c66a9b77d6890f4fe7ba118991cd75735fc0c4425c01be9cb110b8e7e12750f
   ```
   *The v0.1.17 installer and portable EXE are unsigned and may trigger SmartScreen. Check the [published SHA-256 manifest](https://github.com/sumitahmed/Panvas/releases/download/v0.1.17/SHA256SUMS.txt) before running either file.*
 
