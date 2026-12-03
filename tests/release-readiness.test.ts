@@ -121,7 +121,7 @@ test('published Windows artifact metadata includes its hash, byte size and relea
   assert.match(windows.installerSize, /^[1-9][0-9,]* bytes$/);
   const bytes = Number(windows.installerSize.replaceAll(',', '').replace(' bytes', ''));
   assert.ok(Number.isSafeInteger(bytes) && bytes > 0);
-  assert.equal(windows.releaseDate, 'October 2026');
+  assert.equal(windows.releaseDate, 'December 2026');
   const [download, readme] = await Promise.all([
     readFile('src/components/marketing/DownloadPage.tsx', 'utf8'),
     readFile('README.md', 'utf8'),
