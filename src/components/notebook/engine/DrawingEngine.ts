@@ -14,7 +14,8 @@ import { DEFAULT_PAGE_LAYER_ID } from './drawingTypes.ts';
  * hundreds of strokes, and rasterizing that batch blocks the renderer main
  * thread for 40-100 ms. Bound each preview slice by stroke count as well.
  */
-const MAX_PREVIEW_STROKES_PER_SLICE = 32;
+const MAX_PREVIEW_STROKES_PER_SLICE = 160;
+const MAX_PREVIEW_SLICE_BUDGET_MS = 6;
 import { MAX_ACTIVE_CANVAS_PIXELS, ViewportManager } from './ViewportManager.ts';
 import { ShapeManager } from './ShapeManager.ts';
 import type { ImageManager } from './ImageManager.ts';
@@ -103,14 +104,23 @@ export class DrawingEngine {
   private renderedSurfaceActiveLayerId: unknown = null;
   private renderedSurfaceVersion: unknown = null;
   private renderedSurfaceRevision: unknown = null;
+  private renderedSurfaceOriginX = 0;
+  private renderedSurfaceOriginY = 0;
+  private renderedSurfaceCssWidth = 0;
+  private renderedSurfaceCssHeight = 0;
   private pendingPaintKey: unknown = null;
   private pendingPaintObjects: unknown = null;
   private pendingPaintRevision: unknown = null;
+  private pendingPaintOriginX = 0;
+  private pendingPaintOriginY = 0;
+  private pendingPaintCssWidth = 0;
+  private pendingPaintCssHeight = 0;
   /** Page-owned static previews coalesce every setup redraw into one microtask. */
   private coalesceRedraws = false;
   private redrawScheduled = false;
   private redrawCompletion: (() => void) | null = null;
   private progressivePaintFrame: number | null = null;
+  private progressivePaintTimer: ReturnType<typeof setTimeout> | null = null;
   private progressivePaintToken = 0;
   private progressivePaintRestart = false;
   /** Pixels prepared by a page-owned preview for adoption at the next mount. */
@@ -586,7 +596,7 @@ export class DrawingEngine {
     );
   }
 
-  private configureBaseCanvas(canvas: HTMLCanvasElement, cssWidth: number, cssHeight: number): CanvasRenderingContext2D {
+  private configureBaseCanvas(canvas: HTMLCanvasElement, cssWidth: number, cssHeight: number): CanvasRenderingContext2D | null {
     if (this.useLayerPresentationOnly) {
       if (canvas.width !== 1 || canvas.height !== 1) {
         canvas.width = 1;
@@ -596,9 +606,13 @@ export class DrawingEngine {
       const cssHeightStr = `${cssHeight}px`;
       if (canvas.style.width !== cssWidthStr) canvas.style.width = cssWidthStr;
       if (canvas.style.height !== cssHeightStr) canvas.style.height = cssHeightStr;
-      return canvas.getContext('2d')!;
+      return canvas.getContext('2d');
     }
     return this.viewport.configureCanvas(canvas, cssWidth, cssHeight, this._scaleMultiplier);
+  }
+
+  private hasProgressivePaintInFlight(): boolean {
+    return this.progressivePaintFrame !== null || this.progressivePaintTimer !== null;
   }
 
   private scheduleDeferredLayerRedraw(): void {
@@ -611,14 +625,15 @@ export class DrawingEngine {
         return;
       }
       this.pendingLayerRedraw = false;
-      if (this.redrawScheduled || this.progressivePaintFrame !== null) return;
+      if (this.redrawScheduled || this.hasProgressivePaintInFlight()) return;
       if (!this.coalesceRedraws) this.invalidateRenderedSurface();
       this.requestRedraw();
     });
   }
 
   registerLayerCanvas(id: string, canvas: HTMLCanvasElement): () => void {
-    const ctx = canvas.getContext('2d')!;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return () => {};
     this.layerCanvases.set(id, ctx);
     return () => {
       if (this.layerCanvases.get(id) === ctx) {
@@ -629,6 +644,9 @@ export class DrawingEngine {
           return;
         }
         if (this.canvas) {
+          if (this.hasProgressivePaintInFlight()) {
+            this.progressivePaintRestart = true;
+          }
           this.pendingLayerRedraw = true;
           this.scheduleDeferredLayerRedraw();
         }
@@ -650,6 +668,7 @@ export class DrawingEngine {
       return;
     }
     const ctx = this.viewport.configureCanvas(canvas, width, height, scale, maxPixels);
+    if (!ctx) return;
     this.layerCanvases.set(id, ctx);
     const source = this.pendingSurfaceSource?.layerCanvases.get(id);
     const sourceOrigin = this.pendingSurfaceSource?.viewport.getRenderWindowOrigin();
@@ -670,6 +689,11 @@ export class DrawingEngine {
       return;
     }
     if (this.canvas) {
+      // configureCanvas resized/cleared the layer backing buffer; any sliced
+      // progressive paint already in flight must restart cleanly from step 0.
+      if (this.hasProgressivePaintInFlight()) {
+        this.progressivePaintRestart = true;
+      }
       this.pendingLayerRedraw = true;
       this.scheduleDeferredLayerRedraw();
     }
@@ -740,7 +764,7 @@ export class DrawingEngine {
     this.configuredHeight = cssHeight;
     this.configuredOriginX = origin.x;
     this.configuredOriginY = origin.y;
-    this.invalidateRenderedSurface();
+    this.invalidateRenderedSurface(true);
     this.ctx = this.configureBaseCanvas(canvas, cssWidth, cssHeight);
     // Any deferred mount must not copy pixels into a different backing surface.
     this.notifySurfaceChange(false);
@@ -757,11 +781,13 @@ export class DrawingEngine {
     // can replace the engine scene before React commits the next page shell;
     // leaving these pixels alive would expose the outgoing scene for one
     // compositor frame on the incoming page.
-    if (this.ctx && this.canvas) {
-      this.ctx.save();
-      this.ctx.setTransform(1, 0, 0, 1, 0, 0);
-      this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
-      this.ctx.restore();
+    if (this.canvas) {
+      if (this.ctx) {
+        this.ctx.save();
+        this.ctx.setTransform(1, 0, 0, 1, 0, 0);
+        this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+        this.ctx.restore();
+      }
       if (zeroSurfaces) {
         this.canvas.width = 0;
         this.canvas.height = 0;
@@ -777,6 +803,9 @@ export class DrawingEngine {
         context.canvas.height = 0;
       }
     }
+    if (zeroSurfaces) {
+      this.setOverviewCanvas(null, 0, 0);
+    }
     this.layerCanvases.clear();
     this.canvas = null;
     this.ctx = null;
@@ -788,7 +817,7 @@ export class DrawingEngine {
     this.configuredHeight = 0;
     this.configuredOriginX = 0;
     this.configuredOriginY = 0;
-    this.invalidateRenderedSurface();
+    this.invalidateRenderedSurface(true);
     this.cancelDeferredSurfaceAdoption();
     this.pendingSurfaceSource = null;
     this.pendingSurfaceKey = null;
@@ -856,9 +885,18 @@ export class DrawingEngine {
     this.renderedSurfaceActiveLayerId = data?.activeLayerId ?? null;
     this.renderedSurfaceVersion = data?.version ?? null;
     this.renderedSurfaceRevision = data?.drawingRevision ?? data?.revision ?? null;
+    const origin = this.viewport.getRenderWindowOrigin();
+    this.renderedSurfaceOriginX = origin.x;
+    this.renderedSurfaceOriginY = origin.y;
+    this.renderedSurfaceCssWidth = this.canvasCssWidth;
+    this.renderedSurfaceCssHeight = this.canvasCssHeight;
     this.pendingPaintKey = null;
     this.pendingPaintObjects = null;
     this.pendingPaintRevision = null;
+    this.pendingPaintOriginX = 0;
+    this.pendingPaintOriginY = 0;
+    this.pendingPaintCssWidth = 0;
+    this.pendingPaintCssHeight = 0;
     this.notifySurfaceChange(true);
   }
 
@@ -874,7 +912,12 @@ export class DrawingEngine {
 
   /** True while a redraw is queued, slicing, or waiting to report completion. */
   isSurfacePaintPending(): boolean {
-    return this.redrawScheduled || this.progressivePaintFrame !== null || this.redrawCompletion !== null;
+    return (
+      this.redrawScheduled
+      || this.progressivePaintFrame !== null
+      || this.progressivePaintTimer !== null
+      || this.redrawCompletion !== null
+    );
   }
 
   hasPendingSurfaceAdoption(): boolean {
@@ -896,21 +939,40 @@ export class DrawingEngine {
     this.redraw();
   }
 
-  private invalidateRenderedSurface(): void {
+  private invalidateRenderedSurface(clearCompletion = false): void {
     this.renderedSurfaceKey = null;
     this.renderedSurfaceObjects = null;
     this.renderedSurfaceLayers = null;
     this.renderedSurfaceActiveLayerId = null;
     this.renderedSurfaceVersion = null;
     this.renderedSurfaceRevision = null;
+    this.renderedSurfaceOriginX = 0;
+    this.renderedSurfaceOriginY = 0;
+    this.renderedSurfaceCssWidth = 0;
+    this.renderedSurfaceCssHeight = 0;
     this.pendingPaintKey = null;
     this.pendingPaintObjects = null;
     this.pendingPaintRevision = null;
-    this.redrawCompletion = null;
+    this.pendingPaintOriginX = 0;
+    this.pendingPaintOriginY = 0;
+    this.pendingPaintCssWidth = 0;
+    this.pendingPaintCssHeight = 0;
+    if (clearCompletion) {
+      this.redrawCompletion = null;
+    }
   }
 
   isSurfaceCurrent(key: unknown): boolean {
     if (this.canvas === null) return false;
+    const origin = this.viewport.getRenderWindowOrigin();
+    if (
+      this.renderedSurfaceOriginX !== origin.x
+      || this.renderedSurfaceOriginY !== origin.y
+      || this.renderedSurfaceCssWidth !== this.canvasCssWidth
+      || this.renderedSurfaceCssHeight !== this.canvasCssHeight
+    ) {
+      return false;
+    }
     if (this.renderedSurfaceKey === key) return true;
     // The renderer can hand the same content through different wrapper objects
     // (a live capture, a save snapshot, and a resolved cache entry). The pixels
@@ -951,6 +1013,11 @@ export class DrawingEngine {
     const d = data as any;
     this.pendingPaintObjects = d?.objects ?? null;
     this.pendingPaintRevision = d?.drawingRevision ?? d?.revision ?? null;
+    const origin = this.viewport.getRenderWindowOrigin();
+    this.pendingPaintOriginX = origin.x;
+    this.pendingPaintOriginY = origin.y;
+    this.pendingPaintCssWidth = this.canvasCssWidth;
+    this.pendingPaintCssHeight = this.canvasCssHeight;
     this.scheduleRedraw(() => {
       this.markSurfaceCurrent(data);
       onComplete?.();
@@ -959,6 +1026,15 @@ export class DrawingEngine {
 
   isSurfacePaintCurrent(key: unknown): boolean {
     if (!this.isSurfacePaintPending()) return false;
+    const origin = this.viewport.getRenderWindowOrigin();
+    if (
+      this.pendingPaintOriginX !== origin.x
+      || this.pendingPaintOriginY !== origin.y
+      || this.pendingPaintCssWidth !== this.canvasCssWidth
+      || this.pendingPaintCssHeight !== this.canvasCssHeight
+    ) {
+      return false;
+    }
     if (this.pendingPaintKey === key) return true;
     const data = key as any;
     if (!data) return false;
@@ -989,7 +1065,7 @@ export class DrawingEngine {
     // pages repaint in dozens of slices; cancelling for every image decode
     // restarts the raster from scratch and multiplies GPU work. Mark the pass
     // dirty and repaint once more after it completes instead.
-    if (this.progressivePaintFrame !== null) {
+    if (this.hasProgressivePaintInFlight()) {
       this.progressivePaintRestart = true;
       return;
     }
@@ -1010,12 +1086,19 @@ export class DrawingEngine {
     });
   }
 
-  /** Stop any queued or sliced paint without repainting this surface. */
+  /** Stop any queued or sliced paint without marking partial pixels current. */
   cancelPaint(): void {
     this.cancelProgressivePaint();
     this.redrawScheduled = false;
     this.redrawCompletion = null;
     this.progressivePaintRestart = false;
+    this.pendingPaintKey = null;
+    this.pendingPaintObjects = null;
+    this.pendingPaintRevision = null;
+    this.pendingPaintOriginX = 0;
+    this.pendingPaintOriginY = 0;
+    this.pendingPaintCssWidth = 0;
+    this.pendingPaintCssHeight = 0;
   }
 
   /**
@@ -1039,6 +1122,10 @@ export class DrawingEngine {
       cancelAnimationFrame(this.progressivePaintFrame);
       this.progressivePaintFrame = null;
     }
+    if (this.progressivePaintTimer !== null) {
+      clearTimeout(this.progressivePaintTimer);
+      this.progressivePaintTimer = null;
+    }
   }
 
   /**
@@ -1054,6 +1141,10 @@ export class DrawingEngine {
       cancelAnimationFrame(this.progressivePaintFrame);
       this.progressivePaintFrame = null;
     }
+    if (this.progressivePaintTimer !== null) {
+      clearTimeout(this.progressivePaintTimer);
+      this.progressivePaintTimer = null;
+    }
     flush();
     return true;
   }
@@ -1068,14 +1159,24 @@ export class DrawingEngine {
   private paintStaticPreview(): void {
     if (!this.ctx || !this.canvas || this.isSurfaceDetached()) {
       this.cancelPaint();
-      const complete = this.redrawCompletion;
-      this.redrawCompletion = null;
-      complete?.();
       return;
     }
     this.cancelProgressivePaint();
     const completion = this.redrawCompletion;
+    const paintKey = this.pendingPaintKey;
+    const paintObjects = this.pendingPaintObjects;
+    const paintRevision = this.pendingPaintRevision;
+    const paintOrigin = this.viewport.getRenderWindowOrigin();
+    const paintCssWidth = this.canvasCssWidth;
+    const paintCssHeight = this.canvasCssHeight;
     this.invalidateRenderedSurface();
+    this.pendingPaintKey = paintKey;
+    this.pendingPaintObjects = paintObjects;
+    this.pendingPaintRevision = paintRevision;
+    this.pendingPaintOriginX = paintOrigin.x;
+    this.pendingPaintOriginY = paintOrigin.y;
+    this.pendingPaintCssWidth = paintCssWidth;
+    this.pendingPaintCssHeight = paintCssHeight;
     this.redrawCompletion = completion;
     const token = ++this.progressivePaintToken;
     const mainCtx = this.ctx;
@@ -1112,9 +1213,40 @@ export class DrawingEngine {
     }
     steps.push({ kind: 'overlays' });
     let index = 0;
+
+    let batchCtx: CanvasRenderingContext2D | null = null;
+    const beginBatchCtx = (ctx: CanvasRenderingContext2D) => {
+      if (batchCtx === ctx) return;
+      if (batchCtx) batchCtx.restore();
+      batchCtx = ctx;
+      ctx.save();
+      this.viewport.applyTransform(ctx);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+    };
+    const endBatchCtx = () => {
+      if (!batchCtx) return;
+      batchCtx.restore();
+      batchCtx = null;
+    };
+
+    const scheduleNextSlice = (cb: () => void) => {
+      if (typeof requestAnimationFrame === 'function') {
+        this.progressivePaintFrame = requestAnimationFrame(cb);
+      } else {
+        this.progressivePaintTimer = setTimeout(cb, 0);
+      }
+    };
+
     const finish = () => {
+      endBatchCtx();
       this.progressivePaintFrame = null;
+      this.progressivePaintTimer = null;
       this.progressivePaintFlush = null;
+      if (token !== this.progressivePaintToken || !this.ctx || !this.canvas || this.isSurfaceDetached()) {
+        this.cancelPaint();
+        return;
+      }
       if (this.progressivePaintRestart) {
         this.progressivePaintRestart = false;
         // Keep the completion callback for the pass that includes the new
@@ -1122,6 +1254,10 @@ export class DrawingEngine {
         // live engine: a coalesced redraw here would replay the whole scene
         // synchronously inside the finishing animation frame.
         this.paintStaticPreview();
+        return;
+      }
+      if (index < steps.length) {
+        scheduleNextSlice(run);
         return;
       }
       if (this.pendingPaintKey) {
@@ -1133,32 +1269,36 @@ export class DrawingEngine {
     };
     const paintStep = (step: PaintStep) => {
       if (step.kind === 'overlays') {
+        endBatchCtx();
         const surfaces = this.selectionSurfaces();
         this.renderTransientOverlays(surfaces[surfaces.length - 1]?.ctx ?? this.ctx);
         return;
       }
       const ctx = step.ctx;
+      beginBatchCtx(ctx);
       ctx.save();
-      this.viewport.applyTransform(ctx);
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-      if (step.kind === 'image') this.imageManager.renderImage(ctx, step.image);
-      else if (step.kind === 'shapes') this.shapeManager.renderShapes(ctx, step.layerId, undefined, windowBounds);
-      else if (step.kind === 'stroke') this.renderStroke(ctx, step.stroke);
-      ctx.restore();
+      try {
+        if (step.kind === 'image') this.imageManager.renderImage(ctx, step.image);
+        else if (step.kind === 'shapes') this.shapeManager.renderShapes(ctx, step.layerId, undefined, windowBounds);
+        else if (step.kind === 'stroke') this.renderStroke(ctx, step.stroke);
+      } finally {
+        ctx.restore();
+      }
     };
     const flush = () => {
       if (token !== this.progressivePaintToken) return;
       if (!this.ctx || !this.canvas || this.isSurfaceDetached()) {
         this.cancelPaint();
-        const complete = this.redrawCompletion;
-        this.redrawCompletion = null;
-        complete?.();
         return;
       }
       this.progressivePaintFrame = null;
+      this.progressivePaintTimer = null;
       this.progressivePaintFlush = null;
-      while (index < steps.length) paintStep(steps[index++]);
+      try {
+        while (index < steps.length) paintStep(steps[index++]);
+      } finally {
+        endBatchCtx();
+      }
       finish();
     };
     this.progressivePaintFlush = flush;
@@ -1166,30 +1306,32 @@ export class DrawingEngine {
       if (token !== this.progressivePaintToken) return;
       if (!this.ctx || !this.canvas || this.isSurfaceDetached()) {
         this.cancelPaint();
-        const complete = this.redrawCompletion;
-        this.redrawCompletion = null;
-        complete?.();
         return;
       }
       this.progressivePaintFrame = null;
+      this.progressivePaintTimer = null;
       const started = performance.now();
       let strokesThisSlice = 0;
-      do {
-        const step = steps[index++];
-        if (!step) { finish(); return; }
-        if (step.kind === 'stroke') strokesThisSlice++;
-        else if (step.kind === 'image') strokesThisSlice += 4;
-        paintStep(step);
-      } while (strokesThisSlice < MAX_PREVIEW_STROKES_PER_SLICE
-        && performance.now() - started < 3
-        && index < steps.length);
+      try {
+        do {
+          const step = steps[index++];
+          if (!step) { finish(); return; }
+          if (step.kind === 'stroke') strokesThisSlice++;
+          else if (step.kind === 'image') strokesThisSlice += 4;
+          paintStep(step);
+        } while (strokesThisSlice < MAX_PREVIEW_STROKES_PER_SLICE
+          && performance.now() - started < MAX_PREVIEW_SLICE_BUDGET_MS
+          && index < steps.length);
+      } finally {
+        endBatchCtx();
+      }
       if (index >= steps.length) { finish(); return; }
-      this.progressivePaintFrame = requestAnimationFrame(run);
+      scheduleNextSlice(run);
     };
     // Yield initial slice of coalesced off-focus page previews to the next
     // animation frame so React page mounts never race raster work in the same frame.
-    if (this.coalesceRedraws && typeof requestAnimationFrame === 'function') {
-      this.progressivePaintFrame = requestAnimationFrame(run);
+    if (this.coalesceRedraws) {
+      scheduleNextSlice(run);
     } else {
       // Paint live fallback synchronously so the first slice has ink before its
       // first composited frame; the remaining slices yield to animation frames.
@@ -2068,7 +2210,8 @@ export class DrawingEngine {
         if (this.pencilSurface.width !== ctx.canvas.width) this.pencilSurface.width = ctx.canvas.width;
         if (this.pencilSurface.height !== ctx.canvas.height) this.pencilSurface.height = ctx.canvas.height;
         {
-          const pencil = this.pencilSurface.getContext('2d')!;
+          const pencil = this.pencilSurface.getContext('2d');
+          if (!pencil) break;
           pencil.resetTransform();
           pencil.clearRect(0, 0, pencil.canvas.width, pencil.canvas.height);
           pencil.save();
@@ -2461,12 +2604,16 @@ export class DrawingEngine {
     this.liveStrokeScratch.pattern = pattern;
     this.liveStrokeScratch.inkFamily = inkFamily;
     this.pendingInk = this.liveStrokeScratch;
-    this.pendingLiveRevisionFrom = revisedFrom;
+    this.pendingLiveRevisionFrom = Math.min(this.pendingLiveRevisionFrom, revisedFrom);
     this.pendingPredictedPoints = predictedPoints;
     this.lastLiveInk = this.pendingInk;
     const ctx = this.layerCanvases.get(this.layerManager.getActiveLayerId()) ?? this.ctx;
     const isFastWetInk = tool === 'pen' && pattern === 'solid' && Boolean(ctx.canvas.parentElement);
-    if (isFastWetInk) {
+    // Paint pen-down immediately (0ms initial mark), then coalesce high-Hz
+    // pointerrawupdate/pointermove bursts to 1 GPU flush per vsync so Skia's
+    // command buffer never saturates across continuous writing while all 240Hz
+    // coalesced samples remain intact in points.
+    if (typeof requestAnimationFrame !== 'function' || (isFastWetInk && (!this.wetInk || points.length <= 1))) {
       if (this.liveFrame !== null) {
         cancelAnimationFrame(this.liveFrame);
         this.liveFrame = null;
@@ -2556,6 +2703,10 @@ export class DrawingEngine {
       (shape.layerId ?? DEFAULT_PAGE_LAYER_ID) === (stroke.layerId ?? DEFAULT_PAGE_LAYER_ID))) {
       this.redraw(eraseBounds(stroke));
       return;
+    }
+    if (this.liveFrame !== null) {
+      cancelAnimationFrame(this.liveFrame);
+      this.liveFrame = null;
     }
     this.pendingInk = stroke;
     this.flushLiveInk(true);

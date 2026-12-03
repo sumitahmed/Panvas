@@ -9,6 +9,14 @@ import { parsePdfAnnotationStorageId } from '@/lib/pdfAnnotationStorage';
 import { gate0Profiler } from '@/dev/gate0Profiler';
 import { saveLargeDrawingOffThread } from '@/services/storage/drawingSaveWorkerClient';
 import { drawingSnapshotJson } from '@/services/storage/drawingSnapshotJson';
+import {
+  deleteHierarchyLinks,
+  hydrateNotebookParents,
+  hydrateSectionParents,
+  setNotebookParentLink,
+  setSectionParentLink,
+} from '@/services/storage/hierarchyLinksStore';
+import { getDescendantNotebookIds, getDescendantSectionIds } from '@/lib/hierarchyTree';
 
 export class NotebookRepository {
   async getAll(userId: string | null): Promise<Notebook[]> {
@@ -19,7 +27,7 @@ export class NotebookRepository {
         const items = await window.panvas.notebook.getAll(ws.id);
         all = all.concat(items.filter((n: any) => !n.deletedAt));
       }
-      return all;
+      return hydrateNotebookParents(all);
     }
     return notebookDB.getNotebooks(userId);
   }
@@ -32,7 +40,7 @@ export class NotebookRepository {
         const items = await window.panvas.notebookSection.getAll(ws.id);
         all = all.concat(items.filter((s: any) => !s.deletedAt));
       }
-      return all;
+      return hydrateSectionParents(all);
     }
     return notebookDB.getSections(userId);
   }
@@ -50,17 +58,37 @@ export class NotebookRepository {
     return notebookDB.getPages(userId);
   }
 
-  async create(userId: string | null, workspaceId: string, folderId: string | null, name: string): Promise<Notebook> { 
+  async create(
+    userId: string | null,
+    workspaceId: string,
+    folderId: string | null,
+    name: string,
+    parentNotebookId: string | null = null,
+  ): Promise<Notebook> {
     if (typeof window !== 'undefined' && window.panvas) {
-      return await window.panvas.notebook.create(workspaceId, name, folderId);
+      const created = await window.panvas.notebook.create(workspaceId, name, folderId);
+      if (parentNotebookId) {
+        await setNotebookParentLink(created.id, parentNotebookId);
+      }
+      return { ...created, parentNotebookId: parentNotebookId ?? null };
     }
-    return notebookDB.createNotebook(userId, workspaceId, folderId, name); 
+    return notebookDB.createNotebook(userId, workspaceId, folderId, name, parentNotebookId ?? null);
   }
-  async createSection(userId: string | null, workspaceId: string, notebookId: string, name: string): Promise<NotebookSection> { 
+  async createSection(
+    userId: string | null,
+    workspaceId: string,
+    notebookId: string,
+    name: string,
+    parentSectionId: string | null = null,
+  ): Promise<NotebookSection> {
     if (typeof window !== 'undefined' && window.panvas) {
-      return await window.panvas.notebookSection.create(workspaceId, notebookId, name);
+      const created = await window.panvas.notebookSection.create(workspaceId, notebookId, name);
+      if (parentSectionId) {
+        await setSectionParentLink(created.id, parentSectionId);
+      }
+      return { ...created, parentSectionId: parentSectionId ?? null };
     }
-    return notebookDB.createSection(userId, notebookId, name); 
+    return notebookDB.createSection(userId, notebookId, name, parentSectionId ?? null);
   }
   async createPage(userId: string | null, workspaceId: string, notebookId: string, sectionId: string, title: string, type: 'default' | 'pdf' = 'default', pdfDataId?: string, titleProvenance?: 'default' | 'custom'): Promise<NotebookPage> {
     if (typeof window !== 'undefined' && window.panvas) {
@@ -76,9 +104,45 @@ export class NotebookRepository {
   // drawing files were never removed, so no further recovery is needed.
   async restoreEntity(workspaceId: string, id: string, kind: 'notebook' | 'section' | 'page'): Promise<void> {
     if (typeof window !== 'undefined' && window.panvas) {
-      if (kind === 'notebook') await window.panvas.notebook.update(workspaceId, id, { deletedAt: null });
-      else if (kind === 'section') await window.panvas.notebookSection.update(workspaceId, id, { deletedAt: null });
-      else await window.panvas.notebookPage.update(workspaceId, id, { deletedAt: null });
+      if (kind === 'notebook') {
+        const [activeNbs, trash] = await Promise.all([
+          window.panvas.notebook.getAll(workspaceId),
+          window.panvas.trash.getAll(workspaceId),
+        ]);
+        const allNotebooks = await hydrateNotebookParents([...activeNbs, ...(trash.notebooks ?? [])]);
+        const target = allNotebooks.find(n => n.id === id);
+        if (target?.parentNotebookId && !allNotebooks.some(n => n.id === target.parentNotebookId)) {
+          await setNotebookParentLink(id, null);
+        }
+        await window.panvas.notebook.update(workspaceId, id, { deletedAt: null });
+        const descendantIds = getDescendantNotebookIds(id, allNotebooks);
+        for (const descId of descendantIds) {
+          const desc = allNotebooks.find(n => n.id === descId);
+          if (desc?.deletedAt && (desc.deletedByAncestorId === id || (target?.deletedAt != null && desc.deletedAt === target.deletedAt))) {
+            await window.panvas.notebook.update(workspaceId, descId, { deletedAt: null });
+          }
+        }
+      } else if (kind === 'section') {
+        const [activeSecs, trash] = await Promise.all([
+          window.panvas.notebookSection.getAll(workspaceId),
+          window.panvas.trash.getAll(workspaceId),
+        ]);
+        const allSections = await hydrateSectionParents([...activeSecs, ...(trash.sections ?? [])]);
+        const target = allSections.find(s => s.id === id);
+        if (target?.parentSectionId && !allSections.some(s => s.id === target.parentSectionId)) {
+          await setSectionParentLink(id, null);
+        }
+        await window.panvas.notebookSection.update(workspaceId, id, { deletedAt: null });
+        const descendantIds = getDescendantSectionIds(id, allSections);
+        for (const descId of descendantIds) {
+          const desc = allSections.find(s => s.id === descId);
+          if (desc?.deletedAt && (desc.deletedByAncestorId === id || (target?.deletedAt != null && desc.deletedAt === target.deletedAt))) {
+            await window.panvas.notebookSection.update(workspaceId, descId, { deletedAt: null });
+          }
+        }
+      } else {
+        await window.panvas.notebookPage.update(workspaceId, id, { deletedAt: null });
+      }
       return;
     }
     const { db } = await import('@/database/schema');
@@ -88,27 +152,55 @@ export class NotebookRepository {
         const notebook = await db.notebooks.get(id);
         if (!notebook) return;
         const notebookDeletedAt = notebook.deletedAt;
+        if (notebook.parentNotebookId && !(await db.notebooks.get(notebook.parentNotebookId))) {
+          notebook.parentNotebookId = null;
+        }
         notebook.deletedAt = null;
         notebook.updatedAt = now;
         delete notebook.deletedByAncestorId;
         await db.notebooks.put(notebook);
-        const sections = await db.notebookSections.where('notebookId').equals(id).toArray();
+
+        const wsNotebooks = await db.notebooks.where('workspaceId').equals(notebook.workspaceId).toArray();
+        const descendantNbIds = getDescendantNotebookIds(id, wsNotebooks);
+        for (const descId of descendantNbIds) {
+          const desc = wsNotebooks.find(n => n.id === descId);
+          if (desc) {
+            clearAncestorDeletion(desc, id, now, notebookDeletedAt);
+            await db.notebooks.put(desc);
+          }
+        }
+        const allNbIds = new Set([id, ...descendantNbIds]);
+        const sections = await db.notebookSections.filter(section => allNbIds.has(section.notebookId)).toArray();
         for (const section of sections) { clearAncestorDeletion(section, id, now, notebookDeletedAt); await db.notebookSections.put(section); }
-        const pages = await db.notebookPages.where('notebookId').equals(id).toArray();
+        const pages = await db.notebookPages.filter(page => allNbIds.has(page.notebookId)).toArray();
         for (const page of pages) { clearAncestorDeletion(page, id, now, notebookDeletedAt); await db.notebookPages.put(page); }
-        const canvases = await db.canvasFiles.where('notebookId').equals(id).toArray();
+        const canvases = await db.canvasFiles.filter(canvas => canvas.notebookId != null && allNbIds.has(canvas.notebookId)).toArray();
         for (const canvas of canvases) { clearAncestorDeletion(canvas, id, now, notebookDeletedAt); await db.canvasFiles.put(canvas); }
       } else if (kind === 'section') {
         const section = await db.notebookSections.get(id);
         if (!section) return;
         const sectionDeletedAt = section.deletedAt;
+        if (section.parentSectionId && !(await db.notebookSections.get(section.parentSectionId))) {
+          section.parentSectionId = null;
+        }
         section.deletedAt = null;
         section.updatedAt = now;
         delete section.deletedByAncestorId;
         await db.notebookSections.put(section);
-        const pages = await db.notebookPages.where('sectionId').equals(id).toArray();
+
+        const nbSections = await db.notebookSections.where('notebookId').equals(section.notebookId).toArray();
+        const descendantSecIds = getDescendantSectionIds(id, nbSections);
+        for (const descId of descendantSecIds) {
+          const desc = nbSections.find(s => s.id === descId);
+          if (desc) {
+            clearAncestorDeletion(desc, id, now, sectionDeletedAt);
+            await db.notebookSections.put(desc);
+          }
+        }
+        const allSecIds = new Set([id, ...descendantSecIds]);
+        const pages = await db.notebookPages.filter(page => allSecIds.has(page.sectionId)).toArray();
         for (const page of pages) { clearAncestorDeletion(page, id, now, sectionDeletedAt); await db.notebookPages.put(page); }
-        const canvases = await db.canvasFiles.where('sectionId').equals(id).toArray();
+        const canvases = await db.canvasFiles.filter(canvas => canvas.sectionId != null && allSecIds.has(canvas.sectionId)).toArray();
         for (const canvas of canvases) { clearAncestorDeletion(canvas, id, now, sectionDeletedAt); await db.canvasFiles.put(canvas); }
       } else {
         const page = await db.notebookPages.get(id);
@@ -123,26 +215,84 @@ export class NotebookRepository {
 
   async permanentlyDeleteEntity(workspaceId: string, id: string, kind: 'notebook' | 'section' | 'page'): Promise<void> {
     if (typeof window !== 'undefined' && window.panvas) {
-      await window.panvas.trash.permanentlyDelete(workspaceId, id, kind);
+      if (kind === 'notebook') {
+        const [activeNbs, activeSecs, trash] = await Promise.all([
+          window.panvas.notebook.getAll(workspaceId),
+          window.panvas.notebookSection.getAll(workspaceId),
+          window.panvas.trash.getAll(workspaceId),
+        ]);
+        const allNotebooks = await hydrateNotebookParents([...activeNbs, ...(trash.notebooks ?? [])]);
+        const descendantIds = getDescendantNotebookIds(id, allNotebooks);
+        const deletedDescIds = descendantIds.filter(descId => Boolean(allNotebooks.find(n => n.id === descId)?.deletedAt));
+        const survivingChildren = allNotebooks.filter(n => !n.deletedAt && n.parentNotebookId === id);
+        for (const child of survivingChildren) {
+          await setNotebookParentLink(child.id, null);
+        }
+        for (const descId of [...deletedDescIds].reverse()) {
+          try { await window.panvas.trash.permanentlyDelete(workspaceId, descId, 'notebook'); } catch { /* already purged */ }
+        }
+        await window.panvas.trash.permanentlyDelete(workspaceId, id, 'notebook');
+        const purgedNbIds = new Set([id, ...deletedDescIds]);
+        const purgedSecIds = [...activeSecs, ...(trash.sections ?? [])].filter(s => purgedNbIds.has(s.notebookId)).map(s => s.id);
+        await deleteHierarchyLinks('notebook', [...purgedNbIds]);
+        await deleteHierarchyLinks('section', purgedSecIds);
+      } else if (kind === 'section') {
+        const [activeSecs, trash] = await Promise.all([
+          window.panvas.notebookSection.getAll(workspaceId),
+          window.panvas.trash.getAll(workspaceId),
+        ]);
+        const allSections = await hydrateSectionParents([...activeSecs, ...(trash.sections ?? [])]);
+        const descendantIds = getDescendantSectionIds(id, allSections);
+        const deletedDescIds = descendantIds.filter(descId => Boolean(allSections.find(s => s.id === descId)?.deletedAt));
+        const survivingChildren = allSections.filter(s => !s.deletedAt && s.parentSectionId === id);
+        for (const child of survivingChildren) {
+          await setSectionParentLink(child.id, null);
+        }
+        for (const descId of [...deletedDescIds].reverse()) {
+          try { await window.panvas.trash.permanentlyDelete(workspaceId, descId, 'section'); } catch { /* already purged */ }
+        }
+        await window.panvas.trash.permanentlyDelete(workspaceId, id, 'section');
+        await deleteHierarchyLinks('section', [id, ...deletedDescIds]);
+      } else {
+        await window.panvas.trash.permanentlyDelete(workspaceId, id, kind);
+      }
       return;
     }
     const { db } = await import('@/database/schema');
+    const purgedNotebookIds: string[] = [];
+    const purgedSectionIds: string[] = [];
     await db.transaction('rw', [
       db.notebooks, db.notebookSections, db.notebookPages, db.canvasFiles,
       db.canvasData, db.customBlocks, db.pdfFiles, db.imageFiles,
       db.notebookPageContents, db.notebookPageDrawings,
     ], async () => {
       if (kind === 'notebook') {
-        await db.notebooks.delete(id);
-        const sections = await db.notebookSections.where('notebookId').equals(id).toArray();
-        for (const section of sections) await db.notebookSections.delete(section.id);
-        const pages = await db.notebookPages.where('notebookId').equals(id).toArray();
+        const target = await db.notebooks.get(id);
+        const wsId = target?.workspaceId ?? workspaceId;
+        const wsNotebooks = await db.notebooks.where('workspaceId').equals(wsId).toArray();
+        const descendantIds = getDescendantNotebookIds(id, wsNotebooks);
+        const deletedDescIds = descendantIds.filter(descId => Boolean(wsNotebooks.find(n => n.id === descId)?.deletedAt));
+        for (const nb of wsNotebooks) {
+          if (!nb.deletedAt && nb.parentNotebookId === id) {
+            await db.notebooks.update(nb.id, { parentNotebookId: null });
+          }
+        }
+        const purgeNbIds = new Set([id, ...deletedDescIds]);
+        purgedNotebookIds.push(...purgeNbIds);
+        for (const nbId of purgeNbIds) await db.notebooks.delete(nbId);
+
+        const sections = await db.notebookSections.filter(section => purgeNbIds.has(section.notebookId)).toArray();
+        for (const section of sections) {
+          purgedSectionIds.push(section.id);
+          await db.notebookSections.delete(section.id);
+        }
+        const pages = await db.notebookPages.filter(page => purgeNbIds.has(page.notebookId)).toArray();
         for (const page of pages) {
           await db.notebookPageContents.delete(page.id);
           await db.notebookPageDrawings.delete(page.id);
           await db.notebookPages.delete(page.id);
         }
-        const canvases = await db.canvasFiles.where('notebookId').equals(id).toArray();
+        const canvases = await db.canvasFiles.filter(canvas => canvas.notebookId != null && purgeNbIds.has(canvas.notebookId)).toArray();
         for (const canvas of canvases) {
           await db.canvasData.delete(canvas.id);
           await db.customBlocks.where('canvasFileId').equals(canvas.id).delete();
@@ -151,14 +301,28 @@ export class NotebookRepository {
           await db.canvasFiles.delete(canvas.id);
         }
       } else if (kind === 'section') {
-        await db.notebookSections.delete(id);
-        const pages = await db.notebookPages.where('sectionId').equals(id).toArray();
+        const target = await db.notebookSections.get(id);
+        const nbSections = target
+          ? await db.notebookSections.where('notebookId').equals(target.notebookId).toArray()
+          : [];
+        const descendantIds = getDescendantSectionIds(id, nbSections);
+        const deletedDescIds = descendantIds.filter(descId => Boolean(nbSections.find(s => s.id === descId)?.deletedAt));
+        for (const sec of nbSections) {
+          if (!sec.deletedAt && sec.parentSectionId === id) {
+            await db.notebookSections.update(sec.id, { parentSectionId: null });
+          }
+        }
+        const purgeSecIds = new Set([id, ...deletedDescIds]);
+        purgedSectionIds.push(...purgeSecIds);
+        for (const secId of purgeSecIds) await db.notebookSections.delete(secId);
+
+        const pages = await db.notebookPages.filter(page => purgeSecIds.has(page.sectionId)).toArray();
         for (const page of pages) {
           await db.notebookPageContents.delete(page.id);
           await db.notebookPageDrawings.delete(page.id);
           await db.notebookPages.delete(page.id);
         }
-        const canvases = await db.canvasFiles.where('sectionId').equals(id).toArray();
+        const canvases = await db.canvasFiles.filter(canvas => canvas.sectionId != null && purgeSecIds.has(canvas.sectionId)).toArray();
         for (const canvas of canvases) {
           await db.canvasData.delete(canvas.id);
           await db.customBlocks.where('canvasFileId').equals(canvas.id).delete();
@@ -172,6 +336,8 @@ export class NotebookRepository {
         await db.notebookPages.delete(id);
       }
     });
+    await deleteHierarchyLinks('notebook', purgedNotebookIds);
+    await deleteHierarchyLinks('section', purgedSectionIds);
   }
 
   async savePageData(workspaceId: string, notebookId: string, pageId: string, data: any): Promise<void> {
@@ -344,20 +510,30 @@ export class NotebookRepository {
     return notebookDB.renamePage(id, title, titleProvenance); 
   }
   
-  async delete(workspaceId: string, id: string): Promise<void> { 
+  async delete(workspaceId: string, id: string): Promise<void> {
     if (typeof window !== 'undefined' && window.panvas) {
+      const notebooks = await hydrateNotebookParents(await window.panvas.notebook.getAll(workspaceId));
+      const descendantIds = getDescendantNotebookIds(id, notebooks.filter(n => !n.deletedAt));
+      for (const descId of [...descendantIds].reverse()) {
+        await window.panvas.notebook.delete(workspaceId, descId);
+      }
       await window.panvas.notebook.delete(workspaceId, id);
       return;
     }
-    return notebookDB.deleteNotebook(id); 
+    return notebookDB.deleteNotebook(id);
   }
   
-  async deleteSection(workspaceId: string, id: string): Promise<void> { 
+  async deleteSection(workspaceId: string, id: string): Promise<void> {
     if (typeof window !== 'undefined' && window.panvas) {
+      const sections = await hydrateSectionParents(await window.panvas.notebookSection.getAll(workspaceId));
+      const descendantIds = getDescendantSectionIds(id, sections.filter(s => !s.deletedAt));
+      for (const descId of [...descendantIds].reverse()) {
+        await window.panvas.notebookSection.delete(workspaceId, descId);
+      }
       await window.panvas.notebookSection.delete(workspaceId, id);
       return;
     }
-    return notebookDB.deleteSection(id); 
+    return notebookDB.deleteSection(id);
   }
   
   async deletePage(workspaceId: string, id: string): Promise<void> { 
@@ -368,20 +544,36 @@ export class NotebookRepository {
     return notebookDB.deletePage(id); 
   }
   
-  async move(id: string, workspaceId: string, folderId: string | null): Promise<void> { 
+  async move(id: string, workspaceId: string, folderId: string | null, parentNotebookId?: string | null): Promise<void> {
     if (typeof window !== 'undefined' && window.panvas) {
       await window.panvas.notebook.update(workspaceId, id, { workspaceId, folderId });
+      if (parentNotebookId !== undefined) {
+        await setNotebookParentLink(id, parentNotebookId ?? null);
+      }
       return;
     }
-    return notebookDB.moveNotebook(id, workspaceId, folderId); 
+    return notebookDB.moveNotebook(id, workspaceId, folderId, parentNotebookId);
   }
 
-  async moveSection(id: string, workspaceId: string, notebookId: string): Promise<void> {
+  async moveSection(id: string, workspaceId: string, notebookId: string, parentSectionId?: string | null): Promise<void> {
     if (typeof window !== 'undefined' && window.panvas) {
+      const sections = await hydrateSectionParents(await window.panvas.notebookSection.getAll(workspaceId));
+      const target = sections.find(s => s.id === id);
       await window.panvas.notebookSection.update(workspaceId, id, { notebookId });
+      if (parentSectionId !== undefined) {
+        await setSectionParentLink(id, parentSectionId ?? null);
+      } else if (target && target.notebookId !== notebookId) {
+        await setSectionParentLink(id, null);
+      }
+      if (target && target.notebookId !== notebookId) {
+        const descendantIds = getDescendantSectionIds(id, sections.filter(s => !s.deletedAt));
+        for (const descId of descendantIds) {
+          await window.panvas.notebookSection.update(workspaceId, descId, { notebookId });
+        }
+      }
       return;
     }
-    return notebookDB.moveSection(id, notebookId);
+    return notebookDB.moveSection(id, notebookId, parentSectionId);
   }
 
   async movePage(id: string, workspaceId: string, sectionId: string): Promise<void> {

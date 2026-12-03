@@ -1224,7 +1224,7 @@ export function registerDomainHandlers() {
     await fsPromises.mkdir(pagesDir, { recursive: true });
 
     const drawingPath = path.join(pagesDir, `${pageId}.drawing.json`);
-    await writeQueue.enqueue(drawingPath, JSON.stringify(decoded, null, 2));
+    await writeQueue.enqueue(drawingPath, JSON.stringify(decoded));
   });
 
   registerHandler('notebook:loadDrawing', async (event, workspaceId: string, notebookId: string, pageId: string, asJson = false) => {

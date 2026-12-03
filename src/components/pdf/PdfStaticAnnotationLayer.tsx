@@ -73,7 +73,7 @@ function StaticAnnotations({ drawing: data, geometry, rotation, scale, rasterSca
   }, [runtime, decodedSource, data.objects, data.strokes, data.shapes, data.layers, data.activeLayerId, data.version, geometry.sheet.width, geometry.sheet.height, geometry.offset.x, geometry.offset.y, geometry.visual.width, geometry.visual.height, rotation, rasterScale]);
   useLayoutEffect(() => {
     onImagesReady(sourcePage, runtime.images);
-    return () => { onImagesReady(sourcePage, null); runtime.drawing.detachCanvas(); runtime.images.destroy(); };
+    return () => { onImagesReady(sourcePage, null); runtime.drawing.detachCanvas(true); runtime.images.destroy(); };
   }, [runtime, sourcePage, onImagesReady]);
   const visible = new Map((data.layers ?? []).filter(layer => layer && typeof layer.id === 'string' && layer.id.length > 0).map(layer => [layer.id, layer.visible !== false]));
   const fallbackLayerId = visible.has(DEFAULT_PAGE_LAYER_ID) ? DEFAULT_PAGE_LAYER_ID : visible.keys().next().value ?? DEFAULT_PAGE_LAYER_ID;

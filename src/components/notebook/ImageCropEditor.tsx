@@ -3,6 +3,7 @@ import type { NotebookEngine } from './engine/NotebookEngine';
 import type { ImageObject } from './engine/drawingTypes';
 import { canvasRepository } from '@/repositories/CanvasRepository';
 import { getImageCrop } from './engine/imageAppearance';
+import { safeSetPointerCapture } from './engine/InputManager';
 import { createPortal } from 'react-dom';
 
 export function ImageCropEditor({ image, engine, onClose, angle = 0, toolbarPosition }: {
@@ -69,7 +70,7 @@ export function ImageCropEditor({ image, engine, onClose, angle = 0, toolbarPosi
     {(['nw','n','ne','e','se','s','sw','w'] as const).map(handle => <button key={handle} type="button" aria-label={`Crop ${handle}`} title="Drag to crop - Arrow keys to adjust" disabled={busy || !source}
       className="absolute z-10 h-3 w-3 -translate-x-1/2 -translate-y-1/2 border border-panvas-accent-blue bg-white shadow-sm focus-ring touch-none"
       style={{ left: `${handle.includes('w') ? edges.left : handle.includes('e') ? 100 - edges.right : (edges.left + 100 - edges.right) / 2}%`, top: `${handle.includes('n') ? edges.top : handle.includes('s') ? 100 - edges.bottom : (edges.top + 100 - edges.bottom) / 2}%`, cursor: `${handle}-resize` }}
-      onPointerDown={e => { e.preventDefault(); e.stopPropagation(); e.currentTarget.setPointerCapture(e.pointerId); drag.current = { x: e.clientX, y: e.clientY, edges: { ...edges }, handle }; }}
+      onPointerDown={e => { e.preventDefault(); e.stopPropagation(); safeSetPointerCapture(e.currentTarget, e.pointerId); drag.current = { x: e.clientX, y: e.clientY, edges: { ...edges }, handle }; }}
       onPointerMove={e => {
         const start = drag.current; if (!start || !surface.current) return;
         const radians = angle * Math.PI / 180, dx = e.clientX - start.x, dy = e.clientY - start.y;

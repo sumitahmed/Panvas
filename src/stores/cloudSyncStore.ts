@@ -29,7 +29,7 @@ import type { SyncV2ConflictChoice, SyncV2ConflictResolution, SyncV2ProfileState
 import { inspectAndMigrateLegacyPanvasRoot } from '@/services/cloudsync/v2/legacyMigration';
 import { migrateFromDexieToFs } from '@/lib/migration';
 import { completeDeviceResetHydration, resetBrowserLocalData } from '@/services/cloudsync/deviceReset';
-import { isDrawingRecentlyActive, isUserInteracting, waitUntilUserIdle } from '@/services/cloudsync/drawingActivity';
+import { BackgroundSyncPreemptedError, isDrawingRecentlyActive, isUserInteracting, subscribeUserInteraction, waitUntilUserIdle } from '@/services/cloudsync/drawingActivity';
 
 export type SyncProviderId = CloudSyncProvider['id'];
 
@@ -389,7 +389,7 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
     }
     if (state.statusByProvider.googledrive === 'offline') {
       set(current => ({ statusByProvider: { ...current.statusByProvider, googledrive: 'connected' } }));
-      if (state.autoSync) void get().triggerSync();
+      if (state.autoSync) void get().triggerSync(undefined, { manual: false });
     }
   },
 
@@ -414,7 +414,7 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
         await get().loadReviewChanges();
         const isElectron = typeof window !== 'undefined' && Boolean(window.panvas);
         const canBackgroundSync = isElectron || hasBrowserGoogleToken();
-        if (isOnline() && get().autoSync && canBackgroundSync) void get().triggerSync();
+        if (isOnline() && get().autoSync && canBackgroundSync) void get().triggerSync(undefined, { manual: false });
         return;
       }
       let bindings = reconcileWorkspaceBindings(info.accountIdentifier, localIds, undefined, Date.now(), info.email ? [info.email] : []);
@@ -440,7 +440,7 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
       }));
       const isElectron = typeof window !== 'undefined' && Boolean(window.panvas);
       const canBackgroundSync = isElectron || hasBrowserGoogleToken();
-      if (isOnline() && get().autoSync && canBackgroundSync) void get().triggerSync();
+      if (isOnline() && get().autoSync && canBackgroundSync) void get().triggerSync(undefined, { manual: false });
     } catch (error) { initialized = false; const shown = presentCloudError(error, 'initialize'); logCloudDiagnostic(shown.diagnostic); }
   },
 
@@ -820,22 +820,51 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
       return;
     }
 
-    lastProgressUpdateAt = 0;
-    lastProgressKey = '';
-    set(state => ({ isSyncing: true, statusByProvider: { ...state.statusByProvider, googledrive: 'syncing' }, lastError: null, lastDiagnostic: null, progress: { stage: 'preparing', completed: 0, total: 1, message: 'Checking cloud…' } }));
-
     if (CLOUD_SYNC_V2_ENABLED) {
+      const idleStatusFor = (state: CloudSyncState): CloudSyncStatus =>
+        !isOnline() ? 'offline' : (state.lastSyncedByProvider.googledrive ? 'synced' : 'connected');
+      if (!isManualSync && isUserInteracting()) {
+        if (get().autoSync) scheduleAutoCloudSync();
+        return;
+      }
+      if (isManualSync) {
+        lastProgressUpdateAt = 0;
+        lastProgressKey = '';
+        set(state => ({ isSyncing: true, statusByProvider: { ...state.statusByProvider, googledrive: 'syncing' }, lastError: null, lastDiagnostic: null, progress: { stage: 'preparing', completed: 0, total: 1, message: 'Checking cloud…' } }));
+      }
       await v2SyncRunner.request(async () => {
       const connection = get().connectionByProvider.googledrive;
-      if (!connection || get().statusByProvider.googledrive === 'connecting') return;
+      if (!connection || get().statusByProvider.googledrive === 'connecting') {
+        if (get().isSyncing) set({ isSyncing: false, progress: null });
+        return;
+      }
       const userId = useAuthStore.getState().user?.id ?? null;
       const assertCurrent = syncAuthority.capture(() => get().connectionByProvider.googledrive === connection && (useAuthStore.getState().user?.id ?? null) === userId);
+      const runAbort = new AbortController();
+      const watchdog = setTimeout(() => {
+        runAbort.abort(new CloudOperationError('sync', { stage: 'sync-v2', reason: 'sync-watchdog-timeout', retryable: true }));
+      }, isManualSync ? 180_000 : 90_000);
+      const unsubInteraction = !isManualSync ? subscribeUserInteraction(interacting => {
+        if (!interacting) return;
+        v2SyncRunner.cancelPending();
+        if (!runAbort.signal.aborted) runAbort.abort(new BackgroundSyncPreemptedError());
+        if (get().isSyncing || get().statusByProvider.googledrive === 'syncing') {
+          set(state => ({
+            isSyncing: false,
+            statusByProvider: { ...state.statusByProvider, googledrive: idleStatusFor(state) },
+            progress: null,
+          }));
+        }
+        if (get().autoSync) scheduleAutoCloudSync();
+      }) : null;
       try {
       if (!isManualSync && isUserInteracting()) {
-        await waitUntilUserIdle().catch(() => {});
-        assertCurrent();
-        if (!get().autoSync || !isOnline()) return;
+        if (get().autoSync) scheduleAutoCloudSync();
+        return;
       }
+      lastProgressUpdateAt = 0;
+      lastProgressKey = '';
+      set(state => ({ isSyncing: true, statusByProvider: { ...state.statusByProvider, googledrive: 'syncing' }, lastError: null, lastDiagnostic: null, progress: { stage: 'preparing', completed: 0, total: 1, message: 'Checking cloud…' } }));
       if (cleanRevisionsAccount !== connection.accountIdentifier) {
         cleanRevisionsAccount = connection.accountIdentifier;
         cleanWorkspaceRevisions.clear();
@@ -848,10 +877,12 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
       set({ progress: { stage: 'preparing', completed: 0, total: 1, message: 'Preparing local workspaces…' } });
       await migrateFromDexieToFs();
       assertCurrent();
+      if (!isManualSync && (isUserInteracting() || runAbort.signal.aborted)) throw new BackgroundSyncPreemptedError();
       // V2 has its own profile, but existing V1 account ownership is still
       // authoritative. Never silently migrate an already-bound workspace.
       const ownedIds = await localWorkspaceIds();
       assertCurrent();
+      if (!isManualSync && (isUserInteracting() || runAbort.signal.aborted)) throw new BackgroundSyncPreemptedError();
       const priorBindings = loadWorkspaceBindings();
       const foreignIds = ownedIds.filter(id => {
         const rows = priorBindings.filter(binding => binding.workspaceId === id);
@@ -869,6 +900,23 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
         conflictStore: dexieSyncV2ConflictStore,
         environment: isElectron ? 'desktop' : 'web',
         manual: isManualSync,
+        preemptOnInteraction: !isManualSync,
+        signal: runAbort.signal,
+        onInteractionPauseChange: !isManualSync ? paused => {
+          try { assertCurrent(); } catch { return; }
+          if (paused || isUserInteracting()) {
+            set(state => ({
+              isSyncing: false,
+              statusByProvider: { ...state.statusByProvider, googledrive: idleStatusFor(state) },
+              progress: null,
+            }));
+          } else {
+            set(state => ({
+              isSyncing: true,
+              statusByProvider: { ...state.statusByProvider, googledrive: 'syncing' },
+            }));
+          }
+        } : undefined,
         dirtyWorkspaceIds: dirtyAtStart,
         cleanWorkspaceRevisions,
         onWorkspaceCleanSynced: (syncedWorkspaceId, manifestRevision) => {
@@ -886,6 +934,7 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
             assertCurrent,
             onProgress: message => {
               assertCurrent();
+              if (!isManualSync && isUserInteracting()) return;
               commitProgressIfChanged(set, { stage: 'preparing', completed: 0, total: 1, message });
             },
           });
@@ -897,6 +946,7 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
         assertCurrent,
         onProgress: message => {
           assertCurrent();
+          if (!isManualSync && isUserInteracting()) return;
           commitProgressIfChanged(set, {
             stage: message.startsWith('Uploading') ? 'uploading' : message.startsWith('Downloading') ? 'downloading' : message === 'Up to date' ? 'complete' : 'preparing',
             completed: message === 'Up to date' ? 1 : 0,
@@ -907,7 +957,11 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
       });
       const localIds = await localWorkspaceIds();
       assertCurrent();
-      const rerunPending = v2SyncRunner.hasPending;
+      const rerunPending = v2SyncRunner.hasPending && (isManualSync || !isUserInteracting());
+      if (v2SyncRunner.hasPending && !rerunPending) {
+        v2SyncRunner.cancelPending();
+        if (get().autoSync) scheduleAutoCloudSync();
+      }
       const finalStatus: CloudSyncStatus = v2.status === 'synced' ? 'synced' : v2.status === 'synced-review' ? 'synced-review' : v2.status === 'conflict' ? 'conflict' : v2.errorCode ? presentCloudError(new CloudOperationError(v2.errorCode, v2.diagnostic ?? { stage: 'sync-v2', reason: 'sync-failed' })).status : 'error';
       const status: CloudSyncStatus = rerunPending ? 'syncing' : finalStatus;
       const workspaceOutcomes = v2.workspaceOutcomes ?? [];
@@ -990,9 +1044,34 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
         await refreshWorkspaceProjectionAfterSync();
       }
       } catch (error) {
-        try { assertCurrent(); } catch { return; }
+        if (error instanceof BackgroundSyncPreemptedError) {
+          try { assertCurrent(); } catch { return; }
+          set(state => ({
+            isSyncing: false,
+            statusByProvider: { ...state.statusByProvider, googledrive: idleStatusFor(state) },
+            progress: null,
+          }));
+          if (get().autoSync) scheduleAutoCloudSync();
+          return;
+        }
+        try {
+          assertCurrent();
+        } catch {
+          if (get().isSyncing && get().connectionByProvider.googledrive === connection) {
+            set(state => ({
+              isSyncing: false,
+              statusByProvider: { ...state.statusByProvider, googledrive: idleStatusFor(state) },
+              progress: null,
+            }));
+          }
+          return;
+        }
         const shown = presentCloudError(error, 'sync-v2');
-        const rerunPending = v2SyncRunner.hasPending;
+        const rerunPending = v2SyncRunner.hasPending && (isManualSync || !isUserInteracting());
+        if (v2SyncRunner.hasPending && !rerunPending) {
+          v2SyncRunner.cancelPending();
+          if (get().autoSync) scheduleAutoCloudSync();
+        }
         logAccountSyncFailure(shown.diagnostic);
         if (!rerunPending && shown.status !== 'auth-expired' && shown.status !== 'account-migration-required') scheduleRetry(shown.diagnostic);
         set(state => ({
@@ -1003,10 +1082,29 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
          workspaceRecoveryIssues: rerunPending ? state.workspaceRecoveryIssues : [],
           progress: rerunPending ? { stage: 'preparing', completed: 0, total: 1, message: 'Checking cloud...' } : null,
         }));
+      } finally {
+        clearTimeout(watchdog);
+        unsubInteraction?.();
+        if (!v2SyncRunner.hasPending && get().statusByProvider.googledrive === 'syncing') {
+          set(state => ({
+            isSyncing: false,
+            statusByProvider: { ...state.statusByProvider, googledrive: idleStatusFor(state) },
+            progress: null,
+          }));
+        }
       }
       });
       return;
     }
+
+    if (!isManualSync && isUserInteracting()) {
+      if (get().autoSync) scheduleAutoCloudSync();
+      return;
+    }
+
+    lastProgressUpdateAt = 0;
+    lastProgressKey = '';
+    set(state => ({ isSyncing: true, statusByProvider: { ...state.statusByProvider, googledrive: 'syncing' }, lastError: null, lastDiagnostic: null, progress: { stage: 'preparing', completed: 0, total: 1, message: 'Checking cloud…' } }));
 
     await v2SyncRunner.request(async () => {
     const userId = useAuthStore.getState().user?.id ?? null;

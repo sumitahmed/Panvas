@@ -14,8 +14,8 @@ export class WetInkSurface {
   readonly target: CanvasRenderingContext2D;
   private transform: DOMMatrix;
   private prefix: HTMLCanvasElement;
-  private ctx: CanvasRenderingContext2D;
-  private prefixCtx: CanvasRenderingContext2D;
+  private ctx: CanvasRenderingContext2D | null;
+  private prefixCtx: CanvasRenderingContext2D | null;
   private geometry = new PenGeometry();
   private predictedGeometry = new PenGeometry();
   private predictedPointsScratch: StrokePoint[] = [];
@@ -48,8 +48,8 @@ export class WetInkSurface {
       canvas.width = target.canvas.width;
       canvas.height = target.canvas.height;
     }
-    this.ctx = this.canvas.getContext('2d')!;
-    this.prefixCtx = this.prefix.getContext('2d')!;
+    this.ctx = this.canvas.getContext('2d');
+    this.prefixCtx = this.prefix.getContext('2d');
     this.canvas.dataset.panvasWetInk = 'true';
     this.canvas.setAttribute('aria-hidden', 'true');
     // Using inline z-index or default 10 avoids forced synchronous style
@@ -63,6 +63,7 @@ export class WetInkSurface {
   }
   /** Retain a clean buffer briefly between adjacent handwriting strokes. */
   pause(): void {
+    if (!this.ctx || !this.prefixCtx) return;
     if (this.fullClearOnPause && !this.bounds && !this.previewBounds) {
       this.ctx.resetTransform();
       this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
@@ -110,6 +111,7 @@ export class WetInkSurface {
 
   /** Replace wet ink with a transient vector preview (e.g. hold-to-snap shape). */
   renderPreview(draw: (ctx: CanvasRenderingContext2D) => void, bounds?: InkBounds | null): void {
+    if (!this.ctx || !this.prefixCtx) return;
     if (this.prefixDirty) {
       this.prefixCtx.resetTransform();
       if (this.bounds) {
@@ -154,12 +156,16 @@ export class WetInkSurface {
   }
   resume(transform: DOMMatrix): void {
     this.transform = transform;
-    Object.assign(this.canvas.style, {
-      left: this.target.canvas.style.left || '0px',
-      top: this.target.canvas.style.top || '0px',
-      width: this.target.canvas.style.width || '100%',
-      height: this.target.canvas.style.height || '100%',
-    });
+    const targetStyle = this.target.canvas.style;
+    const s = this.canvas.style;
+    const left = targetStyle.left || '0px';
+    const top = targetStyle.top || '0px';
+    const width = targetStyle.width || '100%';
+    const height = targetStyle.height || '100%';
+    if (s.left !== left) s.left = left;
+    if (s.top !== top) s.top = top;
+    if (s.width !== width) s.width = width;
+    if (s.height !== height) s.height = height;
     if (!this.canvas.isConnected) this.target.canvas.insertAdjacentElement('afterend', this.canvas);
   }
   matches(target: CanvasRenderingContext2D): boolean {
@@ -192,6 +198,7 @@ export class WetInkSurface {
     revisedFrom = Infinity,
     predictedPoints?: readonly StrokePoint[],
   ): { primitives: number; dirtyPixels: number; rebuilt: boolean } {
+    if (!this.ctx || !this.prefixCtx) return { primitives: 0, dirtyPixels: 0, rebuilt: false };
     const geometryChanged = this.geometry.update(stroke.points, true, revisedFrom);
     // An in-place revision of already-traced primitives must re-derive the
     // prefix raster through the clear-and-retrace path: re-tracing over
@@ -284,7 +291,7 @@ export class WetInkSurface {
     return { primitives, dirtyPixels: Math.max(0, width) * Math.max(0, height), rebuilt };
   }
   commit(stroke: Stroke): void {
-    if (!this.bounds) return;
+    if (!this.bounds || !this.ctx || !this.prefixCtx) return;
     if (this.hasEphemeralPrediction) {
       // Strip any ephemeral predicted pixels before blitting committed ink.
       this.render(stroke, Infinity, undefined);
@@ -300,6 +307,11 @@ export class WetInkSurface {
   }
   dispose(): void {
     this.canvas.remove();
-    this.canvas.width = this.prefix.width = 0;
+    this.canvas.width = 0;
+    this.canvas.height = 0;
+    this.prefix.width = 0;
+    this.prefix.height = 0;
+    this.ctx = null;
+    this.prefixCtx = null;
   }
 }

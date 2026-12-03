@@ -128,7 +128,7 @@ export async function verifyBackupAssets(source: BackupAssetSource & { header: {
   return { bytes: decoded, warnings: missing.length ? [`This v1 backup omitted ${missing.length} referenced image/PDF/audio asset(s). Their bytes cannot be recovered from this file; the restored references are isolated from existing assets.`] : [] };
 }
 
-const pageFields = new Set(['workspaceId', 'notebookId', 'sectionId', 'pageId', 'targetPageId', 'sourcePageId', 'ownerPageId', 'canvasFileId', 'canvasId', 'folderId', 'parentId', 'ownerId', 'deletedByAncestorId']);
+const pageFields = new Set(['workspaceId', 'notebookId', 'sectionId', 'pageId', 'targetPageId', 'sourcePageId', 'ownerPageId', 'canvasFileId', 'canvasId', 'folderId', 'parentId', 'parentNotebookId', 'parentSectionId', 'ownerId', 'deletedByAncestorId']);
 const assetFields = new Set(['fileId', 'pdfDataId', 'audioDataId', 'imageDataId']);
 const blockFields = new Set(['blockId', 'targetBlockId', 'sourceBlockId', 'parentBlockId']);
 export function collectBackupBlockIds(value: unknown, ids = new Set<string>()): Set<string> {

@@ -34,12 +34,19 @@ export interface ProjectMetadata {
   description: string;
   version: string;
   year: number;
+  legalName: string;
+  operatingLocation: string;
+  // Optional Razorpay KYC fields — populate only with verified real details if required:
+  // operatingAddress?: string;
+  // supportPhone?: string;
   githubRepoUrl: string;
   githubReleasesUrl: string;
   githubIssuesUrl: string;
   creatorGithubUrl: string;
   creatorWebsiteUrl: string;
+  creatorEmail: string;
   creatorEmailUrl: string;
+  supportUrl: string;
   license: string;
 }
 
@@ -50,12 +57,16 @@ export const PANVAS_RELEASE = {
     description: 'A local-first visual workspace where structured notebooks, vector handwriting, PDF annotation, infinite canvas, and technical thinking live together.',
     version: '0.1.16',
     year: 2026,
+    legalName: 'Sumit Ahmed',
+    operatingLocation: 'West Bengal, India',
     githubRepoUrl: 'https://github.com/sumitahmed/Panvas',
     githubReleasesUrl: 'https://github.com/sumitahmed/Panvas/releases',
     githubIssuesUrl: 'https://github.com/sumitahmed/Panvas/issues',
     creatorGithubUrl: 'https://github.com/sumitahmed',
     creatorWebsiteUrl: 'https://sumitahmed.me/',
+    creatorEmail: 'sksumitahmed007@gmail.com',
     creatorEmailUrl: 'mailto:sksumitahmed007@gmail.com',
+    supportUrl: 'https://buymeacoffee.com/sumitahmed',
     license: 'MIT',
   },
   windows: {

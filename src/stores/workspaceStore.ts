@@ -23,6 +23,16 @@ import { cancelQueuedPageDrawing } from '@/components/notebook/drawingPersistenc
 import { derivePagePropertyOverrides, getNotebookPageDefaults } from '@/lib/pageProperties';
 import { generateId } from '@/lib/utils/id';
 import { getNotebookPosition } from '@/lib/readingPosition';
+import {
+  MAX_HIERARCHY_DEPTH,
+  getDescendantNotebookIds,
+  getDescendantSectionIds,
+  getNestingDepth,
+  getSubtreeHeight,
+  wouldCreateNotebookCycle,
+  wouldCreateSectionCycle,
+} from '@/lib/hierarchyTree';
+import { hydrateNotebookParents, hydrateSectionParents } from '@/services/storage/hierarchyLinksStore';
 
 export interface NewDocumentPageOptions {
   layoutMode?: 'document' | 'freeform';
@@ -201,8 +211,8 @@ interface WorkspaceState {
   duplicateCanvas: (id: string) => Promise<CanvasFile | null>;
   moveCanvas: (id: string, newWorkspaceId: string, newFolderId: string | null, newNotebookId: string | null, newSectionId: string | null) => Promise<void>;
 
-  createNotebook: (folderId: string | null, name: string, cover?: NotebookCover, template?: PageTemplate) => Promise<Notebook>;
-  createNotebookSection: (notebookId: string, name: string) => Promise<NotebookSection>;
+  createNotebook: (folderId: string | null, name: string, cover?: NotebookCover, template?: PageTemplate, parentNotebookId?: string | null) => Promise<Notebook>;
+  createNotebookSection: (notebookId: string, name: string, parentSectionId?: string | null) => Promise<NotebookSection>;
   createNotebookPage: (sectionId: string, title: string, options?: NewDocumentPageOptions) => Promise<NotebookPage>;
   reorderPages: (itemIds: string[]) => Promise<void>;
   toggleNotebookExpanded: (id: string) => Promise<void>;
@@ -215,8 +225,8 @@ interface WorkspaceState {
   deleteNotebook: (id: string) => Promise<void>;
   deleteNotebookSection: (id: string) => Promise<void>;
   deleteNotebookPage: (id: string) => Promise<void>;
-  moveNotebook: (id: string, newWorkspaceId: string, newFolderId: string | null) => Promise<void>;
-  moveNotebookSection: (id: string, newWorkspaceId: string, newNotebookId: string) => Promise<void>;
+  moveNotebook: (id: string, newWorkspaceId: string, newFolderId: string | null, newParentNotebookId?: string | null) => Promise<void>;
+  moveNotebookSection: (id: string, newWorkspaceId: string, newNotebookId: string, newParentSectionId?: string | null) => Promise<void>;
   moveNotebookPage: (id: string, newWorkspaceId: string, newSectionId: string) => Promise<void>;
   reorderItems: (type: 'folder' | 'notebook' | 'canvas' | 'section' | 'page', itemIds: string[]) => Promise<void>;
 }
@@ -333,6 +343,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       // The startup snapshot can serve startup reads only. A later workspace
       // refresh (including deferred legacy import) must not cache mutable
       // metadata across creations and edits.
+      const [hydratedNotebooks, hydratedSections] = await Promise.all([
+        hydrateNotebookParents(snapshot.notebooks),
+        hydrateSectionParents(snapshot.notebookSections),
+      ]);
+      snapshot.notebooks = hydratedNotebooks;
+      snapshot.notebookSections = hydratedSections;
+      if (requestId !== workspaceLoadSequence) return snapshot;
       pendingBootstrapSnapshot = get().initialDocumentRestoreComplete ? null : snapshot;
       pendingBootstrapWorkspaceId = pendingBootstrapSnapshot ? activeWorkspaceId : null;
       useNotebookSettingsStore.getState().hydrateSettings(snapshot.settings);
@@ -344,8 +361,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       workspaces: data.workspaces,
       folders: data.folders,
       canvasFiles: data.canvasFiles,
-      notebooks: data.notebooks,
-      notebookSections: data.notebookSections,
+      notebooks: snapshot ? snapshot.notebooks : data.notebooks,
+      notebookSections: snapshot ? snapshot.notebookSections : data.notebookSections,
       notebookPages: data.notebookPages,
       activeWorkspaceId,
       isLoading: false,
@@ -993,12 +1010,22 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   // ---- Notebook foundation ----
-  createNotebook: async (folderId: string | null, name: string, cover?: NotebookCover, template?: PageTemplate) => {
+  createNotebook: async (folderId: string | null, name: string, cover?: NotebookCover, template?: PageTemplate, parentNotebookId?: string | null) => {
     const workspaceId = get().activeWorkspaceId;
     if (!workspaceId) throw new Error('No active workspace');
+    let effectiveFolderId = folderId;
+    if (parentNotebookId) {
+      const workspaceNotebooks = get().notebooks.filter(n => n.workspaceId === workspaceId && !n.deletedAt);
+      const parent = workspaceNotebooks.find(n => n.id === parentNotebookId);
+      if (!parent) throw new Error('Parent notebook not found');
+      if (getNestingDepth(parentNotebookId, workspaceNotebooks, 'notebook') + 1 >= MAX_HIERARCHY_DEPTH) {
+        throw new Error(`Maximum nesting depth (${MAX_HIERARCHY_DEPTH}) reached`);
+      }
+      effectiveFolderId = parent.folderId;
+    }
     const userId = useAuthStore.getState().user?.id ?? null;
-    const notebook = await notebookRepository.create(userId, workspaceId, folderId, name);
-    journalChange({ entityType: 'notebook', entityId: notebook.id, workspaceId, operation: 'create', payload: { name: notebook.name, folderId } });
+    const notebook = await notebookRepository.create(userId, workspaceId, effectiveFolderId, name, parentNotebookId ?? null);
+    journalChange({ entityType: 'notebook', entityId: notebook.id, workspaceId, operation: 'create', payload: { name: notebook.name, folderId: effectiveFolderId, parentNotebookId: parentNotebookId ?? null } });
     const settings = useNotebookSettingsStore.getState();
     const defaults = {
       paperColor: settings.paperColor,
@@ -1043,12 +1070,20 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     return notebook;
   },
 
-  createNotebookSection: async (notebookId: string, name: string) => {
+  createNotebookSection: async (notebookId: string, name: string, parentSectionId?: string | null) => {
     const userId = useAuthStore.getState().user?.id ?? null;
     const workspaceId = get().activeWorkspaceId;
     if (!workspaceId) throw new Error('No active workspace');
-    const section = await notebookRepository.createSection(userId, workspaceId, notebookId, name);
-    journalChange({ entityType: 'notebookSection', entityId: section.id, workspaceId, operation: 'create', payload: { name: section.name, notebookId } });
+    if (parentSectionId) {
+      const nbSections = get().notebookSections.filter(s => s.notebookId === notebookId && !s.deletedAt);
+      const parent = nbSections.find(s => s.id === parentSectionId);
+      if (!parent) throw new Error('Parent section not found');
+      if (getNestingDepth(parentSectionId, nbSections, 'section') + 1 >= MAX_HIERARCHY_DEPTH) {
+        throw new Error(`Maximum nesting depth (${MAX_HIERARCHY_DEPTH}) reached`);
+      }
+    }
+    const section = await notebookRepository.createSection(userId, workspaceId, notebookId, name, parentSectionId ?? null);
+    journalChange({ entityType: 'notebookSection', entityId: section.id, workspaceId, operation: 'create', payload: { name: section.name, notebookId, parentSectionId: parentSectionId ?? null } });
     await get().loadWorkspaceContents(workspaceId);
     return section;
   },
@@ -1121,11 +1156,6 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       if (options.infiniteWidth !== undefined) defaultData.properties.infiniteWidth = options.infiniteWidth;
       else if (options.pageSize === 'Infinite') defaultData.properties.infiniteWidth = 794;
 
-      if (options.layoutMode === 'document') defaultData.objects!.push({
-        id: generateId('document'), type: 'text', x: 0, y: 0, width: 0, height: 0,
-        content: { type: 'doc', content: [{ type: 'paragraph' }] }, createdAt: Date.now(),
-        metadata: { documentRole: 'body', richTextSchemaVersion: 3 },
-      });
       const overrides = derivePagePropertyOverrides(defaultData.properties, owningNotebook);
       await notebookRepository.setPagePropertyOverrides(workspaceId, page.id, overrides);
       page.pagePropertyOverrides = overrides;
@@ -1274,23 +1304,69 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     await get().loadWorkspaceContents(wsId);
   },
   deleteNotebook: async (id: string) => {
-    const wsId = get().notebooks.find(item => item.id === id)?.workspaceId;
+    const state = get();
+    const notebook = state.notebooks.find(item => item.id === id);
+    const wsId = notebook?.workspaceId ?? state.activeWorkspaceId;
     if (!wsId) return;
+    const descendantNbIds = getDescendantNotebookIds(id, state.notebooks);
+    const allNbIds = new Set([id, ...descendantNbIds]);
+    const childPages = state.notebookPages.filter(p => allNbIds.has(p.notebookId));
+    for (const p of childPages) cancelQueuedPageDrawing(p.id);
     await notebookRepository.delete(wsId, id);
     journalChange({ entityType: 'notebook', entityId: id, workspaceId: wsId, operation: 'delete', deletedAt: Date.now() });
-    if (get().activeNotebookId === id) {
-      set({ activeNotebookId: null, activePageId: null });
+    void import('@/lib/proExtensionRegistry')
+      .then(m => m.getProFeaturesExtension()?.softDeleteOfficeByHierarchy({ workspaceId: wsId, notebookIds: [...allNbIds] }))
+      .catch(() => {});
+    const latest = get();
+    const activePage = latest.activePageId ? latest.notebookPages.find(p => p.id === latest.activePageId) : undefined;
+    const activeCanvas = latest.activeCanvasId ? latest.canvasFiles.find(c => c.id === latest.activeCanvasId) : undefined;
+    const nextPatch: Partial<WorkspaceState> = {};
+    if ((latest.activeNotebookId && allNbIds.has(latest.activeNotebookId)) || (activePage && allNbIds.has(activePage.notebookId))) {
+      nextPatch.activeNotebookId = null;
+      nextPatch.activeNotebookSectionId = null;
+      nextPatch.activePageId = null;
+      writeStoredId(ACTIVE_PAGE_KEY, null);
     }
+    if (activeCanvas?.notebookId && allNbIds.has(activeCanvas.notebookId)) {
+      nextPatch.activeCanvasId = null;
+      writeStoredId(ACTIVE_CANVAS_KEY, null);
+    }
+    if (Object.keys(nextPatch).length > 0) set(nextPatch);
     await get().loadWorkspaceContents(wsId);
+    await get().loadRecentFiles();
     await get().loadTrash();
   },
   deleteNotebookSection: async (id: string) => {
-    const section = get().notebookSections.find(item => item.id === id);
-    const wsId = section ? get().notebooks.find(item => item.id === section.notebookId)?.workspaceId : undefined;
+    const state = get();
+    const section = state.notebookSections.find(item => item.id === id);
+    const wsId = (section ? state.notebooks.find(item => item.id === section.notebookId)?.workspaceId : undefined)
+      ?? state.activeWorkspaceId;
     if (!wsId) return;
+    const descendantSecIds = getDescendantSectionIds(id, state.notebookSections);
+    const allSecIds = new Set([id, ...descendantSecIds]);
+    const childPages = state.notebookPages.filter(p => allSecIds.has(p.sectionId));
+    for (const p of childPages) cancelQueuedPageDrawing(p.id);
     await notebookRepository.deleteSection(wsId, id);
     journalChange({ entityType: 'notebookSection', entityId: id, workspaceId: wsId, operation: 'delete', deletedAt: Date.now() });
+    void import('@/lib/proExtensionRegistry')
+      .then(m => m.getProFeaturesExtension()?.softDeleteOfficeByHierarchy({ workspaceId: wsId, sectionIds: [...allSecIds] }))
+      .catch(() => {});
+    const latest = get();
+    const activePage = latest.activePageId ? latest.notebookPages.find(p => p.id === latest.activePageId) : undefined;
+    const activeCanvas = latest.activeCanvasId ? latest.canvasFiles.find(c => c.id === latest.activeCanvasId) : undefined;
+    const nextPatch: Partial<WorkspaceState> = {};
+    if ((latest.activeNotebookSectionId && allSecIds.has(latest.activeNotebookSectionId)) || (activePage && allSecIds.has(activePage.sectionId))) {
+      nextPatch.activeNotebookSectionId = null;
+      nextPatch.activePageId = null;
+      writeStoredId(ACTIVE_PAGE_KEY, null);
+    }
+    if (activeCanvas?.sectionId && allSecIds.has(activeCanvas.sectionId)) {
+      nextPatch.activeCanvasId = null;
+      writeStoredId(ACTIVE_CANVAS_KEY, null);
+    }
+    if (Object.keys(nextPatch).length > 0) set(nextPatch);
     await get().loadWorkspaceContents(wsId);
+    await get().loadRecentFiles();
     await get().loadTrash();
   },
   deleteNotebookPage: async (id: string) => {
@@ -1328,13 +1404,35 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     await get().loadWorkspaceContents(wsId);
     await get().loadTrash();
   },
-  moveNotebook: async (id: string, newWorkspaceId: string, newFolderId: string | null) => {
-    await notebookRepository.move(id, newWorkspaceId, newFolderId);
+  moveNotebook: async (id: string, newWorkspaceId: string, newFolderId: string | null, newParentNotebookId?: string | null) => {
+    const notebooks = get().notebooks.filter(n => !n.deletedAt);
+    if (newParentNotebookId) {
+      if (wouldCreateNotebookCycle(id, newParentNotebookId, notebooks)) {
+        throw new Error('Cannot move a notebook inside itself or its sub-notebooks');
+      }
+      const targetDepth = getNestingDepth(newParentNotebookId, notebooks, 'notebook');
+      const subtreeHeight = getSubtreeHeight(id, notebooks, 'notebook');
+      if (targetDepth + 1 + subtreeHeight >= MAX_HIERARCHY_DEPTH) {
+        throw new Error(`Maximum nesting depth (${MAX_HIERARCHY_DEPTH}) reached`);
+      }
+    }
+    await notebookRepository.move(id, newWorkspaceId, newFolderId, newParentNotebookId);
     const wsId = get().activeWorkspaceId;
     if (wsId) await get().loadWorkspaceContents(wsId);
   },
-  moveNotebookSection: async (id: string, newWorkspaceId: string, newNotebookId: string) => {
-    await notebookRepository.moveSection(id, newWorkspaceId, newNotebookId);
+  moveNotebookSection: async (id: string, newWorkspaceId: string, newNotebookId: string, newParentSectionId?: string | null) => {
+    const sections = get().notebookSections.filter(s => !s.deletedAt);
+    if (newParentSectionId) {
+      if (wouldCreateSectionCycle(id, newParentSectionId, sections)) {
+        throw new Error('Cannot move a section inside itself or its sub-sections');
+      }
+      const targetDepth = getNestingDepth(newParentSectionId, sections, 'section');
+      const subtreeHeight = getSubtreeHeight(id, sections, 'section');
+      if (targetDepth + 1 + subtreeHeight >= MAX_HIERARCHY_DEPTH) {
+        throw new Error(`Maximum nesting depth (${MAX_HIERARCHY_DEPTH}) reached`);
+      }
+    }
+    await notebookRepository.moveSection(id, newWorkspaceId, newNotebookId, newParentSectionId);
     const wsId = get().activeWorkspaceId;
     if (wsId) await get().loadWorkspaceContents(wsId);
   },

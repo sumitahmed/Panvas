@@ -1,11 +1,40 @@
 import React from 'react';
-import { PanelLeft, PanelRight, Maximize2, Minimize2 } from 'lucide-react';
+import { PanelLeft, PanelRight, Maximize2 } from 'lucide-react';
+import { useLocation } from 'wouter';
+import { useShallow } from 'zustand/react/shallow';
+import { isAnyWorkspaceFullscreen } from '@/lib/splitScreenState';
 import { useUIStore } from '@/stores/uiStore';
 import { useLayoutStore } from '@/stores/layoutStore';
+import { enterPrimaryWorkspaceFullscreen, exitFullscreenSession } from '@/components/workspace/workspaceFullscreenActions';
 
 export const NotebookWorkspaceControls: React.FC<{ focusOnly?: boolean; embedded?: boolean; showLabel?: boolean }> = ({ focusOnly = false, embedded = false, showLabel = false }) => {
-  const { notebookModeLevel, setNotebookModeLevel, toggleNotebookPane, isNotebookPaneVisible, previousPanelState, setPreviousPanelState } = useLayoutStore();
-  const { isSidebarOpen, toggleSidebar, togglePropertiesPanel, isPropertiesPanelOpen } = useUIStore();
+  const [location, setLocation] = useLocation();
+  const {
+    notebookModeLevel,
+    workspaceViewMode,
+    toggleNotebookPane,
+    isNotebookPaneVisible,
+    splitFullscreenSnapshot,
+    isBrowserFullscreen,
+  } = useLayoutStore(useShallow(state => ({
+    notebookModeLevel: state.notebookModeLevel,
+    workspaceViewMode: state.workspaceViewMode,
+    toggleNotebookPane: state.toggleNotebookPane,
+    isNotebookPaneVisible: state.isNotebookPaneVisible,
+    splitFullscreenSnapshot: state.splitFullscreenSnapshot,
+    isBrowserFullscreen: state.isBrowserFullscreen,
+  })));
+  const {
+    isSidebarOpen,
+    toggleSidebar,
+    togglePropertiesPanel,
+    isPropertiesPanelOpen,
+  } = useUIStore(useShallow(state => ({
+    isSidebarOpen: state.isSidebarOpen,
+    toggleSidebar: state.toggleSidebar,
+    togglePropertiesPanel: state.togglePropertiesPanel,
+    isPropertiesPanelOpen: state.isPropertiesPanelOpen,
+  })));
 
   const handleToggleLeftPanel = () => {
     if (notebookModeLevel === 0) {
@@ -15,28 +44,25 @@ export const NotebookWorkspaceControls: React.FC<{ focusOnly?: boolean; embedded
     }
   };
 
+  const isFullscreenActive = isAnyWorkspaceFullscreen({
+    notebookModeLevel,
+    workspaceViewMode,
+    splitFullscreenSnapshot,
+    isBrowserFullscreen,
+  });
+
+  // While fullscreen is active, AppShell renders the single authoritative top-right
+  // Exit Fullscreen pill. Hide duplicate focus/exit controls here so strictly one
+  // exit button is visible at any time.
+  if (focusOnly && isFullscreenActive) {
+    return null;
+  }
+
   const handleToggleFocus = () => {
-    if (notebookModeLevel !== 2) {
-      // Entering Focus mode
-      setPreviousPanelState({
-        libraryVisible: notebookModeLevel === 0 ? isSidebarOpen : isNotebookPaneVisible,
-        propertiesVisible: isPropertiesPanelOpen,
-      });
-      setNotebookModeLevel(2);
-      
-      // Force close them visually
-      if (isSidebarOpen) toggleSidebar();
-      if (isPropertiesPanelOpen) togglePropertiesPanel();
-      if (notebookModeLevel === 1 && isNotebookPaneVisible) toggleNotebookPane();
+    if (!isFullscreenActive) {
+      enterPrimaryWorkspaceFullscreen(location);
     } else {
-      // Exiting Focus mode
-      setNotebookModeLevel(0); // We'll always default back to level 0 for standard layout memory
-      
-      if (previousPanelState) {
-        if (previousPanelState.libraryVisible !== isSidebarOpen) toggleSidebar();
-        if (previousPanelState.propertiesVisible !== isPropertiesPanelOpen) togglePropertiesPanel();
-      }
-      setPreviousPanelState(null);
+      exitFullscreenSession(setLocation);
     }
   };
 
@@ -44,26 +70,24 @@ export const NotebookWorkspaceControls: React.FC<{ focusOnly?: boolean; embedded
 
   return (
     <div className={`relative flex items-center gap-1.5 text-panvas-text-primary select-none ${showLabel ? 'w-full' : 'w-max'} max-[599px]:gap-1 ${embedded ? (showLabel ? '' : 'p-1') : 'panvas-workspace-controls panvas-floating-surface p-1.5 max-[599px]:p-1'}`} role="toolbar" aria-label="Notebook workspace controls">
-      {/* Full Page View */}
-      <button
-        type="button"
-        onClick={handleToggleFocus}
-        aria-pressed={notebookModeLevel === 2}
-        className={`${showLabel ? 'flex min-h-11 w-full items-center gap-3 rounded-lg px-3 text-left text-sm' : 'panvas-icon-control shrink-0'} focus-ring ${
-          notebookModeLevel === 2 
-            ? 'bg-panvas-bg-hover text-panvas-text-primary' 
-            : 'text-panvas-text-secondary hover:text-panvas-text-primary hover:bg-panvas-bg-hover'
-        }`}
-        title={notebookModeLevel === 2 ? "Exit Full Page View" : "Enter Full Page View"}
-        aria-label={notebookModeLevel === 2 ? "Exit Full Page View" : "Enter Full Page View"}
-      >
-        {notebookModeLevel === 2 ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
-        {showLabel && <span>{notebookModeLevel === 2 ? 'Exit Full Page' : 'Full Page'}</span>}
-      </button>
+      {/* Full Page View (shown only outside fullscreen; AppShell owns the single Exit Fullscreen pill) */}
+      {!isFullscreenActive && (
+        <button
+          type="button"
+          onClick={handleToggleFocus}
+          aria-pressed={false}
+          className={`${showLabel ? 'flex min-h-11 w-full items-center gap-3 rounded-lg px-3 text-left text-sm' : 'panvas-icon-control shrink-0'} focus-ring text-panvas-text-secondary hover:text-panvas-text-primary hover:bg-panvas-bg-hover`}
+          title="Enter Full Page View"
+          aria-label="Enter Full Page View"
+        >
+          <Maximize2 size={15} />
+          {showLabel && <span>Full Page</span>}
+        </button>
+      )}
 
       {!focusOnly && <>
 
-      <div className="w-px h-4 bg-panvas-border-default mx-1 shrink-0 max-[599px]:mx-0.5"></div>
+      {!isFullscreenActive && <div className="w-px h-4 bg-panvas-border-default mx-1 shrink-0 max-[599px]:mx-0.5"></div>}
 
       {/* Left Navigation Panel */}
       <button

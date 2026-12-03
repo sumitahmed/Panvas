@@ -19,6 +19,7 @@ import type { SelectionEngine } from './SelectionEngine';
 import type { HistoryManager } from './HistoryManager';
 import type { TextManager } from './TextManager';
 import { generateId } from '../../../lib/utils/id.ts';
+import { doesContentFitHorizontally, lockScrollDelta } from '../../../lib/scrollAxisLock.ts';
 import { constrainShapeDrag } from './shapeGeometry.ts';
 import type { RulerHit, RulerManager } from './RulerManager.ts';
 import type { LaserManager } from './LaserManager.ts';
@@ -31,6 +32,43 @@ import { InkSamples } from './inkSamples.ts';
 import { startHandwritingTrace, finishHandwritingTrace, type HandwritingTrace } from '../../../dev/handwritingTrace.ts';
 import { NavigationGestureLifecycle } from './NavigationGestureLifecycle.ts';
 import { setSelectionGestureActive } from '../../../services/cloudsync/drawingActivity.ts';
+import { tidyHandwritingStrokes } from './handwritingTidy.ts';
+import {
+  MIN_RECALL_TAPE_HEIGHT,
+  createRecallTapeShape,
+  isRecallTapeRevealed,
+  isRecallTapeShape,
+  setRecallTapeRevealed,
+} from './recallTape.ts';
+
+export function safeSetPointerCapture(
+  el: Pick<Element, 'isConnected' | 'setPointerCapture'> | null | undefined,
+  pointerId: number,
+): boolean {
+  if (!el || el.isConnected === false || typeof el.setPointerCapture !== 'function') return false;
+  try {
+    el.setPointerCapture(pointerId);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function safeReleasePointerCapture(
+  el: (Pick<Element, 'isConnected' | 'releasePointerCapture'> & { hasPointerCapture?: (id: number) => boolean }) | null | undefined,
+  pointerId: number,
+): boolean {
+  if (!el || el.isConnected === false || typeof el.releasePointerCapture !== 'function') return false;
+  try {
+    if (typeof el.hasPointerCapture === 'function' && !el.hasPointerCapture(pointerId)) {
+      return false;
+    }
+    el.releasePointerCapture(pointerId);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export type DrawingChangeListener = (reason?: 'document-text') => void;
 export type DrawingGestureListener = (active: boolean) => void;
@@ -386,6 +424,7 @@ export class InputManager {
           state.mode === 'draw'
           || state.mode === 'erase'
           || state.mode === 'shape'
+          || state.mode === 'tape'
           || (state.mode === 'text' && !(
             selected.length === 1
             && selected[0]?.type === 'text'
@@ -476,6 +515,9 @@ export class InputManager {
     this.laserPointerActive = false;
     this.laserManager.clear();
     this.clearHoldSnap(false);
+    this.clearTransientTape();
+    this.handTapeTapCandidate = null;
+    this.cleanupHandViewportTap?.();
     this.isDrawing = false;
     this.drawingEngine?.endLiveStroke?.();
     this.cachedCanvasRect = null;
@@ -514,7 +556,7 @@ export class InputManager {
     // A deferred preview handoff leaves the live canvas blank until the
     // preview finishes. The first real gesture needs pixels now; repaint
     // synchronously rather than selecting/erasing against an empty surface.
-    if (['draw', 'erase', 'shape', 'select', 'text'].includes(toolState.mode)) {
+    if (['draw', 'erase', 'shape', 'select', 'text', 'tape'].includes(toolState.mode)) {
       this.drawingEngine.ensureSurfaceReadyForInteraction?.();
     }
     if (toolState.rulerEnabled && e.button === 0) {
@@ -527,7 +569,7 @@ export class InputManager {
     }
     const now = Date.now();
 
-    // Check for double click to edit text box
+    // Check for double click to edit text box or toggle recall tape in select mode
     if (!e.shiftKey && e.button === 0 && now - this.lastClickTime < 300
       && this.lastClickPoint && this.lastClickPointerType === e.pointerType
       && Math.hypot(e.clientX - this.lastClickPoint.x, e.clientY - this.lastClickPoint.y) <= 6
@@ -541,6 +583,14 @@ export class InputManager {
            document.dispatchEvent(new CustomEvent('panvas:focus-text', { detail: { id: hit.id } }));
            this.lastClickTime = 0; // reset
            return;
+        }
+        if (hit && hit.type === 'shape') {
+          const hitShape = this.shapeManager?.getShape?.(hit.id);
+          if (hitShape && isRecallTapeShape(hitShape)) {
+            this.toggleRecallTapeWithHistory(hitShape);
+            this.lastClickTime = 0;
+            return;
+          }
         }
       }
     }
@@ -569,7 +619,7 @@ export class InputManager {
       return;
     }
 
-    if (['draw', 'shape', 'text'].includes(toolState.mode) && !this.drawingEngine.canEditActiveLayer()) return;
+    if (['draw', 'shape', 'text', 'tape'].includes(toolState.mode) && !this.drawingEngine.canEditActiveLayer()) return;
 
     this.cacheCanvasRectForGesture();
 
@@ -579,12 +629,14 @@ export class InputManager {
       this.startErasing(e);
     } else if (toolState.mode === 'shape') {
       this.startShape(e);
+    } else if (toolState.mode === 'tape') {
+      this.startTape(e);
     } else if (toolState.mode === 'select') {
       this.startSelection(e);
     } else if (toolState.mode === 'text') {
       this.createTextBox(e);
     } else if (toolState.mode === 'hand') {
-      if (this.ownsPanning(e)) this.startPanning(e);
+      this.handleHandPointerDown(e);
     }
   };
 
@@ -640,6 +692,8 @@ export class InputManager {
       this.continueErasing(e);
     } else if (this.strokeModeAtStart === 'shape' && this.isDrawing) {
       this.continueShape(e);
+    } else if (this.strokeModeAtStart === 'tape' && this.isDrawing) {
+      this.continueTape(e);
     } else if (this.strokeModeAtStart === 'select' && this.isDrawing) {
       this.continueSelection(e);
     } else if (this.strokeModeAtStart === 'hand' && this.isPanning) {
@@ -692,7 +746,7 @@ export class InputManager {
       // Finish before releasing capture: lostpointercapture may dispatch synchronously.
       if (e.type === 'pointerup') this.eraserGesture.enqueue(this.getCanvasPoint(e));
       this.flushPendingErasing(e.type);
-      try { this.canvas?.releasePointerCapture(e.pointerId); } catch { /* Already released. */ }
+      safeReleasePointerCapture(this.canvas, e.pointerId);
       return;
     }
     if (this.rulerDragMode) {
@@ -703,18 +757,14 @@ export class InputManager {
       this.finishLaser(e);
       return;
     }
-    if (this.canvas) {
-      try {
-        this.canvas.releasePointerCapture(e.pointerId);
-      } catch (err) {
-        // Ignore DOMException if capture is already lost
-      }
-    }
+    safeReleasePointerCapture(this.canvas, e.pointerId);
 
     if (this.strokeModeAtStart === 'draw' && this.isDrawing) {
       this.finishDrawing(e);
     } else if (this.strokeModeAtStart === 'shape' && this.isDrawing) {
       this.finishShape();
+    } else if (this.strokeModeAtStart === 'tape' && this.isDrawing) {
+      this.finishTape(e);
     } else if (this.strokeModeAtStart === 'select' && this.isDrawing) {
       this.finishSelection(e);
     }
@@ -747,6 +797,9 @@ export class InputManager {
     }
 
     this.clearHoldSnap(false);
+    this.clearTransientTape();
+    this.handTapeTapCandidate = null;
+    this.cleanupHandViewportTap?.();
     this.isDrawing = false;
     this.setDrawingGestureActive(false);
     this.drawingEngine?.endLiveStroke?.();
@@ -781,7 +834,7 @@ export class InputManager {
   // ---- Transient Ruler Interaction ----
 
   private startRulerInteraction(e: PointerEvent, point: StrokePoint, mode: Exclude<RulerHit, null>): void {
-    if (this.canvas) this.canvas.setPointerCapture(e.pointerId);
+    safeSetPointerCapture(this.canvas, e.pointerId);
     this.rulerDragMode = mode;
     this.rulerPointerStart = { x: point.x, y: point.y };
     const state = this.rulerManager.getState();
@@ -818,13 +871,7 @@ export class InputManager {
     this.continueRulerInteraction(e);
     this.rulerDragMode = null;
     this.clearCachedCanvasRect();
-    if (this.canvas) {
-      try {
-        this.canvas.releasePointerCapture(e.pointerId);
-      } catch {
-        // Pointer capture may already have ended after cancellation.
-      }
-    }
+    safeReleasePointerCapture(this.canvas, e.pointerId);
     this.drawingEngine.redraw();
   }
 
@@ -872,11 +919,7 @@ export class InputManager {
   // ---- Selection ----
 
   private startSelection(e: PointerEvent): void {
-    if (this.canvas) {
-      try {
-        this.canvas.setPointerCapture(e.pointerId);
-      } catch {}
-    }
+    safeSetPointerCapture(this.canvas, e.pointerId);
     this.isDrawing = true;
     this.strokeModeAtStart = 'select';
     const point = this.getCanvasPoint(e);
@@ -1098,6 +1141,8 @@ export class InputManager {
   private panStartOffsetX = 0;
   private panStartOffsetY = 0;
   private panScrollTarget: Element | null = null;
+  private handTapeTapCandidate: { shapeId: string; startX: number; startY: number; startMs: number; maxDist: number } | null = null;
+  private cleanupHandViewportTap: (() => void) | null = null;
 
   private ownsPanning(e: PointerEvent): boolean {
     if (!this.canvas) return false;
@@ -1105,15 +1150,69 @@ export class InputManager {
     return !this.canvas.closest('.notebook-viewport');
   }
 
+  private handleHandPointerDown(e: PointerEvent): void {
+    const point = this.getCanvasPoint(e);
+    const hitTape = this.findTopRecallTapeAt(point, 4);
+    if (this.ownsPanning(e)) {
+      this.handTapeTapCandidate = hitTape
+        ? { shapeId: hitTape.id, startX: e.clientX, startY: e.clientY, startMs: performance.now(), maxDist: 0 }
+        : null;
+      this.startPanning(e);
+      return;
+    }
+
+    this.cleanupHandViewportTap?.();
+    if (!hitTape || !this.canvas) return;
+    const viewportEl = this.canvas.closest('.notebook-viewport');
+    if (!viewportEl) return;
+
+    const pointerId = e.pointerId;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const startMs = performance.now();
+    const targetTapeId = hitTape.id;
+    let maxDist = 0;
+
+    const cleanup = () => {
+      viewportEl.removeEventListener('pointermove', onMove as EventListener);
+      viewportEl.removeEventListener('pointerup', onUp as EventListener);
+      viewportEl.removeEventListener('pointercancel', onCancel as EventListener);
+      if (this.cleanupHandViewportTap === cleanup) {
+        this.cleanupHandViewportTap = null;
+      }
+    };
+    const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      const dist = Math.hypot(ev.clientX - startX, ev.clientY - startY);
+      if (dist > maxDist) maxDist = dist;
+    };
+    const onUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      const dist = Math.hypot(ev.clientX - startX, ev.clientY - startY);
+      if (dist > maxDist) maxDist = dist;
+      cleanup();
+      if (maxDist < 6 && performance.now() - startMs < 350) {
+        const shape = this.shapeManager.getShape(targetTapeId);
+        if (shape && isRecallTapeShape(shape)) {
+          this.toggleRecallTapeWithHistory(shape);
+        }
+      }
+    };
+    const onCancel = (ev: PointerEvent) => {
+      if (ev.pointerId === pointerId) cleanup();
+    };
+
+    viewportEl.addEventListener('pointermove', onMove as EventListener);
+    viewportEl.addEventListener('pointerup', onUp as EventListener);
+    viewportEl.addEventListener('pointercancel', onCancel as EventListener);
+    this.cleanupHandViewportTap = cleanup;
+  }
+
   private startPanning(e: PointerEvent): void {
     if (!this.canvas) return;
     this.releasePanNavigation = this.navigationGestures.begin();
     this.panPointerId = e.pointerId;
-    try {
-      this.canvas.setPointerCapture(e.pointerId);
-    } catch (err) {
-      // Ignore DOMException if the pointer is already gone
-    }
+    safeSetPointerCapture(this.canvas, e.pointerId);
     this.isPanning = true;
     this.strokeModeAtStart = 'hand';
     this.panStartX = e.clientX;
@@ -1133,22 +1232,30 @@ export class InputManager {
   private continuePanning(e: PointerEvent): void {
     if (!this.isPanning || e.pointerId !== this.panPointerId) return;
 
-    // Absolute target from the gesture anchor. The previous implementation rebased the
-    // anchor on every move, so any motion the scroller clamped away or rounded off was
-    // permanently discarded instead of deferred — the cause of the content lagging
-    // behind the cursor, worst at fractional display scaling.
     const dx = e.clientX - this.panStartX;
     const dy = e.clientY - this.panStartY;
+    if (this.handTapeTapCandidate) {
+      const dist = Math.hypot(e.clientX - this.handTapeTapCandidate.startX, e.clientY - this.handTapeTapCandidate.startY);
+      if (dist > this.handTapeTapCandidate.maxDist) this.handTapeTapCandidate.maxDist = dist;
+    }
 
     if (this.panScrollTarget) {
-      this.panScrollTarget.scrollLeft = this.panStartScrollLeft - dx;
-      this.panScrollTarget.scrollTop = this.panStartScrollTop - dy;
+      const fitsHorizontally = doesContentFitHorizontally(
+        this.panScrollTarget.scrollWidth,
+        this.panScrollTarget.clientWidth,
+        2,
+      );
+      const locked = lockScrollDelta(dx, dy, fitsHorizontally);
+      this.panScrollTarget.scrollLeft = fitsHorizontally ? 0 : this.panStartScrollLeft - locked.dx;
+      this.panScrollTarget.scrollTop = this.panStartScrollTop - locked.dy;
     } else {
       this.viewport.setPan(this.panStartOffsetX + dx, this.panStartOffsetY + dy);
     }
   }
 
   private finishPanning(): void {
+    const tapCandidate = this.handTapeTapCandidate;
+    this.handTapeTapCandidate = null;
     if (!this.isPanning && !this.releasePanNavigation) return;
     const pointerId = this.panPointerId;
     const releaseNavigation = this.releasePanNavigation;
@@ -1159,15 +1266,21 @@ export class InputManager {
     this.strokeModeAtStart = null;
     this.panScrollTarget = null;
     if (pointerId !== null) {
-      try { this.canvas?.releasePointerCapture(pointerId); } catch { /* Capture already lost. */ }
+      safeReleasePointerCapture(this.canvas, pointerId);
     }
     releaseNavigation?.();
+    if (tapCandidate && tapCandidate.maxDist < 6 && performance.now() - tapCandidate.startMs < 350) {
+      const shape = this.shapeManager.getShape(tapCandidate.shapeId);
+      if (shape && isRecallTapeShape(shape)) {
+        this.toggleRecallTapeWithHistory(shape);
+      }
+    }
   }
 
   // ---- Drawing ----
 
   private startLaser(e: PointerEvent): void {
-    if (this.canvas) this.canvas.setPointerCapture(e.pointerId);
+    safeSetPointerCapture(this.canvas, e.pointerId);
     this.laserPointerActive = true;
     this.strokeStartPerfMs = performance.now();
     this.laserManager.startStroke();
@@ -1183,13 +1296,7 @@ export class InputManager {
     this.continueLaser(e);
     this.laserPointerActive = false;
     this.clearCachedCanvasRect();
-    if (this.canvas) {
-      try {
-        this.canvas.releasePointerCapture(e.pointerId);
-      } catch {
-        // Pointer capture may already have ended after cancellation.
-      }
-    }
+    safeReleasePointerCapture(this.canvas, e.pointerId);
   }
 
   private getCanvasPoint(e: Pick<PointerEvent, 'clientX' | 'clientY' | 'pointerType' | 'pressure'>): StrokePoint {
@@ -1239,11 +1346,7 @@ export class InputManager {
     this.gate0InkGesture = gate0Profiler.start('ink-gesture', { pointerType: e.pointerType });
     this.gate0LastPointerDispatch = null;
     if (this.canvas) {
-      try {
-        this.canvas.setPointerCapture(e.pointerId);
-      } catch {
-        // Pointer capture can fail in synthetic tests or if pointer was already lost
-      }
+      safeSetPointerCapture(this.canvas, e.pointerId);
       if (!this.cachedCanvasRect) this.cacheCanvasRectForGesture();
     }
     this.isDrawing = true;
@@ -2111,7 +2214,7 @@ export class InputManager {
         trace.finalEndpointDifference = endpoint && finalTip ? Math.hypot(endpoint.x - finalTip.x, endpoint.y - finalTip.y) : 0;
       }
 
-      const stroke = {
+      const rawStroke: Stroke = {
         id: generateId('strk'),
         type: 'stroke' as const,
         tool: strokeContext.tool,
@@ -2124,6 +2227,13 @@ export class InputManager {
         centerline: 'polyline' as const,
         createdAt: Date.now(),
       };
+      const shouldAutoTidy = toolStateAtFinish.autoTidyHandwriting === true
+        && !strokeContext.recognitionEligible
+        && !this.inkRulerSnapped
+        && (strokeContext.tool === 'pen' || strokeContext.tool === 'pencil');
+      const stroke = shouldAutoTidy
+        ? (tidyHandwritingStrokes([rawStroke]).after[0] ?? rawStroke)
+        : rawStroke;
 
       // Add stroke to engine
       const commitPaintStartedAt = trace ? performance.now() : 0;
@@ -2191,11 +2301,7 @@ export class InputManager {
   private startErasing(e: PointerEvent): void {
     this.gate0EraserGesture = gate0Profiler.start('eraser-gesture', { pointerType: e.pointerType });
     this.gate0LastPointerDispatch = null;
-    if (this.canvas) {
-      try {
-        this.canvas.setPointerCapture(e.pointerId);
-      } catch {}
-    }
+    safeSetPointerCapture(this.canvas, e.pointerId);
     this.isDrawing = true;
     this.strokeModeAtStart = 'erase';
 
@@ -2252,11 +2358,7 @@ export class InputManager {
   private activeShapeId: string | null = null;
 
   private startShape(e: PointerEvent): void {
-    if (this.canvas) {
-      try {
-        this.canvas.setPointerCapture(e.pointerId);
-      } catch {}
-    }
+    safeSetPointerCapture(this.canvas, e.pointerId);
     this.isDrawing = true;
     this.strokeModeAtStart = 'shape';
     this.shapeStartPoint = this.getCanvasPoint(e);
@@ -2313,6 +2415,166 @@ export class InputManager {
     }
 
     this.recordCommittedShape(shape, 'Draw shape');
+  }
+
+  // ---- Active Recall Tape ----
+  private tapeStartPoint = { x: 0, y: 0 };
+  private tapeStartClient = { x: 0, y: 0 };
+  private tapeMaxDragCss = 0;
+  private tapeTapTargetId: string | null = null;
+  private activeTapeId: string | null = null;
+
+  private findTopRecallTapeAt(point: { x: number; y: number }, radius = 4): Shape | undefined {
+    if (
+      typeof this.shapeManager?.findShapesNearPoint !== 'function'
+      || typeof this.shapeManager?.getShape !== 'function'
+    ) {
+      return undefined;
+    }
+    const hitIds = this.shapeManager.findShapesNearPoint(point.x, point.y, radius);
+    for (let i = hitIds.length - 1; i >= 0; i -= 1) {
+      const shape = this.shapeManager.getShape(hitIds[i]);
+      if (shape && isRecallTapeShape(shape)) return shape;
+    }
+    return undefined;
+  }
+
+  private toggleRecallTapeWithHistory(shape: Shape): boolean {
+    const prevRevealed = isRecallTapeRevealed(shape);
+    const nextRevealed = !prevRevealed;
+    const apply = (revealed: boolean) => {
+      const target = this.shapeManager.getShape(shape.id) ?? shape;
+      setRecallTapeRevealed(target, revealed);
+      this.drawingEngine.redraw();
+      this.notifyChange();
+    };
+    apply(nextRevealed);
+    this.historyManager.pushExecuted({
+      description: nextRevealed ? 'Reveal recall tape' : 'Mask recall tape',
+      execute: () => apply(nextRevealed),
+      undo: () => apply(prevRevealed),
+    });
+    return nextRevealed;
+  }
+
+  private computeTapeStripRect(start: { x: number; y: number }, end: { x: number; y: number }): {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  } {
+    const dx = end.x - start.x;
+    const dy = end.y - start.y;
+    const x = dx >= 0 ? start.x : end.x;
+    const width = Math.max(1, Math.abs(dx));
+    if (Math.abs(dy) < MIN_RECALL_TAPE_HEIGHT) {
+      const midY = (start.y + end.y) * 0.5;
+      return {
+        x,
+        y: midY - MIN_RECALL_TAPE_HEIGHT * 0.5,
+        width,
+        height: MIN_RECALL_TAPE_HEIGHT,
+      };
+    }
+    return {
+      x,
+      y: dy >= 0 ? start.y : end.y,
+      width,
+      height: Math.abs(dy),
+    };
+  }
+
+  private clearTransientTape(): void {
+    if (this.activeTapeId) {
+      this.shapeManager.removeShape(this.activeTapeId);
+      this.activeTapeId = null;
+    }
+    this.tapeTapTargetId = null;
+    this.tapeMaxDragCss = 0;
+  }
+
+  private startTape(e: PointerEvent): void {
+    safeSetPointerCapture(this.canvas, e.pointerId);
+    this.isDrawing = true;
+    this.strokeModeAtStart = 'tape';
+    const point = this.getCanvasPoint(e);
+    this.tapeStartPoint = point;
+    this.tapeStartClient = { x: e.clientX, y: e.clientY };
+    this.tapeMaxDragCss = 0;
+    this.activeTapeId = null;
+    this.tapeTapTargetId = this.findTopRecallTapeAt(point, 4)?.id ?? null;
+  }
+
+  private continueTape(e: PointerEvent): void {
+    const dragCss = Math.hypot(e.clientX - this.tapeStartClient.x, e.clientY - this.tapeStartClient.y);
+    if (dragCss > this.tapeMaxDragCss) this.tapeMaxDragCss = dragCss;
+    if (this.tapeMaxDragCss < 6) return;
+
+    const point = this.getCanvasPoint(e);
+    const rect = this.computeTapeStripRect(this.tapeStartPoint, point);
+
+    if (!this.activeTapeId) {
+      this.tapeTapTargetId = null;
+      const id = generateId('shp');
+      this.activeTapeId = id;
+      const tape = createRecallTapeShape({
+        id,
+        ...rect,
+        colorId: this.toolManager.getState().recallTapeColorId,
+      });
+      this.shapeManager.addShape(tape);
+    } else {
+      const shape = this.shapeManager.getShape(this.activeTapeId);
+      if (shape) {
+        shape.x = rect.x;
+        shape.y = rect.y;
+        shape.width = rect.width;
+        shape.height = rect.height;
+      }
+    }
+    this.drawingEngine.redraw();
+  }
+
+  private finishTape(e: PointerEvent): void {
+    const dragCss = Math.hypot(e.clientX - this.tapeStartClient.x, e.clientY - this.tapeStartClient.y);
+    if (dragCss > this.tapeMaxDragCss) this.tapeMaxDragCss = dragCss;
+    this.isDrawing = false;
+    this.strokeModeAtStart = null;
+
+    if (e.type === 'pointercancel') {
+      this.clearTransientTape();
+      this.drawingEngine.redraw();
+      return;
+    }
+
+    const tapTargetId = this.tapeTapTargetId;
+    const activeId = this.activeTapeId;
+    const maxDrag = this.tapeMaxDragCss;
+    this.tapeTapTargetId = null;
+    this.activeTapeId = null;
+    this.tapeMaxDragCss = 0;
+
+    if (!activeId && maxDrag < 6) {
+      if (tapTargetId) {
+        const target = this.shapeManager.getShape(tapTargetId);
+        if (target && isRecallTapeShape(target)) {
+          this.toggleRecallTapeWithHistory(target);
+        }
+      }
+      return;
+    }
+
+    if (!activeId) return;
+    const shape = this.shapeManager.getShape(activeId);
+    if (!shape) return;
+
+    if (shape.width < 12) {
+      this.shapeManager.removeShape(shape.id);
+      this.drawingEngine.redraw();
+      return;
+    }
+
+    this.recordCommittedShape(shape, 'Place recall tape');
   }
 
   private recordCommittedShape(shape: Shape, description: string): void {

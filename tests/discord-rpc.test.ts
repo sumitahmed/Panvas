@@ -215,10 +215,10 @@ test('global lifecycle: initDiscordRpc and destroyDiscordRpc behave idempotently
 
 test('electron main process wires initDiscordRpc during app readiness for development and packaged builds', async () => {
   const mainTs = await readFile(path.resolve('electron/main.ts'), 'utf8');
-  assert.match(mainTs, /import\s+{[^}]*initDiscordRpc[^}]*}\s+from\s+['"]\.\/discord-rpc\.js['"]/);
-  assert.match(mainTs, /import\s+{[^}]*destroyDiscordRpc[^}]*}\s+from\s+['"]\.\/discord-rpc\.js['"]/);
-  assert.match(mainTs, /app\.whenReady\(\)\.then\(\(\)\s*=>\s*{[\s\S]*initDiscordRpc\({[\s\S]*debugLogs:\s*!app\.isPackaged/);
-  assert.match(mainTs, /app\.on\(['"]before-quit['"],\s*\(\)\s*=>\s*{[\s\S]*destroyDiscordRpc\(\)/);
+  assert.doesNotMatch(mainTs, /^import\s+[\s\S]*?from\s+['"]\.\/discord-rpc\.js['"]/m);
+  assert.match(mainTs, /loadDiscordRpc\s*=\s*\(\)\s*=>\s*\(discordRpcPromise\s*\?\?=\s*import\(['"]\.\/discord-rpc\.js['"]\)\)/);
+  assert.match(mainTs, /app\.whenReady\(\)\.then\(\(\)\s*=>\s*{[\s\S]*loadDiscordRpc\(\)\.then\([^)]*initDiscordRpc\({[\s\S]*debugLogs:\s*!app\.isPackaged/);
+  assert.match(mainTs, /app\.on\(['"]before-quit['"],\s*\(\)\s*=>\s*{[\s\S]*discordRpcPromise\.then\([^)]*destroyDiscordRpc\(\)/);
 });
 
 test('development-only logs capture initialization, connection failure, and retry when Discord is unavailable', async () => {

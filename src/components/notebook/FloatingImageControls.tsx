@@ -6,6 +6,7 @@ import type { NotebookEngine } from './engine/NotebookEngine';
 import { FULL_IMAGE_CROP, recropImageGeometry } from './engine/imageAppearance';
 import { ImageCropEditor } from './ImageCropEditor';
 import { resolveImageToolbarPlacement, type ImageToolbarPlacement } from './engine/imageToolbarPlacement';
+import { safeSetPointerCapture } from './engine/InputManager';
 
 interface ImageControlPosition {
   x: number;
@@ -144,7 +145,7 @@ export function FloatingImageControls({ image, engine }: { image: ImageObject; e
         <SlidersHorizontal size={14} className="mx-1 text-panvas-text-tertiary" aria-hidden="true" />
         <span className="text-2xs font-medium text-panvas-text-secondary">Opacity</span>
         <input type="range" min="0" max="100" aria-label="Image opacity amount" title={`Opacity: ${Math.round(position.opacity * 100)}%`} value={Math.round(position.opacity * 100)} className="h-1 w-28 accent-panvas-accent-blue cursor-pointer"
-          onPointerDown={event => { opacityStart.current = image.opacity ?? 1; event.currentTarget.setPointerCapture(event.pointerId); }}
+          onPointerDown={event => { opacityStart.current = image.opacity ?? 1; safeSetPointerCapture(event.currentTarget, event.pointerId); }}
           onKeyDown={() => { opacityStart.current ??= image.opacity ?? 1; }} onKeyUp={finishOpacity} onBlur={finishOpacity}
           onChange={event => { opacityStart.current ??= image.opacity ?? 1; image.opacity = Number(event.target.value) / 100; engine.drawing.redraw(); }}
           onPointerUp={finishOpacity} onPointerCancel={finishOpacity} />

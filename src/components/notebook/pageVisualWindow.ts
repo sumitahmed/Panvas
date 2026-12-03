@@ -1,5 +1,41 @@
 export interface PagePosition { id: string; x: number; y: number; width: number; height: number }
 
+export interface NotebookResidencyLimits {
+  maxOffscreenEngines: number;
+  maxOffscreenVramBytes: number;
+  maxTotalEngines: number;
+  maxSectionCacheEntries: number;
+}
+
+export function resolveNotebookResidencyLimits(options: {
+  isCompactViewport: boolean;
+  hasTouchInput: boolean;
+  lowRam?: boolean;
+}): NotebookResidencyLimits {
+  if (options.isCompactViewport || options.hasTouchInput || options.lowRam) {
+    return {
+      maxOffscreenEngines: 1,
+      maxOffscreenVramBytes: 12 * 1024 * 1024,
+      maxTotalEngines: 4,
+      maxSectionCacheEntries: 10,
+    };
+  }
+  return {
+    maxOffscreenEngines: 4,
+    maxOffscreenVramBytes: 32 * 1024 * 1024,
+    maxTotalEngines: 8,
+    maxSectionCacheEntries: 20,
+  };
+}
+
+export function resolvePdfResidentRadius(options: {
+  isCompactViewport: boolean;
+  hasTouchInput: boolean;
+  lowRam?: boolean;
+}): number {
+  return options.isCompactViewport || options.hasTouchInput || options.lowRam ? 1 : 2;
+}
+
 /** Preserve React state identity when scrolling leaves the resident rows unchanged. */
 export function reuseResidentPageIds(previous: Set<string>, next: Set<string>): Set<string> {
   return previous.size === next.size && [...next].every(id => previous.has(id)) ? previous : next;

@@ -1,20 +1,65 @@
-import React from 'react';
+import React, { useEffect, useMemo, useSyncExternalStore } from 'react';
 import type { NotebookCover } from '@/types/notebook';
-import { getNotebookCoverAccent, getNotebookCoverIdentity, getNotebookCoverStyle } from './notebookCovers';
+import { loadPanvasAiExtension } from '@/ai/loader';
+import { renderCoverArtworkDataUrl } from '@/lib/coverCanvasRenderer';
+import {
+  getCoverRegistryRevision,
+  getNotebookCoverIdentity,
+  getNotebookCoverStyle,
+  getNotebookSpineStyle,
+  getRegisteredCoverPacks,
+  resolveNotebookCover,
+  subscribeCoverRegistry,
+} from './notebookCovers';
 
-export function NotebookCoverThumbnail({ title, cover, variant = 'shelf' }: { title: string; cover?: NotebookCover; variant?: 'shelf' | 'mini' }) {
-  const mini = variant === 'mini';
+let proBooted = false;
+function bootProCovers(): void {
+  if (proBooted || import.meta.env.VITE_ENABLE_PANVAS_AI !== 'true') return;
+  proBooted = true;
+  if (!getRegisteredCoverPacks().length) void loadPanvasAiExtension();
+}
+
+export function NotebookCoverThumbnail({ title, cover, variant = 'shelf' }: {
+  title: string; cover?: NotebookCover; variant?: 'shelf' | 'mini' | 'full';
+}) {
+  const rev = useSyncExternalStore(subscribeCoverRegistry, getCoverRegistryRevision, getCoverRegistryRevision);
+  useEffect(bootProCovers, []);
+
+  const resolved = useMemo(() => resolveNotebookCover(cover), [cover, rev]);
+  const tpl = resolved.kind === 'template' ? resolved.template : null;
+  const artUrl = useMemo(() => (tpl ? renderCoverArtworkDataUrl(tpl) : null), [tpl, rev]);
+
+  if (variant === 'mini') {
+    const sp = getNotebookSpineStyle(cover);
+    return (
+      <span aria-hidden="true" data-cover-id={getNotebookCoverIdentity(cover)} className="panvas-cover-mini" style={artUrl ? undefined : getNotebookCoverStyle(cover)}>
+        {artUrl && <img src={artUrl} alt="" className="panvas-cover-art-img" draggable={false} />}
+        <span className="panvas-cover-mini-spine" style={{ background: sp.background }} />
+        <span className="panvas-cover-mini-band" style={{ background: sp.bandBg }} />
+      </span>
+    );
+  }
+
+  const full = variant === 'full';
+  const top = tpl?.titlePlacement === 'top';
+
   return (
     <span
       aria-hidden="true"
       data-cover-id={getNotebookCoverIdentity(cover)}
-      className={mini
-        ? 'relative block h-[17px] w-[12px] shrink-0 overflow-hidden rounded-[2px] border border-black/20 shadow-[1px_1px_0_rgba(0,0,0,0.12)]'
-        : 'relative h-[88px] w-[60px] overflow-hidden rounded-r-md rounded-l-sm border border-black/15 shadow-[3px_4px_0_rgba(0,0,0,0.08)]'}
-      style={getNotebookCoverStyle(cover)}
+      className={`panvas-cover-card ${full ? 'panvas-cover-card--full' : 'panvas-cover-card--shelf'} ${top ? 'panvas-cover-card--top' : ''}`}
+      style={artUrl ? { background: tpl?.startColor } : getNotebookCoverStyle(cover)}
     >
-      <span className={`absolute inset-y-0 left-0 bg-black/20 ${mini ? 'w-[2px]' : 'w-1.5'}`} />
-      {!mini && <><span className="absolute inset-x-2 bottom-2 rounded-sm bg-black/25 px-1 py-1 text-center text-[6px] font-semibold uppercase leading-tight tracking-[0.06em] line-clamp-2" style={{ color: getNotebookCoverAccent(cover) }}>{title}</span><span className="absolute right-1.5 top-2 h-8 w-px bg-white/35" /></>}
+      {artUrl && <img src={artUrl} alt="" className="panvas-cover-art-img" draggable={false} />}
+      <span className={full ? 'panvas-cover-crease panvas-cover-crease--full' : 'panvas-cover-crease'} />
+      {resolved.kind === 'image' && <span className="panvas-cover-img-scrim" />}
+      <span
+        className={`panvas-cover-plate ${full ? 'panvas-cover-plate--full' : ''} ${top ? 'panvas-cover-plate--top' : 'panvas-cover-plate--bottom'}`}
+        style={tpl ? { backgroundColor: tpl.titlePlateBg, color: tpl.titlePlateText, borderColor: tpl.titleRuleColor } : undefined}
+      >
+        {full && tpl?.subtitleTag && <span className="panvas-cover-tag panvas-cover-tag--full" style={{ color: tpl.accent }}>{tpl.subtitleTag}</span>}
+        <span className={`line-clamp-2 ${full ? 'panvas-cover-title panvas-cover-title--full' : 'panvas-cover-title'}`}>{title}</span>
+      </span>
     </span>
   );
 }

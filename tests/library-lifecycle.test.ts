@@ -173,8 +173,9 @@ test('workspace store actions persist through repository adapters and survive a 
     root: process.cwd(),
     appType: 'custom',
     logLevel: 'silent',
+    optimizeDeps: { noDiscovery: true },
     resolve: { alias: { '@': path.resolve(process.cwd(), 'src') } },
-    server: { middlewareMode: true },
+    server: { middlewareMode: true, watch: null, ws: false, hmr: false },
   });
 
   const originalNow = Date.now;

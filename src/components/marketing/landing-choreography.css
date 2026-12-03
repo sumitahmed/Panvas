@@ -56,9 +56,9 @@
 .pl-hero-depth { border-radius: 5px; background: #e7e4dc; border: 1px solid #faf9f5; box-shadow: 0 35px 70px -30px #29374565; }
 .pl-hero-caption { color: #77766e; }
 
-/* Notebook: a held composition, not an entrance. The scroll turns template → cover. */
-.pl-notebooks { min-height: 210vh; padding-block: 80px; }
-.pl-notebooks-grid { position: sticky; top: 85px; min-height: calc(100vh - 160px); grid-template-columns: .72fr 1.5fr; gap: 7%; }
+/* Notebook: crisp tight framing without giant scroll voids. */
+.pl-notebooks { min-height: 0; padding-block: clamp(84px, 8vw, 128px); }
+.pl-notebooks-grid { position: static; min-height: 0; grid-template-columns: .72fr 1.5fr; gap: 7%; }
 .pl-notebook-art { transform-origin: 55% 50%; }
 .pl-scene-readout { display: flex; justify-content: space-between; position: relative; gap: 15px; padding: 12px 0 18px; margin-bottom: 15px; border-bottom: 1px solid #c3c9c9; color: #567387; font: 9px/1.4 ui-monospace,Consolas,monospace; }
 .pl-scene-readout i { position: absolute; bottom: -1px; left: 0; width: 100%; height: 2px; background: #345fba; transform-origin: left; }
@@ -68,24 +68,24 @@
 @keyframes pl-hierarchy-travel { to { background-position: -220% 0; } }
 
 /* Ink is a large, off-centre product moment; export crosses its own page. */
-.pl-ink { padding-top: 120px; padding-bottom: 140px; }
-.pl-ink-heading { align-items: end; margin-bottom: 65px; }
+.pl-ink { padding-top: clamp(76px, 7.5vw, 114px); padding-bottom: clamp(84px, 8vw, 124px); }
+.pl-ink-heading { align-items: end; margin-bottom: 52px; }
 .pl-ink-heading h2 { font-size: clamp(65px,7.7vw,116px); line-height: .96; }
 .pl-ink-story { width: 92%; margin-left: auto; }
 .pl-capture-ink { max-width: none; }
 .pl-capture-ink .pl-capture-frame { padding: 0; border: 0; background: transparent; box-shadow: 0 30px 50px -35px #2b3d4b70; }
 .pl-capture-ink .pl-capture-controls { justify-content: flex-start; }
 .pl-ink-narrative { padding-bottom: 12px; }
-.pl-pdf { padding-block: 140px; }
+.pl-pdf { padding-block: clamp(84px, 8vw, 124px); }
 .pl-pdf-grid { grid-template-columns: .65fr 1.4fr; gap: 10%; }
 .pl-pdf-stage { min-height: 550px; }
 .pl-pdf-paper { width: 76%; }
 .pl-pdf-export { width: 67%; right: -1%; top: 33%; }
 .pl-pdf-paper, .pl-pdf-export { transition: opacity 200ms ease; }
 
-/* Spatial canvas: real screenshot planes, with a complete DOM fallback. */
-.pl-canvas { min-height: 225vh; padding-block: 80px; }
-.pl-canvas > .pl-section-inner { position: sticky; top: 90px; }
+/* Spatial canvas: real screenshot planes, with a complete DOM fallback and tight rhythm. */
+.pl-canvas { min-height: 0; padding-block: clamp(84px, 8vw, 128px); }
+.pl-canvas > .pl-section-inner { position: static; }
 .pl-canvas-heading { margin-bottom: 5px; }
 .pl-canvas-heading h2 { font-size: clamp(50px,5.4vw,82px); }
 .pl-canvas-assembly { min-height: 0; height: clamp(430px,60vh,610px); padding-bottom: 75px; }

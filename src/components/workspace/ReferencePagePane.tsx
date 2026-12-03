@@ -6,6 +6,7 @@ import { InactivePagePreview } from '@/components/notebook/InactivePagePreview';
 import { PdfPageRenderer } from '@/components/pdf/PdfPageRenderer';
 import { usePdfDocument } from '@/hooks/usePdfDocument';
 import { normalizePdfPageState } from '@/services/pdf/pdfPageState';
+import { resolvePageDimensions, resolvePageProperties } from '@/lib/pageProperties';
 import type { NotebookPage, PdfPageRotation } from '@/types/notebook';
 
 /**
@@ -77,13 +78,15 @@ export function ReferencePagePane() {
     return <div className="flex h-full items-center justify-center bg-panvas-bg-secondary text-sm text-panvas-text-tertiary">Choose another page as a reference.</div>;
   }
 
+  const pageDims = resolvePageDimensions(resolvePageProperties(notebook, selected));
+
   return (
     <section className="relative flex h-full min-h-0 flex-col overflow-hidden bg-panvas-bg-secondary" aria-label={`Reference: ${selected.title}`}>
       <header className="flex h-10 shrink-0 items-center justify-between border-b border-panvas-border-subtle bg-panvas-bg-primary px-3">
         <div className="min-w-0"><div className="truncate text-xs font-medium text-panvas-text-primary">{selected.title}</div><div className="truncate text-2xs text-panvas-text-tertiary">{notebook.name} · Read-only reference</div></div>
         <div className="flex items-center gap-1">
           <button type="button" onClick={() => setZoom(value => Math.max(0.35, value - 0.1))} className="flex h-7 w-7 items-center justify-center rounded-md hover:bg-panvas-bg-hover" title="Zoom out reference" aria-label="Zoom out reference"><Minus size={13} /></button>
-          <span className="w-10 text-center text-2xs text-panvas-text-secondary">{Math.round(zoom * 100)}%</span>
+          <span className="w-10 text-center text-2xs text-panvas-text-secondary font-mono tabular-nums">{Math.round(zoom * 100)}%</span>
           <button type="button" onClick={() => setZoom(value => Math.min(1.5, value + 0.1))} className="flex h-7 w-7 items-center justify-center rounded-md hover:bg-panvas-bg-hover" title="Zoom in reference" aria-label="Zoom in reference"><Plus size={13} /></button>
         </div>
       </header>
@@ -91,8 +94,8 @@ export function ReferencePagePane() {
         {selected.type === 'pdf' ? (
           <PdfReferencePreview page={selected} zoom={zoom} />
         ) : (
-          <div className="mx-auto origin-top" style={{ width: 794, height: 1123, transform: `scale(${zoom})`, transformOrigin: 'top center', marginBottom: 1123 * (zoom - 1) }}>
-            <InactivePagePreview workspaceId={workspace.id} notebookId={notebook.id} notebook={notebook} page={selected} width={794} height={1123} scale={1} pageNumberText="Reference" />
+          <div className="mx-auto origin-top" style={{ width: pageDims.width, height: pageDims.height, transform: `scale(${zoom})`, transformOrigin: 'top center', marginBottom: pageDims.height * (zoom - 1) }}>
+            <InactivePagePreview workspaceId={workspace.id} notebookId={notebook.id} notebook={notebook} page={selected} width={pageDims.width} height={pageDims.height} scale={1} pageNumberText="Reference" />
           </div>
         )}
       </div>

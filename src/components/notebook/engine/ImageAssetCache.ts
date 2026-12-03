@@ -4,8 +4,8 @@ export type MipTier = 128 | 256 | 512 | 1024 | 2048 | 'original';
 export type ImageLoadPriority = 'visible' | 'prefetch';
 
 const NUMERIC_TIERS: readonly (128 | 256 | 512 | 1024 | 2048)[] = [128, 256, 512, 1024, 2048];
-const DESKTOP_BUDGET_BYTES = 192 * 1024 * 1024;
-const MOBILE_BUDGET_BYTES = 96 * 1024 * 1024;
+const DESKTOP_BUDGET_BYTES = 96 * 1024 * 1024;
+const MOBILE_BUDGET_BYTES = 32 * 1024 * 1024;
 const DEFAULT_MAX_CONCURRENT = 4;
 
 export interface ImageAssetRecord {
@@ -66,7 +66,15 @@ interface QueuedJob {
 }
 
 function resolveDefaultBudgetBytes(): number {
-  if (typeof navigator !== 'undefined' && /Mobi|Android/i.test(navigator.userAgent)) {
+  if (typeof navigator !== 'undefined') {
+    const mem = (navigator as { deviceMemory?: number }).deviceMemory;
+    if ((typeof mem === 'number' && Number.isFinite(mem) && mem <= 4)
+      || /Mobi|Android|iPad|iPhone/i.test(navigator.userAgent)) {
+      return MOBILE_BUDGET_BYTES;
+    }
+  }
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    && window.matchMedia('(pointer: coarse)').matches) {
     return MOBILE_BUDGET_BYTES;
   }
   return DESKTOP_BUDGET_BYTES;
@@ -858,6 +866,11 @@ export class ImageAssetCache {
 
         const effectiveTier = this.resolveEffectiveTier(desiredTier, entry.naturalWidth, entry.naturalHeight);
         const decoded = await this.decodeTierFromBlob(fileId, entry, effectiveTier, startVersion);
+        if (decoded && effectiveTier === 'original') {
+          // Once full-resolution original is decoded, no higher mip promotion
+          // is needed; drop the raw compressed Blob to avoid double retention.
+          entry.blob = undefined;
+        }
         if (decoded && desiredTier !== effectiveTier) {
           this.firePromotionCallbacks(fileId, desiredTier);
         } else if (!decoded) {
@@ -906,6 +919,17 @@ export class ImageAssetCache {
       this.deleteMip(entry, tier);
     }
     entry.blob = undefined;
+  }
+
+  /** Release all cached entries and close every owned ImageBitmap. */
+  dispose(): void {
+    for (const fileId of [...this.entries.keys()]) {
+      this.evictFile(fileId);
+    }
+    this.scopePins.clear();
+    this.promotionCallbacks.clear();
+    this.queue.length = 0;
+    this.totalBytes = 0;
   }
 
   private evictIfNeeded(): void {

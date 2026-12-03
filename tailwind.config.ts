@@ -1,8 +1,22 @@
+import path from 'node:path';
+import { existsSync } from 'node:fs';
+
+const rawAiModulePath =
+  process.env.VITE_ENABLE_PANVAS_AI === 'true' && process.env.PANVAS_AI_MODULE_PATH
+    ? process.env.PANVAS_AI_MODULE_PATH
+    : '';
+const resolvedAiModulePath = rawAiModulePath ? path.resolve(process.cwd(), rawAiModulePath) : '';
+const aiContentGlobs =
+  resolvedAiModulePath && existsSync(resolvedAiModulePath)
+    ? [path.resolve(process.cwd(), rawAiModulePath, '**/*.{js,ts,jsx,tsx}').replaceAll('\\', '/')]
+    : [];
+
 /** @type {import('tailwindcss').Config} */
 export default {
   content: [
     "./index.html",
     "./src/**/*.{js,ts,jsx,tsx}",
+    ...aiContentGlobs,
   ],
   darkMode: 'class',
   theme: {

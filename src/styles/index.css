@@ -311,9 +311,8 @@
   .panvas-floating-surface {
     border: 1px solid rgb(var(--border-strong));
     border-radius: var(--radius-floating);
-    background: rgb(var(--bg-elevated) / 0.96);
+    background: rgb(var(--bg-elevated) / 0.98);
     box-shadow: var(--shadow-floating);
-    backdrop-filter: blur(16px);
   }
 
   .panvas-icon-control {
@@ -660,6 +659,100 @@
   line-height: inherit;
 }
 
+/* Imported OneNote outlines preserve OneNote's compact single-spaced vertical rhythm
+   so text boxes match their exact OneNote height and never collide with ink below. */
+.panvas-onenote-text,
+.panvas-onenote-text .ProseMirror {
+  font-size: 14.5px;
+  line-height: 1.24;
+  padding: 0 2px;
+}
+
+.panvas-onenote-text p {
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+  line-height: 1.24;
+  min-height: 1.15em;
+}
+
+.panvas-onenote-text p:empty,
+.panvas-onenote-text p:has(> br:only-child) {
+  min-height: 0.45em;
+  height: 0.45em;
+  line-height: 0.45em;
+}
+
+.panvas-onenote-text h1,
+.panvas-onenote-text h2,
+.panvas-onenote-text h3,
+.panvas-onenote-text h4,
+.panvas-onenote-text h5,
+.panvas-onenote-text h6 {
+  margin-top: 0.15em !important;
+  margin-bottom: 0.15em !important;
+  line-height: 1.2;
+}
+
+.panvas-onenote-text ul,
+.panvas-onenote-text ol {
+  margin-top: 0.15em !important;
+  margin-bottom: 0.15em !important;
+  padding-left: 1.35em !important;
+}
+
+.panvas-onenote-text li,
+.panvas-onenote-text li > p {
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+  line-height: 1.24;
+}
+
+.panvas-onenote-text code::before,
+.panvas-onenote-text code::after {
+  content: none !important;
+}
+
+.panvas-onenote-text code:not(pre code) {
+  padding: 0.04rem 0.22rem;
+  font-size: 0.92em;
+  border-width: 0;
+  background-color: rgba(var(--bg-secondary), 0.7);
+}
+
+.panvas-onenote-text .panvas-code-block {
+  margin: 0.2em 0 !important;
+}
+
+.panvas-onenote-text .panvas-code-controls {
+  min-height: 22px;
+  padding: 1px 8px;
+  font-size: 10px;
+  line-height: 18px;
+}
+
+.panvas-onenote-text pre {
+  margin: 0 !important;
+  padding: 0.5rem 0.65rem !important;
+  line-height: 1.32 !important;
+  border-radius: 0 0 0.45rem 0.45rem !important;
+}
+
+.panvas-onenote-text pre code {
+  font-size: 12.5px !important;
+  line-height: 1.32 !important;
+}
+
+.panvas-onenote-text table {
+  margin: 0.25rem 0 !important;
+  font-size: 12.5px;
+  line-height: 1.25;
+}
+
+.panvas-onenote-text th,
+.panvas-onenote-text td {
+  padding: 0.25rem 0.45rem !important;
+}
+
 .ProseMirror strong {
   /* Tailwind Typography assigns `.prose strong` its own foreground color.
      TipTap's bold mark must inherit the surrounding textStyle color instead. */
@@ -957,9 +1050,8 @@
 
 .panvas-topbar {
   height: 3.25rem;
-  background: rgb(var(--bg-primary) / 0.94);
+  background: rgb(var(--bg-primary) / 0.98);
   border-color: rgb(var(--border-subtle));
-  backdrop-filter: blur(18px);
 }
 
 .panvas-document-tabs {
@@ -1238,6 +1330,9 @@
 .theme-ink .panvas-ink-palette {
   filter: saturate(0.5);
 }
+.theme-ink .panvas-tool-ink-bar {
+  filter: var(--content-filter);
+}
 
 /* Black/graphite tool symbols use a legible dark-theme foreground. The quick
    color swatches continue to show the configured ink, which is never changed. */
@@ -1312,9 +1407,13 @@
    The document alone scales; UI remains at native touch size. */
 .panvas-mobile-document-header {
   display: flex; align-items: center; gap: 4px; flex-shrink: 0;
+  flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none;
   min-height: 44px; padding: 0 8px; z-index: 40;
   color: rgb(var(--text-primary)); background: rgb(var(--bg-primary));
   border-bottom: 1px solid rgb(var(--border-subtle));
+}
+.panvas-mobile-document-header::-webkit-scrollbar {
+  display: none;
 }
 /* Formatting belongs to the notebook chrome, never the selected text. Reserving
    the toolbar region keeps the paper below it; the mobile dock already reserves
@@ -1323,12 +1422,21 @@
   flex-direction: column; align-items: center; gap: 6px;
 }
 .panvas-notebook-workspace:has(> .panvas-notebook-chrome .panvas-text-formatting-strip),
-.panvas-notebook-workspace:has(> .panvas-fullscreen-toolbar-host .panvas-text-formatting-strip) {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto minmax(0, 1fr);
+.panvas-notebook-workspace:has(> .panvas-fullscreen-toolbar-host .panvas-text-formatting-strip),
+.panvas-notebook-workspace:has(> .panvas-notebook-chrome--two-tier) {
+  display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr);
+}
+.panvas-notebook-workspace:has(> .panvas-notebook-chrome .panvas-text-formatting-strip):has(> .panvas-properties-panel),
+.panvas-notebook-workspace:has(> .panvas-fullscreen-toolbar-host .panvas-text-formatting-strip):has(> .panvas-properties-panel),
+.panvas-notebook-workspace:has(> .panvas-notebook-chrome--two-tier):has(> .panvas-properties-panel) {
+  grid-template-columns: minmax(0, 1fr) auto;
 }
 .panvas-notebook-workspace:has(> .panvas-notebook-chrome .panvas-text-formatting-strip) > .notebook-viewport,
-.panvas-notebook-workspace:has(> .panvas-fullscreen-toolbar-host .panvas-text-formatting-strip) > .notebook-viewport { grid-column: 1; grid-row: 2; }
-.panvas-notebook-workspace:has(.panvas-text-formatting-strip) > .panvas-properties-panel { grid-column: 2; grid-row: 1 / span 2; }
+.panvas-notebook-workspace:has(> .panvas-fullscreen-toolbar-host .panvas-text-formatting-strip) > .notebook-viewport,
+.panvas-notebook-workspace:has(> .panvas-notebook-chrome--two-tier) > .notebook-viewport { grid-column: 1; grid-row: 2; }
+.panvas-notebook-workspace:has(.panvas-text-formatting-strip) > .panvas-properties-panel,
+.panvas-notebook-workspace:has(> .panvas-notebook-chrome--two-tier) > .panvas-properties-panel { grid-column: 2; grid-row: 1 / span 2; }
+.panvas-notebook-chrome--two-tier { grid-column: 1; grid-row: 1; }
 .panvas-text-formatting-strip > button { width: 34px; height: 36px; min-height: 36px; border-radius: 8px; }
 .panvas-notebook-chrome:has(.panvas-text-formatting-strip) {
   position: relative; inset: auto; flex-shrink: 0;
@@ -1340,6 +1448,7 @@
 }
 .panvas-transparent-swatch { border: 1px solid rgb(var(--border-default)); background: linear-gradient(135deg, transparent 40%, currentColor 45%, currentColor 55%, transparent 60%); }
 .panvas-mobile-document-header button { min-height: 44px; }
+.panvas-mobile-document-header .panvas-mode-segmented button { min-height: 32px; }
 .panvas-app-shell[data-touch-input='true'] {
   height: var(--panvas-visual-height, 100dvh);
 }
@@ -1349,12 +1458,47 @@
    clearance with padding instead. */
 .panvas-mobile-tool-dock {
   position: absolute; left: 0; right: 0; bottom: 0; z-index: 40;
-  padding: 4px 4px max(4px, env(safe-area-inset-bottom));
+  padding: 6px max(4px, env(safe-area-inset-right)) max(0.5rem, env(safe-area-inset-bottom)) max(4px, env(safe-area-inset-left));
   border-top: 1px solid rgb(var(--border-default));
   background: rgb(var(--bg-elevated));
-  padding-left: max(4px, env(safe-area-inset-left));
-  padding-right: max(4px, env(safe-area-inset-right));
   transition: transform 0.24s ease, opacity 0.24s ease;
+}
+.panvas-mobile-tool-dock .panvas-floating-toolbar {
+  flex-direction: column-reverse;
+  align-items: center;
+  gap: 6px;
+}
+.panvas-mobile-tool-dock .panvas-writing-preset-host {
+  position: static;
+  left: auto;
+  top: auto;
+  transform: none;
+  margin-top: 0;
+  max-width: calc(100vw - 1rem);
+}
+.panvas-toolbar-swatch,
+.panvas-color-swatch {
+  aspect-ratio: 1 / 1;
+  flex-shrink: 0;
+  border-radius: 9999px;
+  padding: 0;
+}
+.panvas-writing-preset-strip {
+  min-height: 40px;
+}
+.panvas-writing-preset-strip .panvas-toolbar-swatch {
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+}
+@media (pointer: coarse), (max-width: 1023px) {
+  :is(.panvas-mobile-sheet, .panvas-properties-panel, .panvas-utility-panel) :is(.panvas-toolbar-swatch, .panvas-color-swatch) {
+    width: 40px;
+    height: 40px;
+    min-width: 40px;
+    min-height: 40px;
+  }
 }
 .panvas-mobile-tool-dock[data-dock-hidden='true'] {
   transform: translateY(110%);
@@ -1383,11 +1527,31 @@
 .panvas-mobile-docked .panvas-pdf-docked-viewport {
   padding-bottom: var(--panvas-tool-dock-height, 76px);
 }
+@keyframes panvasPopoverEnter {
+  from { opacity: 0; transform: scale(0.96); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes panvasSheetEnter {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
 .panvas-anchored-overlay {
   --panvas-overlay-safe-top: env(safe-area-inset-top, 0px);
   --panvas-overlay-safe-bottom: env(safe-area-inset-bottom, 0px);
   --panvas-overlay-safe-left: env(safe-area-inset-left, 0px);
   --panvas-overlay-safe-right: env(safe-area-inset-right, 0px);
+}
+.panvas-anchored-overlay[data-overlay-mode='popover'] {
+  transform-origin: top right;
+  animation: panvasPopoverEnter 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+.panvas-anchored-overlay[data-overlay-mode='sheet'] {
+  animation: panvasSheetEnter 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .panvas-anchored-overlay[data-overlay-mode] {
+    animation: none;
+  }
 }
 .panvas-anchored-overlay > * { max-width: 100%; min-width: 0; }
 .panvas-more-menu { max-height: inherit; overflow-y: auto; overscroll-behavior: contain; }
@@ -1396,7 +1560,14 @@
   .panvas-more-menu > .bg-panvas-border-subtle { margin-block: 0; }
   .panvas-more-menu .panvas-icon-control,
   .panvas-utility-menu .panvas-icon-control { min-height: 40px; min-width: 40px; }
-  .panvas-utility-panel button { min-height: 40px; }
+  .panvas-utility-panel button:not(.panvas-color-swatch):not(.panvas-toolbar-swatch) { min-height: 40px; }
+  .panvas-local-mode-prompt {
+    bottom: calc(var(--panvas-tool-dock-height, 0px) + 12px);
+  }
+}
+html[data-panvas-compact-touch='true'] .panvas-local-mode-prompt,
+.panvas-app-shell[data-touch-input='true'] ~ .panvas-local-mode-prompt {
+  bottom: calc(var(--panvas-tool-dock-height, 0px) + 12px);
 }
 .panvas-compact-toolbar { width: 100%; max-width: 100%; gap: 0; padding-inline: 4px; }
 .panvas-compact-toolbar > button { min-width: 0; max-width: 44px; flex: 1 1 0; }
@@ -1417,22 +1588,31 @@
   background: rgb(var(--bg-elevated));
 }
 .panvas-sheet-close {
-  display: block; margin-left: auto; padding: 10px 16px; min-height: 44px;
-  color: rgb(var(--text-primary)); font-size: 14px; font-weight: 600;
+  display: inline-flex; align-items: center; justify-content: center;
+  margin-left: auto; min-height: 32px; padding: 4px 10px; border-radius: 0.5rem;
+  color: rgb(var(--text-primary)); font-size: 12px; font-weight: 600;
+  transition: background-color var(--motion-fast) ease, transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+.panvas-sheet-close:hover {
+  background: rgb(var(--bg-hover));
+}
+.panvas-sheet-close:active {
+  transform: scale(0.97);
 }
 @media (max-width: 599px) {
   .panvas-app-shell { height: var(--panvas-visual-height, 100dvh); max-width: 100%; }
   .panvas-topbar { height: 48px; padding-inline: 8px; }
   .panvas-topbar button { min-height: 44px; min-width: 40px; }
   .panvas-document-tabs { display: none; }
-  .panvas-mobile-tool-dock .panvas-toolbar-surface {
+  .panvas-utility-menu .panvas-icon-control { min-height: 44px; min-width: 44px; }
+  .panvas-mobile-tool-dock .panvas-compact-toolbar.panvas-toolbar-surface {
     width: 100%; justify-content: space-between; padding: 0; gap: 0;
     border: 0; border-radius: 0; background: transparent; box-shadow: none;
   }
-  .panvas-mobile-tool-dock .panvas-toolbar-surface > button {
+  .panvas-mobile-tool-dock .panvas-compact-toolbar.panvas-toolbar-surface > button {
     height: 44px; width: 44px; min-width: 0; flex: 1 1 0;
   }
-  .panvas-mobile-tool-dock .panvas-floating-toolbar > .absolute {
+  .panvas-mobile-tool-dock .panvas-floating-toolbar > .absolute:not(.panvas-writing-preset-host) {
     top: auto; bottom: calc(100% + 8px); margin-top: 0;
     max-width: calc(100vw - 16px); white-space: normal;
   }
@@ -1450,16 +1630,18 @@
     border-radius: 16px 16px 0 0; border: 1px solid rgb(var(--border-default));
     background: rgb(var(--bg-elevated)); box-shadow: 0 -8px 32px #0002; z-index: 100;
   }
-  /* The close button stays pinned; the content cell flexes into the remaining
+  /* The sheet header stays pinned; the content cell flexes into the remaining
      height so long menus scroll inside the sheet and their layout rect stays
      inside the viewport instead of overflowing behind the tool dock. */
+  .panvas-mobile-sheet > .panvas-sheet-header,
   .panvas-mobile-sheet > .panvas-sheet-close { flex-shrink: 0; }
-  .panvas-mobile-sheet > :not(.panvas-sheet-close) {
+  .panvas-mobile-sheet > :not(.panvas-sheet-header):not(.panvas-sheet-close) {
     flex: 1 1 auto; min-height: 0;
     width: 100%; max-width: 100%; min-width: 0; max-height: none;
   }
-  .panvas-mobile-sheet button, .panvas-properties-panel button,
-  .panvas-view-inspector button { min-height: 40px; }
+  .panvas-mobile-sheet button:not(.panvas-toolbar-swatch):not(.panvas-color-swatch):not(.panvas-sheet-close),
+  .panvas-properties-panel button:not(.panvas-toolbar-swatch):not(.panvas-color-swatch),
+  .panvas-view-inspector button:not(.panvas-toolbar-swatch):not(.panvas-color-swatch) { min-height: 40px; }
   .panvas-mobile-sheet select, .panvas-mobile-sheet input:not([type='range']),
   .panvas-properties-panel select { min-height: 40px; }
   .panvas-app-shell :is(.panvas-properties-panel, .panvas-view-inspector) {
@@ -1487,14 +1669,25 @@
   }
   /* Landscape phones and small touch tablets share the phone dock contract:
      a flat full-width touch row instead of the desktop floating pill. */
-  html[data-panvas-compact-touch='true'] .panvas-mobile-tool-dock .panvas-toolbar-surface {
+  html[data-panvas-compact-touch='true'] .panvas-mobile-tool-dock .panvas-compact-toolbar.panvas-toolbar-surface {
     width: 100%; justify-content: space-between; padding: 0; gap: 0;
     border: 0; border-radius: 0; background: transparent; box-shadow: none;
   }
-  html[data-panvas-compact-touch='true'] .panvas-mobile-tool-dock .panvas-toolbar-surface > button {
+  html[data-panvas-compact-touch='true'] .panvas-mobile-tool-dock .panvas-compact-toolbar.panvas-toolbar-surface > button {
     height: 44px; width: 44px; min-width: 0; flex: 1 1 0;
   }
-  html[data-panvas-compact-touch='true'] .panvas-mobile-tool-dock .panvas-floating-toolbar > .absolute {
+
+  /* Tablet portrait docks (>= 640px) use the desktop/tablet order (Undo/Redo first)
+     and center cleanly inside the dock without pill double-borders or button stretch. */
+  html[data-panvas-compact-touch='true'] .panvas-mobile-tool-dock .panvas-tablet-dock-toolbar.panvas-toolbar-surface {
+    width: fit-content; max-width: 100%; justify-content: center; overflow-x: auto;
+    border: 0; border-radius: 0; background: transparent; box-shadow: none;
+    padding: 0; gap: 0.25rem;
+  }
+  html[data-panvas-compact-touch='true'] .panvas-mobile-tool-dock .panvas-tablet-dock-toolbar.panvas-toolbar-surface > button {
+    height: 42px; width: 42px; flex-shrink: 0;
+  }
+  html[data-panvas-compact-touch='true'] .panvas-mobile-tool-dock .panvas-floating-toolbar > .absolute:not(.panvas-writing-preset-host) {
     top: auto; bottom: calc(100% + 8px); margin-top: 0;
     max-width: calc(100vw - 16px); white-space: normal;
   }
@@ -1511,19 +1704,19 @@
     border-radius: 16px 16px 0 0; border: 1px solid rgb(var(--border-default));
     background: rgb(var(--bg-elevated)); box-shadow: 0 -8px 32px #0002; z-index: 100;
   }
+  html[data-panvas-compact-touch='true'] .panvas-mobile-sheet > .panvas-sheet-header,
   html[data-panvas-compact-touch='true'] .panvas-mobile-sheet > .panvas-sheet-close { flex-shrink: 0; }
-  html[data-panvas-compact-touch='true'] .panvas-mobile-sheet > :not(.panvas-sheet-close) {
+  html[data-panvas-compact-touch='true'] .panvas-mobile-sheet > :not(.panvas-sheet-header):not(.panvas-sheet-close) {
     flex: 1 1 auto; min-height: 0;
     width: 100%; max-width: 100%; min-width: 0; max-height: none;
   }
-  html[data-panvas-compact-touch='true'] .panvas-mobile-sheet button { min-height: 40px; }
+  html[data-panvas-compact-touch='true'] .panvas-mobile-sheet button:not(.panvas-toolbar-swatch):not(.panvas-color-swatch):not(.panvas-sheet-close) { min-height: 40px; }
   .panvas-notebook-chrome {
     position: relative; inset: auto; flex-shrink: 0; padding: 8px; gap: 8px;
     min-height: 76px; background: rgb(var(--bg-primary));
     border-bottom: 1px solid rgb(var(--border-subtle));
   }
   .panvas-notebook-chrome > div:first-child:not(:last-child) { max-width: none; }
-  .panvas-notebook-chrome .panvas-writing-preset-host { display: none; }
 }
 @media (max-width: 599px) {
   .panvas-overlay[aria-label='Image controls'], .panvas-overlay[aria-label='Line style'] {
@@ -1531,7 +1724,7 @@
     width: calc(100% - 16px); height: auto; min-height: 48px;
     max-width: calc(100% - 16px); flex-wrap: wrap; justify-content: center;
   }
-  .panvas-local-mode-prompt { right: 8px; max-width: calc(100vw - 16px); }
+  .panvas-local-mode-prompt { right: 0.5rem; max-width: calc(100vw - 1rem); bottom: calc(var(--panvas-tool-dock-height, 0px) + 12px); }
   .panvas-canvas-toolbar {
     top: auto; bottom: 0; left: 0; right: 0; max-width: 100%;
     transform: none; animation: none;
@@ -1626,4 +1819,19 @@
 .panvas-stylus-canvas-active,
 .panvas-stylus-canvas-active canvas {
   cursor: none !important;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes panvasAiTriggerWiggle {
+    0%, 86%, 100% { transform: rotate(0deg); }
+    89% { transform: rotate(-7deg); }
+    92% { transform: rotate(7deg); }
+    95% { transform: rotate(-4deg); }
+    98% { transform: rotate(2deg); }
+  }
+
+  .panvas-ai-trigger-icon {
+    transform-origin: center;
+    animation: panvasAiTriggerWiggle 6s ease-in-out infinite;
+  }
 }

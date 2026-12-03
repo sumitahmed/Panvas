@@ -1,7 +1,8 @@
 export interface SupabaseEnvironment {
   cloudEnabled: boolean;
   url: string;
-  anonKey: string;
+  publishableKey?: string;
+  anonKey?: string;
 }
 
 export interface SupabaseConfiguration {
@@ -20,13 +21,21 @@ export function normalizeSupabaseUrl(rawUrl: string): string {
 
 export function resolveSupabaseConfiguration(environment: SupabaseEnvironment): SupabaseConfiguration {
   const url = normalizeSupabaseUrl(environment.url);
-  const anonKey = environment.anonKey.trim();
+  const anonKey = (environment.publishableKey?.trim() || environment.anonKey?.trim() || '');
 
   if (!environment.cloudEnabled) {
     return { enabled: false, url, anonKey, error: 'Cloud sync is disabled; Panvas is running local-only.' };
   }
+  if (anonKey.startsWith('sb_secret_')) {
+    return {
+      enabled: false,
+      url,
+      anonKey: '',
+      error: 'Secret Supabase keys must not be exposed in client VITE_ environment variables.',
+    };
+  }
   if (!url || !anonKey) {
-    return { enabled: false, url, anonKey, error: 'Supabase URL and anon key are required for cloud sync.' };
+    return { enabled: false, url, anonKey, error: 'Supabase URL and publishable/anon key are required for cloud sync.' };
   }
 
   try {

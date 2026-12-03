@@ -15,10 +15,46 @@ export type ViewportChangeListener = (state: Readonly<ViewportState>) => void;
 
 export const MAX_CANVAS_DIMENSION = 8192;
 export const MAX_ACTIVE_CANVAS_PIXELS = 28_000_000;
+export const MAX_MOBILE_ACTIVE_CANVAS_PIXELS = 8_000_000;
+export const MAX_LOW_RAM_ACTIVE_CANVAS_PIXELS = 6_000_000;
 export const MAX_INACTIVE_PAGE_RENDER_ZOOM = 1.25;
+export const MAX_MOBILE_RASTER_DPR = 2;
 const RENDER_WINDOW_OVERSCAN_RATIO = 0.45;
 const RENDER_WINDOW_EDGE_MARGIN_RATIO = 0.15;
 const RENDER_WINDOW_STEP_RATIO = 0.20;
+
+export function isLowRamDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const mem = (navigator as { deviceMemory?: number }).deviceMemory;
+  return typeof mem === 'number' && Number.isFinite(mem) && mem <= 4;
+}
+
+export function isTouchOrMobileEnvironment(): boolean {
+  if (typeof navigator !== 'undefined' && (navigator.maxTouchPoints > 0 || /Mobi|Android|iPad|iPhone/i.test(navigator.userAgent))) {
+    return true;
+  }
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    return window.matchMedia('(pointer: coarse)').matches || window.matchMedia('(any-pointer: coarse)').matches;
+  }
+  return false;
+}
+
+export function resolveDeviceCanvasPixelBudget(maxPixels?: number): number {
+  const baseline = isLowRamDevice()
+    ? MAX_LOW_RAM_ACTIVE_CANVAS_PIXELS
+    : isTouchOrMobileEnvironment()
+      ? MAX_MOBILE_ACTIVE_CANVAS_PIXELS
+      : MAX_ACTIVE_CANVAS_PIXELS;
+  if (typeof maxPixels === 'number' && Number.isFinite(maxPixels) && maxPixels > 0) {
+    return Math.min(maxPixels, baseline);
+  }
+  return baseline;
+}
+
+export function resolveMobileSafeDpr(dpr: number, isCompactOrTouch: boolean, cap = MAX_MOBILE_RASTER_DPR): number {
+  const safeDpr = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
+  return isCompactOrTouch ? Math.min(safeDpr, cap) : safeDpr;
+}
 
 export interface RenderWindowRect {
   left: number;
@@ -261,9 +297,16 @@ export class ViewportManager {
     currentZoomScale: number,
     cssWidth: number,
     cssHeight: number,
-    maxPixels = MAX_ACTIVE_CANVAS_PIXELS,
+    maxPixels?: number,
   ): number {
-    return resolveCanvasBackingScale(this.dpr, currentZoomScale, cssWidth, cssHeight, getBrowserCanvasVisualScale(), maxPixels);
+    return resolveCanvasBackingScale(
+      this.dpr,
+      currentZoomScale,
+      cssWidth,
+      cssHeight,
+      getBrowserCanvasVisualScale(),
+      resolveDeviceCanvasPixelBudget(maxPixels),
+    );
   }
 
   /** Update DPR (e.g., when window moves between monitors). */
@@ -459,12 +502,12 @@ export class ViewportManager {
     cssWidth: number,
     cssHeight: number,
     currentZoomScale = 1,
-    maxPixels = MAX_ACTIVE_CANVAS_PIXELS,
+    maxPixels?: number,
   ): boolean {
     this.updateDevicePixelRatio();
     const backingScale = this.getCanvasBackingScale(currentZoomScale, cssWidth, cssHeight, maxPixels);
-    const targetWidth = Math.max(1, Math.floor(cssWidth * backingScale));
-    const targetHeight = Math.max(1, Math.floor(cssHeight * backingScale));
+    const targetWidth = Math.max(1, Math.min(MAX_CANVAS_DIMENSION, Math.floor(cssWidth * backingScale)));
+    const targetHeight = Math.max(1, Math.min(MAX_CANVAS_DIMENSION, Math.floor(cssHeight * backingScale)));
     const prev = this.canvasBackingSignatures.get(canvas);
     return Boolean(
       prev
@@ -485,19 +528,19 @@ export class ViewportManager {
    * Sets canvas.width/height to CSS dimensions * devicePixelRatio * bounded zoom detail,
    * and scales the context accordingly without reallocating if dimensions are unchanged.
    *
-   * Returns the 2D context.
+   * Returns the 2D context, or null if the 2D context is unavailable.
    */
   configureCanvas(
     canvas: HTMLCanvasElement,
     cssWidth: number,
     cssHeight: number,
     currentZoomScale = 1,
-    maxPixels = MAX_ACTIVE_CANVAS_PIXELS,
-  ): CanvasRenderingContext2D {
+    maxPixels?: number,
+  ): CanvasRenderingContext2D | null {
     this.updateDevicePixelRatio();
     const backingScale = this.getCanvasBackingScale(currentZoomScale, cssWidth, cssHeight, maxPixels);
-    const targetWidth = Math.max(1, Math.floor(cssWidth * backingScale));
-    const targetHeight = Math.max(1, Math.floor(cssHeight * backingScale));
+    const targetWidth = Math.max(1, Math.min(MAX_CANVAS_DIMENSION, Math.floor(cssWidth * backingScale)));
+    const targetHeight = Math.max(1, Math.min(MAX_CANVAS_DIMENSION, Math.floor(cssHeight * backingScale)));
 
     const dimsChanged = canvas.width !== targetWidth || canvas.height !== targetHeight;
     if (dimsChanged) {
@@ -509,7 +552,8 @@ export class ViewportManager {
     if (canvas.style.width !== cssWidthStr) canvas.style.width = cssWidthStr;
     if (canvas.style.height !== cssHeightStr) canvas.style.height = cssHeightStr;
 
-    const ctx = canvas.getContext('2d')!;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
     if (dimsChanged) {
       ctx.scale(backingScale, backingScale);
     } else if (typeof ctx.setTransform === 'function') {

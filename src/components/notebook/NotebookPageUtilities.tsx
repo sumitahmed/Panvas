@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { Bookmark, Download, FileDown, MoreHorizontal, Printer } from 'lucide-react';
+import { Bookmark, Download, FileDown, FileText, MoreHorizontal, Printer } from 'lucide-react';
 import type { NotebookEngine } from './engine/NotebookEngine';
 import { NotebookLayersControl } from './NotebookLayersControl';
 import { NotebookElementsControl } from './NotebookElementsControl';
@@ -9,6 +9,7 @@ import type { PageAudioOwner } from '@/services/audio/audioLifecycle';
 import { OverlayManager } from '@/components/ui/OverlayManager';
 import { useBookmarkStore } from '@/stores/bookmarkStore';
 import { toggleBookmarkWithHistory } from '@/services/bookmarks/bookmarkHistory';
+import { hasProFeature, useProExtensionRegistry } from '@/lib/proExtensionRegistry';
 
 interface NotebookPageUtilitiesProps {
   engine: NotebookEngine;
@@ -43,6 +44,8 @@ export function NotebookPageUtilities({ engine, workspaceId, notebookId, ownerId
   const effectivePageId = pageId || ownerId;
   const effectiveNotebookId = notebookId;
   const effectiveTitle = pageTitle;
+  useProExtensionRegistry();
+  const canExportWord = hasProFeature('word');
 
   const isBookmarked = useBookmarkStore(state => {
     if (!effectiveNotebookId || !effectivePageId) return false;
@@ -111,6 +114,23 @@ export function NotebookPageUtilities({ engine, workspaceId, notebookId, ownerId
         <OverlayManager isOpen={isPdfMenuOpen} onClose={() => setIsPdfMenuOpen(false)} anchorRef={pdfMenuRef} placement="bottom-end">
         <div role="menu" aria-label="Export and print" className="panvas-floating-surface min-w-56 p-1 shadow-xl rounded-xl border border-panvas-border-subtle">
           <button role="menuitem" type="button" onClick={() => { setIsPdfMenuOpen(false); onExportPage(); }} disabled={isExporting} className="panvas-menu-item w-full disabled:opacity-50"><FileDown size={15} />Export Page to PDF</button>
+          {canExportWord && (
+            <button
+              role="menuitem"
+              type="button"
+              onClick={() => {
+                setIsPdfMenuOpen(false);
+                if (!effectivePageId) return;
+                window.dispatchEvent(new CustomEvent('panvas:export-page-docx', {
+                  detail: { pageId: effectivePageId, notebookId: effectiveNotebookId, workspaceId, title: effectiveTitle },
+                }));
+              }}
+              disabled={isExporting || !effectivePageId}
+              className="panvas-menu-item w-full disabled:opacity-50"
+            >
+              <FileText size={15} />Export Page as Word (.docx)
+            </button>
+          )}
           <button role="menuitem" type="button" onClick={() => { setIsPdfMenuOpen(false); onExportNotebook(); }} disabled={isExporting} className="panvas-menu-item w-full disabled:opacity-50"><Download size={15} />Export Notebook to PDF</button>
           {onPrintPage && <button role="menuitem" type="button" onClick={() => { setIsPdfMenuOpen(false); onPrintPage(); }} disabled={isExporting} className="panvas-menu-item w-full disabled:opacity-50"><Printer size={15} />Print Page</button>}
           {onPrintNotebook && <button role="menuitem" type="button" onClick={() => { setIsPdfMenuOpen(false); onPrintNotebook(); }} disabled={isExporting} className="panvas-menu-item w-full disabled:opacity-50"><Printer size={15} />Print Notebook</button>}
@@ -126,9 +146,9 @@ export function NotebookPageUtilities({ engine, workspaceId, notebookId, ownerId
 
   return (
     <div ref={compactMenuRef} className="relative">
-      <button type="button" onClick={() => setIsOpen(value => !value)} className="panvas-page-utilities panvas-icon-control h-11 w-11 rounded-xl focus-ring" title="Page utilities" aria-label="Page utilities" aria-expanded={isOpen}><MoreHorizontal size={17} /></button>
-      <OverlayManager isOpen={isOpen} onClose={() => setIsOpen(false)} anchorRef={compactMenuRef} placement="bottom-start">
-        <div role="menu" aria-label="Page utilities" className="panvas-utility-menu panvas-floating-surface flex flex-wrap items-center p-1.5 shadow-xl rounded-xl border border-panvas-border-subtle">{controls}</div>
+      <button type="button" onClick={() => setIsOpen(value => !value)} className="panvas-page-utilities panvas-icon-control h-10 w-10 max-[599px]:h-11 max-[599px]:w-11 rounded-xl focus-ring active:scale-[0.97]" title="Page utilities" aria-label="Page utilities" aria-expanded={isOpen}><MoreHorizontal size={17} /></button>
+      <OverlayManager isOpen={isOpen} onClose={() => setIsOpen(false)} anchorRef={compactMenuRef} placement="bottom-end">
+        <div role="menu" aria-label="Page utilities" className="panvas-utility-menu panvas-floating-surface w-max flex items-center gap-1 p-1.5 shadow-xl rounded-xl border border-panvas-border-strong max-[599px]:grid max-[599px]:grid-cols-3 max-[599px]:place-items-center max-[599px]:gap-1.5 max-[599px]:p-2 max-[599px]:w-max max-[599px]:max-w-[calc(100vw-1rem)]">{controls}</div>
       </OverlayManager>
     </div>
   );

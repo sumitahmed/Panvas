@@ -3,14 +3,21 @@
 // ============================================
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Minimize2 } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import { useCanvasStore } from '@/stores/canvasStore';
+import { useLayoutStore } from '@/stores/layoutStore';
 import { useWorkspaceStore } from '@/stores/workspaceStore';
 import { useUIStore } from '@/stores/uiStore';
+import { enterPrimaryWorkspaceFullscreen, exitFullscreenSession } from '@/components/workspace/workspaceFullscreenActions';
 import { CanvasOverlay } from './CanvasOverlay';
 import { CanvasToolbar } from './CanvasToolbar';
 import { CanvasLibraryDrawer } from './CanvasLibraryDrawer';
 import { WelcomeScreen as PanvasWelcomeScreen } from './WelcomeScreen';
 import { useAutosave } from '@/hooks/useAutosave';
+import { registerActiveSurface } from '@/ai/activeSurfaceRegistry';
+import { downscaleCanvasToJpeg, truncateSurfaceText } from '@/ai/surfaceSnapshot';
+import { generateId } from '@/lib/utils/id';
 import { UniversalDropRouter } from '@/services/drop/UniversalDropRouter';
 import { canvasRepository } from '@/repositories/CanvasRepository';
 import { useAuthStore } from '@/stores/authStore';
@@ -44,6 +51,11 @@ import {
   type CanvasEditorThemeMode,
 } from '@/services/canvas/canvasSceneState';
 
+const isElectronShell = typeof window !== 'undefined' && Boolean(window.panvas);
+const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPod|iPad/i.test(navigator.userAgent || navigator.platform);
+const isElectronOnWindows = isElectronShell && !isMac;
+const ELECTRON_CAPTION_SAFE_WIDTH = 156;
+
 type LibraryItems = readonly any[];
 type CanvasPointerPayload = {
   pointer: { x: number; y: number; tool: 'pointer' | 'laser' };
@@ -71,7 +83,11 @@ const EXCALIDRAW_UI_OPTIONS = {
 };
 
 export function CanvasView() {
-  const { activeCanvasId, activeWorkspaceId } = useWorkspaceStore();
+  const { activeCanvasId, activeWorkspaceId } = useWorkspaceStore(useShallow(s => ({
+    activeCanvasId: s.activeCanvasId,
+    activeWorkspaceId: s.activeWorkspaceId,
+  })));
+  const activeCanvasTitle = useWorkspaceStore((state) => state.canvasFiles.find((item) => item.id === activeCanvasId)?.name ?? null);
   const {
     currentData,
     loadCanvasData,
@@ -80,7 +96,15 @@ export function CanvasView() {
     customBlocks,
     addBlock,
     updateBlock,
-  } = useCanvasStore();
+  } = useCanvasStore(useShallow(s => ({
+    currentData: s.currentData,
+    loadCanvasData: s.loadCanvasData,
+    setExcalidrawAPI: s.setExcalidrawAPI,
+    excalidrawAPI: s.excalidrawAPI,
+    customBlocks: s.customBlocks,
+    addBlock: s.addBlock,
+    updateBlock: s.updateBlock,
+  })));
 
   // NOTE: the `() =>` wrappers are load-bearing, not stylistic. `useState(fn)` treats a
   // function argument as a LAZY INITIALIZER and calls it during render. `MainMenu` is a
@@ -125,6 +149,183 @@ export function CanvasView() {
     existingElementIds: Set<string>;
   }>({ active: false, points: [], existingElementIds: new Set() });
   const documentBackgroundColorRef = useRef(PANVAS_CANVAS_DEFAULT_BACKGROUND);
+  const triggerAutosaveRef = useRef<((elements: any, appState: any, files: any) => void) | null>(null);
+  const activeSurfaceMetaRef = useRef({
+    workspaceId: activeWorkspaceId ?? null,
+    canvasId: activeCanvasId ?? null,
+    title: activeCanvasTitle,
+  });
+  activeSurfaceMetaRef.current = {
+    workspaceId: activeWorkspaceId ?? null,
+    canvasId: activeCanvasId ?? null,
+    title: activeCanvasTitle,
+  };
+
+  useEffect(() => {
+    if (!activeCanvasId) return;
+    return registerActiveSurface({
+      kind: 'canvas',
+      get workspaceId() { return activeSurfaceMetaRef.current.workspaceId; },
+      get canvasId() { return activeSurfaceMetaRef.current.canvasId; },
+      get title() { return activeSurfaceMetaRef.current.title; },
+      getEngine: () => useCanvasStore.getState().excalidrawAPI,
+      captureSnapshot: async (options) => {
+        const meta = activeSurfaceMetaRef.current;
+        const api = useCanvasStore.getState().excalidrawAPI as any;
+        if (!meta.canvasId || !api) return null;
+
+        const elements = ((api.getSceneElements?.() ?? []) as any[]).filter((el) => el && !el.isDeleted);
+        const byId = new Map<string, any>();
+        for (const el of elements) {
+          if (el.id) byId.set(el.id, el);
+        }
+
+        const frames: string[] = [];
+        const textLines: string[] = [];
+        const typeCounts = new Map<string, number>();
+
+        for (const el of elements) {
+          const kind = String(el.type || 'element');
+          typeCounts.set(kind, (typeCounts.get(kind) ?? 0) + 1);
+          if ((kind === 'frame' || kind === 'magicframe') && typeof el.name === 'string' && el.name.trim()) {
+            frames.push(el.name.trim());
+          } else if (kind === 'text') {
+            const rawText = typeof el.text === 'string' && el.text.trim() ? el.text : (typeof el.originalText === 'string' ? el.originalText : '');
+            const clean = rawText.trim();
+            if (!clean) continue;
+            const container = el.containerId ? byId.get(el.containerId) : null;
+            textLines.push(container?.type ? `[${container.type} label] ${clean}` : clean);
+          }
+        }
+
+        const parts: string[] = [
+          `[Canvas: ${meta.title || 'Untitled Canvas'} · ${elements.length} element${elements.length === 1 ? '' : 's'}]`,
+        ];
+        if (frames.length > 0) parts.push(`[Frames]\n${frames.join('\n')}`);
+        if (textLines.length > 0) parts.push(`[Text & labels]\n${textLines.join('\n')}`);
+        if (typeCounts.size > 0) {
+          const breakdown = [...typeCounts.entries()].map(([k, n]) => `${n} ${k}`).join(', ');
+          parts.push(`[Elements: ${breakdown}]`);
+        }
+
+        let imageSnapshot: ReturnType<typeof downscaleCanvasToJpeg> = null;
+        if (options?.includeImage !== false && ExcalidrawModule && elements.length > 0) {
+          try {
+            const appState = api.getAppState?.() ?? {};
+            const files = api.getFiles?.() ?? {};
+            const maxEdge = options?.maxImageEdgePx ?? 1536;
+            const bg = documentBackgroundColorRef.current || appState.viewBackgroundColor || '#ffffff';
+            if (typeof ExcalidrawModule.exportToCanvas === 'function') {
+              const exported: HTMLCanvasElement = await ExcalidrawModule.exportToCanvas({
+                elements,
+                appState: { ...appState, exportBackground: true, viewBackgroundColor: bg },
+                files,
+                maxWidthOrHeight: maxEdge,
+              });
+              imageSnapshot = downscaleCanvasToJpeg(exported, maxEdge, 0.85, bg);
+            } else if (typeof ExcalidrawModule.exportToBlob === 'function') {
+              const blob: Blob = await ExcalidrawModule.exportToBlob({
+                elements,
+                appState: { ...appState, exportBackground: true, viewBackgroundColor: bg },
+                files,
+                mimeType: 'image/png',
+              });
+              const bitmap = await createImageBitmap(blob);
+              const tmp = document.createElement('canvas');
+              try {
+                tmp.width = bitmap.width;
+                tmp.height = bitmap.height;
+                tmp.getContext('2d')?.drawImage(bitmap, 0, 0);
+                imageSnapshot = downscaleCanvasToJpeg(tmp, maxEdge, 0.85, bg);
+              } finally {
+                bitmap.close();
+                tmp.width = 0;
+                tmp.height = 0;
+              }
+            }
+          } catch {
+            // Keep text outline even if canvas export fails.
+          }
+        }
+
+        const { text } = truncateSurfaceText(parts.join('\n\n'), options?.maxTextChars ?? 24000);
+        return {
+          kind: 'canvas',
+          label: meta.title || 'Canvas',
+          workspaceId: meta.workspaceId,
+          canvasId: meta.canvasId,
+          textContent: text,
+          summary: `Canvas · ${elements.length} element${elements.length === 1 ? '' : 's'}${textLines.length > 0 ? ` · ${textLines.length} text` : ''}`,
+          ...(imageSnapshot ?? {}),
+        };
+      },
+      applyCanvasElements: async (req) => {
+        const meta = activeSurfaceMetaRef.current;
+        const api = useCanvasStore.getState().excalidrawAPI as any;
+        if (!meta.canvasId || !api || typeof api.getSceneElements !== 'function' || typeof api.updateScene !== 'function') {
+          return { ok: false, summary: '', error: 'canvas_not_ready' };
+        }
+        const incoming = Array.isArray(req.elements) ? req.elements.filter((el) => el && typeof el === 'object') : [];
+        if (incoming.length === 0) {
+          return { ok: false, summary: '', error: 'no_elements' };
+        }
+
+        const targetCanvasId = meta.canvasId;
+        const currentElements = ((api.getSceneElements() ?? []) as any[]).filter((el) => el && !el.isDeleted);
+        const addedIds = new Set<string>();
+        const normalized = incoming.map((el) => {
+          const id = typeof el.id === 'string' && el.id.length > 0 ? el.id : generateId('el');
+          addedIds.add(id);
+          return {
+            version: 1,
+            versionNonce: Math.floor(Math.random() * 2_147_483_647),
+            seed: Math.floor(Math.random() * 2_147_483_647),
+            ...el,
+            id,
+            isDeleted: false,
+          };
+        });
+
+        const nextElements = [...currentElements, ...normalized];
+        api.updateScene({
+          elements: nextElements,
+          commitToHistory: true,
+        });
+        triggerAutosaveRef.current?.(
+          api.getSceneElements?.() ?? nextElements,
+          api.getAppState?.() ?? {},
+          api.getFiles?.() ?? {},
+        );
+
+        let undone = false;
+        return {
+          ok: true,
+          summary: req.description || `Added ${normalized.length} element${normalized.length === 1 ? '' : 's'} to ${meta.title || 'canvas'}`,
+          undo: () => {
+            if (undone) return false;
+            const liveApi = useCanvasStore.getState().excalidrawAPI as any;
+            if (activeSurfaceMetaRef.current.canvasId !== targetCanvasId || !liveApi?.getSceneElements || !liveApi?.updateScene) {
+              return false;
+            }
+            undone = true;
+            const remaining = ((liveApi.getSceneElements() ?? []) as any[]).filter(
+              (el) => el && !el.isDeleted && !addedIds.has(el.id),
+            );
+            liveApi.updateScene({
+              elements: remaining,
+              commitToHistory: true,
+            });
+            triggerAutosaveRef.current?.(
+              liveApi.getSceneElements?.() ?? remaining,
+              liveApi.getAppState?.() ?? {},
+              liveApi.getFiles?.() ?? {},
+            );
+            return true;
+          },
+        };
+      },
+    });
+  }, [activeCanvasId]);
 
   useEffect(() => {
     documentBackgroundColorRef.current = resolveCanvasDocumentBackground(currentData?.appState ?? {});
@@ -351,6 +552,7 @@ export function CanvasView() {
   }, [activeWorkspaceId, excalidrawAPI, libraryRecords]);
 
   const { triggerAutosave, saveNow } = useAutosave(activeCanvasId, activeWorkspaceId);
+  triggerAutosaveRef.current = triggerAutosave;
 
   useEffect(() => {
     const updateFullscreen = () => setIsFullscreen(document.fullscreenElement === canvasContainerRef.current?.parentElement);
@@ -419,8 +621,15 @@ export function CanvasView() {
   const handleToggleFullscreen = useCallback(async () => {
     const host = canvasContainerRef.current?.parentElement;
     if (!host) return;
-    if (document.fullscreenElement) await document.exitFullscreen();
-    else await host.requestFullscreen();
+    if (document.fullscreenElement) {
+      exitFullscreenSession();
+      return;
+    }
+    const layout = useLayoutStore.getState();
+    if (layout.paneLayout === 'vertical-split' || layout.paneLayout === 'horizontal-split') {
+      enterPrimaryWorkspaceFullscreen('/app');
+    }
+    await host.requestFullscreen();
   }, []);
 
   const handleToggleDrawToShape = useCallback(() => {
@@ -652,6 +861,25 @@ export function CanvasView() {
       }}
     >
       {/* Custom Panvas Toolbar */}
+      {isFullscreen && (
+        <button
+          type="button"
+          data-testid="canvas-exit-fullscreen-pill"
+          onClick={() => exitFullscreenSession()}
+          aria-label="Exit Fullscreen"
+          title="Exit Fullscreen (Esc)"
+          data-electron-caption-safe-width={ELECTRON_CAPTION_SAFE_WIDTH}
+          style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+          className={`panvas-layer-sheet fixed z-50 inline-flex h-8 max-w-[calc(100vw-1.5rem)] truncate items-center gap-1.5 rounded-full border border-panvas-border-default bg-panvas-bg-elevated/95 px-3 text-xs font-medium text-panvas-text-primary shadow-floating backdrop-blur-md transition-colors hover:bg-panvas-bg-hover active:scale-[0.97] motion-reduce:active:scale-100 focus-ring ${
+            isElectronOnWindows
+              ? 'right-[156px] top-[6px]'
+              : 'right-[max(0.75rem,env(safe-area-inset-right))] top-[max(0.75rem,env(safe-area-inset-top))]'
+          }`}
+        >
+          <Minimize2 size={13} className="shrink-0 text-panvas-text-secondary" aria-hidden="true" />
+          <span className="truncate">Exit Fullscreen</span>
+        </button>
+      )}
       {excalidrawAPI && (
         <CanvasToolbar
           libraryManagerOpen={libraryManagerOpen}

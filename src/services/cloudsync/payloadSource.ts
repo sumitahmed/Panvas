@@ -228,13 +228,23 @@ async function mapBounded<T, R>(
   return result;
 }
 
+interface CachedElectronEntityMeta {
+  entityType: SyncEntityKind;
+  entityId: string;
+  parentId: string | null;
+  hash: string;
+  tombstone: boolean;
+  deletedAt: number | null;
+  ownership?: ScannedSyncEntity['ownership'];
+}
+
 export class LocalSyncPayloadSource implements SyncPayloadSource {
   private readonly scanned = new Map<string, ScannedSyncEntity>();
   private readonly snapshotReader: (slicer?: SyncTimeSlicer) => Promise<BrowserSyncSnapshot>;
   private readonly usesDefaultSnapshotReader: boolean;
   private browserSnapshot: Promise<BrowserSyncSnapshot> | null = null;
   private electronIdbAssetsPromise: Promise<{ pdfs: any[]; media: any[] }> | null = null;
-  private readonly electronEntityCache = new Map<string, { mtimeMs: number; size: number; entities: ScannedSyncEntity[]; assetRefs: AssetReference[] }>();
+  private readonly electronEntityCache = new Map<string, { mtimeMs: number; size: number; entries: CachedElectronEntityMeta[]; assetRefs: AssetReference[] }>();
   private readonly electronAssetDigestCache = new Map<string, { mtimeMs: number; size: number; hash: string }>();
   private cycleActive = false;
   private cacheUserId: string | null = currentBrowserUserId();
@@ -265,8 +275,18 @@ export class LocalSyncPayloadSource implements SyncPayloadSource {
 
   private getElectronIdbAssets(slicer?: SyncTimeSlicer): Promise<{ pdfs: any[]; media: any[] }> {
     const read = async () => {
-      const pdfs = await readTableSliced(db.pdfFiles, slicer);
-      const media = await readTableSliced(db.imageFiles, slicer);
+      // Canonical Electron binaries live on disk. Check counts before touching
+      // IDB rows, and retain only lightweight metadata (never raw binary blobs).
+      const [pdfCount, mediaCount] = await Promise.all([
+        db.pdfFiles.count().catch(() => 0),
+        db.imageFiles.count().catch(() => 0),
+      ]);
+      const pdfs = pdfCount > 0
+        ? (await readTableSliced(db.pdfFiles, slicer)).map(({ id, canvasFileId, fileName, createdAt, userId }: any) => ({ id, canvasFileId, fileName, createdAt, userId }))
+        : [];
+      const media = mediaCount > 0
+        ? (await readTableSliced(db.imageFiles, slicer)).map(({ id, canvasFileId, fileName, mimeType, createdAt, userId }: any) => ({ id, canvasFileId, fileName, mimeType, createdAt, userId }))
+        : [];
       return { pdfs, media };
     };
     if (this.cycleActive) {
@@ -359,12 +379,15 @@ export class LocalSyncPayloadSource implements SyncPayloadSource {
   async loadPayload(entry: SyncJournalEntry): Promise<Uint8Array | null> {
     this.checkCacheOwner();
     const cached = this.scanned.get(`${entry.entityType}:${entry.entityId}`);
-    if (cached) return cached.workspaceId === entry.workspaceId ? cached.bytes : null;
+    if (cached) {
+      if (cached.workspaceId !== entry.workspaceId) return null;
+      return cached.bytes ?? (cached.loadBytes ? await cached.loadBytes() : null);
+    }
     try {
       if (typeof window !== 'undefined' && window.panvas) {
         const found = (await this.scanElectronWorkspace(entry.workspaceId))
           .find(item => item.entityType === entry.entityType && item.entityId === entry.entityId);
-        return found?.bytes ?? null;
+        return found ? (found.bytes ?? (found.loadBytes ? await found.loadBytes() : null)) : null;
       }
       return await this.loadBrowserPayload(entry);
     } catch { return null; }
@@ -426,50 +449,63 @@ export class LocalSyncPayloadSource implements SyncPayloadSource {
     for (const item of sections) result.push(await this.entityAsync('notebookSection', item.id, workspaceId, item.notebookId, item, item.deletedAt, false, slicer));
     const referencedAssets = new Map<string, AssetReference>();
     for (const page of pages) if (!page.deletedAt && page.type === 'pdf' && page.pdfDataId) rememberAsset(referencedAssets, { id: page.pdfDataId, ownerId: page.id, kind: 'pdf' });
-    const cacheSmallEntity = (key: string, stat: { mtimeMs: number; size: number } | undefined, entities: ScannedSyncEntity[], assetRefs: AssetReference[]) => {
+    const cacheMeta = async (key: string, stat: { mtimeMs: number; size: number } | undefined, entities: ScannedSyncEntity[], assetRefs: AssetReference[]) => {
       if (!stat) return;
-      if (this.electronEntityCache.size >= 1500 && !this.electronEntityCache.has(key)) {
+      const entries: CachedElectronEntityMeta[] = [];
+      for (const e of entities) {
+        if (e.tombstone || !e.bytes) continue;
+        if (e.entityType === 'canvasScene' && e.entityId === SYSTEM_WELCOME_CANVAS_ID) return;
+        const hash = e.precomputedHash ?? await sha256Bytes(e.bytes);
+        e.precomputedHash = hash;
+        entries.push({ entityType: e.entityType, entityId: e.entityId, parentId: e.parentId, hash, tombstone: false, deletedAt: e.deletedAt, ownership: e.ownership });
+      }
+      if (!entries.length) return;
+      if (this.electronEntityCache.size >= 1000 && !this.electronEntityCache.has(key)) {
         const oldest = this.electronEntityCache.keys().next().value;
         if (oldest !== undefined) this.electronEntityCache.delete(oldest);
       }
-      this.electronEntityCache.set(key, { mtimeMs: stat.mtimeMs, size: stat.size, entities, assetRefs });
+      this.electronEntityCache.set(key, { mtimeMs: stat.mtimeMs, size: stat.size, entries, assetRefs });
     };
+    const hydrate = (entries: CachedElectronEntityMeta[], loaderFor: (m: CachedElectronEntityMeta) => () => Promise<Uint8Array | null>): ScannedSyncEntity[] =>
+      entries.map(m => ({ ...m, workspaceId, bytes: null, precomputedHash: m.hash, loadBytes: loaderFor(m) }));
+    const encodeDrawingDoc = (pageId: string, notebookId: string, data: unknown) =>
+      encodeSyncValueAsync({ pageId, workspaceId, notebookId, data, version: 1 });
     const pagePayloads = await mapBounded(pages, async page => {
       const entities: ScannedSyncEntity[] = [await this.entityAsync('notebookPage', page.id, workspaceId, page.sectionId ?? page.notebookId, page, page.deletedAt, false, slicer)];
       if (page.deletedAt) return entities;
-      const contentKey = `${workspaceId}:pageContent:${page.id}`;
-      const contentStat = entityStats[`pageContent:${page.id}`];
-      const cachedContent = contentStat ? this.electronEntityCache.get(contentKey) : undefined;
-      if (cachedContent && cachedContent.mtimeMs === contentStat.mtimeMs && cachedContent.size === contentStat.size) {
-        entities.push(...cachedContent.entities);
+      const loadContent = async () => { const c = await api.notebook.loadPage(workspaceId, page.notebookId, page.id); return c != null ? encodeDrawingDoc(page.id, page.notebookId, c) : null; };
+      const cKey = `${workspaceId}:pageContent:${page.id}`, cStat = entityStats[`pageContent:${page.id}`], cHit = cStat ? this.electronEntityCache.get(cKey) : undefined;
+      if (cHit && cHit.mtimeMs === cStat.mtimeMs && cHit.size === cStat.size) {
+        entities.push(...hydrate(cHit.entries, () => loadContent));
       } else {
         if (slicer) await slicer.checkpoint();
         const content = await api.notebook.loadPage(workspaceId, page.notebookId, page.id);
         if (slicer) await slicer.checkpoint();
-        if (content !== null && content !== undefined) {
-          const contentEntity = await this.entityAsync('pageContent', page.id, workspaceId, page.id, { pageId: page.id, workspaceId, notebookId: page.notebookId, data: content, version: 1 }, undefined, false, slicer);
-          entities.push(contentEntity);
-          cacheSmallEntity(contentKey, contentStat, [contentEntity], []);
+        if (content != null) {
+          const e = await this.entityAsync('pageContent', page.id, workspaceId, page.id, { pageId: page.id, workspaceId, notebookId: page.notebookId, data: content, version: 1 }, undefined, false, slicer);
+          e.loadBytes = loadContent;
+          await cacheMeta(cKey, cStat, [e], []);
+          entities.push(e);
         }
       }
 
-      const drawingKey = `${workspaceId}:pageDrawing:${page.id}`;
-      const drawingStat = entityStats[`pageDrawing:${page.id}`];
-      const cachedDrawing = drawingStat ? this.electronEntityCache.get(drawingKey) : undefined;
-      if (cachedDrawing && cachedDrawing.mtimeMs === drawingStat.mtimeMs && cachedDrawing.size === drawingStat.size) {
-        entities.push(...cachedDrawing.entities);
-        for (const ref of cachedDrawing.assetRefs) rememberAsset(referencedAssets, ref);
+      const loadDrawing = async () => { const d = await api.notebook.loadDrawing(workspaceId, page.notebookId, page.id); return d != null ? encodeDrawingDoc(page.id, page.notebookId, d) : null; };
+      const dKey = `${workspaceId}:pageDrawing:${page.id}`, dStat = entityStats[`pageDrawing:${page.id}`], dHit = dStat ? this.electronEntityCache.get(dKey) : undefined;
+      if (dHit && dHit.mtimeMs === dStat.mtimeMs && dHit.size === dStat.size) {
+        entities.push(...hydrate(dHit.entries, () => loadDrawing));
+        for (const ref of dHit.assetRefs) rememberAsset(referencedAssets, ref);
       } else {
         if (slicer) await slicer.checkpoint();
         const drawing = await api.notebook.loadDrawing(workspaceId, page.notebookId, page.id);
         if (slicer) await slicer.checkpoint();
-        if (drawing !== null && drawing !== undefined) {
-          const drawingEntity = await this.entityAsync('pageDrawing', page.id, workspaceId, page.id, { pageId: page.id, workspaceId, notebookId: page.notebookId, data: drawing, version: 1 }, undefined, false, slicer);
+        if (drawing != null) {
+          const e = await this.entityAsync('pageDrawing', page.id, workspaceId, page.id, { pageId: page.id, workspaceId, notebookId: page.notebookId, data: drawing, version: 1 }, undefined, false, slicer);
+          e.loadBytes = loadDrawing;
           const localRefs = new Map<string, AssetReference>();
           rememberDrawingAssets(localRefs, drawing, page.id);
           for (const ref of localRefs.values()) rememberAsset(referencedAssets, ref);
-          entities.push(drawingEntity);
-          cacheSmallEntity(drawingKey, drawingStat, [drawingEntity], [...localRefs.values()]);
+          await cacheMeta(dKey, dStat, [e], [...localRefs.values()]);
+          entities.push(e);
         }
       }
       return entities;
@@ -477,48 +513,57 @@ export class LocalSyncPayloadSource implements SyncPayloadSource {
     result.push(...pagePayloads.flat());
     const drawingRecords = await api.cloudsync?.listPageDrawingRecords?.(workspaceId) ?? [];
     const annotationPayloads = await mapBounded(drawingRecords.filter(record => record.id !== record.ownerPageId), async record => {
-      const annKey = `${workspaceId}:pageDrawing:${record.id}`;
-      const annStat = entityStats[`pageDrawing:${record.id}`];
-      const cachedAnn = annStat ? this.electronEntityCache.get(annKey) : undefined;
-      if (cachedAnn && cachedAnn.mtimeMs === annStat.mtimeMs && cachedAnn.size === annStat.size) {
-        for (const ref of cachedAnn.assetRefs) rememberAsset(referencedAssets, ref);
-        return cachedAnn.entities[0] ?? null;
+      const loadAnn = async () => { const d = await api.notebook.loadDrawing(workspaceId, record.notebookId, record.id); return d != null ? encodeDrawingDoc(record.id, record.notebookId, d) : null; };
+      const aKey = `${workspaceId}:pageDrawing:${record.id}`, aStat = entityStats[`pageDrawing:${record.id}`], aHit = aStat ? this.electronEntityCache.get(aKey) : undefined;
+      if (aHit && aHit.mtimeMs === aStat.mtimeMs && aHit.size === aStat.size) {
+        for (const ref of aHit.assetRefs) rememberAsset(referencedAssets, ref);
+        return hydrate(aHit.entries, () => loadAnn)[0] ?? null;
       }
       if (slicer) await slicer.checkpoint();
       const drawing = await api.notebook.loadDrawing(workspaceId, record.notebookId, record.id);
-      if (drawing === null || drawing === undefined) return null;
+      if (drawing == null) return null;
       const localRefs = new Map<string, AssetReference>();
       rememberDrawingAssets(localRefs, drawing, record.ownerPageId);
       for (const ref of localRefs.values()) rememberAsset(referencedAssets, ref);
-      const annEntity = await this.entityAsync('pageDrawing', record.id, workspaceId, record.ownerPageId, { pageId: record.id, workspaceId, notebookId: record.notebookId, data: drawing, version: 1 }, undefined, false, slicer);
-      cacheSmallEntity(annKey, annStat, [annEntity], [...localRefs.values()]);
-      return annEntity;
+      const e = await this.entityAsync('pageDrawing', record.id, workspaceId, record.ownerPageId, { pageId: record.id, workspaceId, notebookId: record.notebookId, data: drawing, version: 1 }, undefined, false, slicer);
+      e.loadBytes = loadAnn;
+      await cacheMeta(aKey, aStat, [e], [...localRefs.values()]);
+      return e;
     }, 1, slicer);
     result.push(...annotationPayloads.filter((item): item is NonNullable<typeof item> => item !== null));
     const canvasPayloads = await mapBounded(canvases, async canvas => {
       const entities: ScannedSyncEntity[] = [await this.entityAsync('canvasFile', canvas.id, workspaceId, canvas.folderId ?? canvas.notebookId ?? workspaceId, canvas, canvas.deletedAt, false, slicer)];
       if (canvas.deletedAt) return entities;
-      const sceneKey = `${workspaceId}:canvasScene:${canvas.id}`;
-      const sceneStat = entityStats[`canvasScene:${canvas.id}`];
-      const cachedScene = sceneStat ? this.electronEntityCache.get(sceneKey) : undefined;
-      if (cachedScene && cachedScene.mtimeMs === sceneStat.mtimeMs && cachedScene.size === sceneStat.size) {
-        entities.push(...cachedScene.entities);
-        for (const ref of cachedScene.assetRefs) rememberAsset(referencedAssets, ref);
+      const loadScene = (m: CachedElectronEntityMeta) => async (): Promise<Uint8Array | null> => {
+        const scene = await api.canvas.load(workspaceId, canvas.id);
+        if (scene == null) return null;
+        if (m.entityType === 'canvasScene') return encodeSyncValueAsync(scene);
+        const block = (Array.isArray(scene.customBlocks) ? scene.customBlocks : []).find((b: any) => b?.id === m.entityId);
+        return block && !block.deletedAt ? encodeSyncValueAsync({ ...block, canvasFileId: canvas.id }) : null;
+      };
+      const sKey = `${workspaceId}:canvasScene:${canvas.id}`, sStat = entityStats[`canvasScene:${canvas.id}`], sHit = sStat ? this.electronEntityCache.get(sKey) : undefined;
+      if (sHit && sHit.mtimeMs === sStat.mtimeMs && sHit.size === sStat.size) {
+        entities.push(...hydrate(sHit.entries, loadScene));
+        for (const ref of sHit.assetRefs) rememberAsset(referencedAssets, ref);
         return entities;
       }
       if (slicer) await slicer.checkpoint();
       const scene = await api.canvas.load(workspaceId, canvas.id);
       if (slicer) await slicer.checkpoint();
-      if (scene !== null && scene !== undefined) {
-        const sceneEntities: ScannedSyncEntity[] = [await this.entityAsync('canvasScene', canvas.id, workspaceId, canvas.id, scene, undefined, false, slicer)];
+      if (scene != null) {
+        const sceneEntity = await this.entityAsync('canvasScene', canvas.id, workspaceId, canvas.id, scene, undefined, false, slicer);
+        sceneEntity.loadBytes = loadScene({ entityType: 'canvasScene', entityId: canvas.id, parentId: canvas.id, hash: '', tombstone: false, deletedAt: null });
+        const sceneEntities: ScannedSyncEntity[] = [sceneEntity];
         for (const block of Array.isArray(scene.customBlocks) ? scene.customBlocks : []) {
-          sceneEntities.push(await this.entityAsync('customBlock', block.id, workspaceId, canvas.id, { ...block, canvasFileId: canvas.id }, block.deletedAt, false, slicer));
+          const be = await this.entityAsync('customBlock', block.id, workspaceId, canvas.id, { ...block, canvasFileId: canvas.id }, block.deletedAt, false, slicer);
+          be.loadBytes = loadScene({ entityType: 'customBlock', entityId: block.id, parentId: canvas.id, hash: '', tombstone: Boolean(block.deletedAt), deletedAt: block.deletedAt ?? null });
+          sceneEntities.push(be);
         }
         const localRefs = new Map<string, AssetReference>();
         rememberCanvasAssets(localRefs, scene, canvas.id);
         for (const ref of localRefs.values()) rememberAsset(referencedAssets, ref);
+        await cacheMeta(sKey, sStat, sceneEntities, [...localRefs.values()]);
         entities.push(...sceneEntities);
-        cacheSmallEntity(sceneKey, sceneStat, sceneEntities, [...localRefs.values()]);
       }
       return entities;
     }, 1, slicer);
@@ -561,8 +606,27 @@ export class LocalSyncPayloadSource implements SyncPayloadSource {
       if (!envelopeBytes) return null;
       if (slicer) await slicer.checkpoint();
       const digest = await sha256Bytes(envelopeBytes);
-      if (stat) this.electronAssetDigestCache.set(digestKey, { mtimeMs: stat.mtimeMs, size: stat.size, hash: digest });
-      return { entityType: 'asset' as const, entityId: item.id, workspaceId, parentId: item.ownerId, bytes: envelopeBytes, precomputedHash: digest, tombstone: false, deletedAt: null };
+      if (stat) {
+        if (this.electronAssetDigestCache.size >= 2000 && !this.electronAssetDigestCache.has(digestKey)) {
+          const oldest = this.electronAssetDigestCache.keys().next().value;
+          if (oldest !== undefined) this.electronAssetDigestCache.delete(oldest);
+        }
+        this.electronAssetDigestCache.set(digestKey, { mtimeMs: stat.mtimeMs, size: stat.size, hash: digest });
+      }
+      // Large binary envelopes (PDFs, high-res images, audio) are freed immediately
+      // after hashing when stat-backed, and reloaded lazily only if upload is needed.
+      const keepInline = !stat || envelopeBytes.byteLength <= 256 * 1024;
+      return {
+        entityType: 'asset' as const,
+        entityId: item.id,
+        workspaceId,
+        parentId: item.ownerId,
+        bytes: keepInline ? envelopeBytes : null,
+        precomputedHash: digest,
+        loadBytes: () => loadEncodedAssetBytes(item),
+        tombstone: false,
+        deletedAt: null,
+      };
     }, 1, slicer);
     result.push(...assetEntities.filter((item): item is NonNullable<typeof item> => item !== null));
     return result;

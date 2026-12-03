@@ -12,6 +12,14 @@ type CloudDriveResult<T> =
   | { success: true; value: T }
   | { success: false; errorCode: import('@/services/cloudsync/errors').CloudErrorCode; diagnostic: import('@/services/cloudsync/types').SafeCloudDiagnostic };
 
+export interface PanvasAiSidecarInfo {
+  baseUrl: string;
+  token: string;
+  mode: 'local';
+  version: string;
+  source: 'electron-sidecar';
+}
+
 export interface PanvasDomainAPI {
   appInfo: () => Promise<{ version: string; platform: string; electron: string; chromium: string }>;
   clipboard: { writeText: (text: string) => Promise<void> };
@@ -202,6 +210,31 @@ export interface PanvasDomainAPI {
         file?: string;
       }) => void,
     ) => () => void;
+  };
+  aiSidecar?: {
+    getInfo: () => Promise<PanvasAiSidecarInfo | null>;
+  };
+  secureStore?: {
+    get: (key: string) => Promise<string | null>;
+    set: (key: string, value: string) => Promise<boolean>;
+    delete: (key: string) => Promise<boolean>;
+  };
+  auth?: {
+    onCallback: (listener: (callbackUrl: string) => void) => () => void;
+    consumePendingCallback: () => Promise<string | null>;
+    openExternalUrl: (url: string) => Promise<boolean>;
+  };
+  fileOpen?: {
+    onFilesOpened: (listener: (filePaths: string[]) => void) => () => void;
+    consumePending: () => Promise<string[]>;
+    readApprovedFile: (filePath: string) => Promise<{
+      path: string;
+      name: string;
+      extension: string;
+      mimeType: string;
+      size: number;
+      bytes: Uint8Array;
+    }>;
   };
 }
 

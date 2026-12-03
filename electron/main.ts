@@ -8,7 +8,6 @@ import { registerKnowledgeHandlers } from './ipc/knowledge-handlers.js';
 import { registerRecognitionHandlers } from './ipc/recognition-handlers.js';
 import { registerCloudSyncHandlers } from './ipc/cloudsync-handlers.js';
 import { registerCloudSyncDiagnosticHandler } from './ipc/cloudsync-diagnostic-handler.js';
-import { initDiscordRpc, destroyDiscordRpc } from './discord-rpc.js';
 import { writeQueue } from './ipc/write-queue.js';
 import { GracefulShutdownController } from './graceful-shutdown.js';
 
@@ -177,12 +176,47 @@ function createWindow() {
 if (!gotSingleInstanceLock) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
+  if (process.defaultApp && process.argv.length >= 2) {
+    app.setAsDefaultProtocolClient('panvas', process.execPath, [path.resolve(process.argv[1])]);
+  } else {
+    app.setAsDefaultProtocolClient('panvas');
+  }
+
+  let authProtocolPromise: Promise<typeof import('./ipc/auth-protocol.js')> | null = null;
+  const loadAuthProtocol = () => (authProtocolPromise ??= import('./ipc/auth-protocol.js'));
+  let fileOpenPromise: Promise<typeof import('./ipc/file-open.js')> | null = null;
+  const loadFileOpen = () => (fileOpenPromise ??= import('./ipc/file-open.js'));
+
+  app.on('second-instance', (_event, argv) => {
     focusExistingWindow(win);
+    void loadAuthProtocol().then((m) => m.dispatchAuthCallbackFromArgv(argv, win));
+    void loadFileOpen().then((m) => m.dispatchOpenedFilesFromArgv(argv, win));
   });
+
+  app.on('open-url', (event, url) => {
+    event.preventDefault();
+    focusExistingWindow(win);
+    void loadAuthProtocol().then((m) => m.dispatchAuthCallbackUrl(url, win));
+  });
+
+  app.on('open-file', (event, filePath) => {
+    event.preventDefault();
+    focusExistingWindow(win);
+    void loadFileOpen().then((m) => m.registerOpenedFilePaths([filePath], win));
+  });
+
+  let mathOcrPromise: Promise<typeof import('./ipc/math-ocr-handlers.js')> | null = null;
+  const loadMathOcr = () => (mathOcrPromise ??= import('./ipc/math-ocr-handlers.js'));
+  let aiSidecarPromise: Promise<typeof import('./ipc/ai-sidecar.js')> | null = null;
+  const loadAiSidecar = () => (aiSidecarPromise ??= import('./ipc/ai-sidecar.js'));
+  let secureStorePromise: Promise<typeof import('./ipc/secure-store.js')> | null = null;
+  const loadSecureStore = () => (secureStorePromise ??= import('./ipc/secure-store.js'));
+  let discordRpcPromise: Promise<typeof import('./discord-rpc.js')> | null = null;
+  const loadDiscordRpc = () => (discordRpcPromise ??= import('./discord-rpc.js'));
 
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') {
+      if (aiSidecarPromise) void aiSidecarPromise.then((m) => m.shutdownAiSidecar());
       app.quit();
       win = null;
     }
@@ -196,7 +230,12 @@ if (!gotSingleInstanceLock) {
 
   const gracefulShutdown = new GracefulShutdownController({
     begin: () => writeQueue.beginShutdown(),
-    flush: () => writeQueue.flush(),
+    flush: async () => {
+      await Promise.all([
+        writeQueue.flush(),
+        aiSidecarPromise ? aiSidecarPromise.then((m) => m.shutdownAiSidecar()) : Promise.resolve(),
+      ]);
+    },
     quit: () => app.quit(),
     onFailure: (error) => console.error('[Shutdown] Pending writes did not flush cleanly.', error),
     timeoutMs: 15_000,
@@ -206,15 +245,13 @@ if (!gotSingleInstanceLock) {
   app.on('before-quit', () => {
     if (!discordRpcDestroyed) {
       discordRpcDestroyed = true;
-      destroyDiscordRpc();
+      if (discordRpcPromise) void discordRpcPromise.then(m => m.destroyDiscordRpc());
     }
   });
 
-  let mathOcrPromise: Promise<typeof import('./ipc/math-ocr-handlers.js')> | null = null;
-  const loadMathOcr = () => (mathOcrPromise ??= import('./ipc/math-ocr-handlers.js'));
-
   app.on('before-quit', (event) => {
     if (mathOcrPromise) void mathOcrPromise.then(m => m.shutdownMathOcrWorker());
+    if (aiSidecarPromise) void aiSidecarPromise.then((m) => m.shutdownAiSidecar());
     gracefulShutdown.handleBeforeQuit(event);
   });
 
@@ -229,9 +266,19 @@ if (!gotSingleInstanceLock) {
     ipcMain.handle('mathOcr:recognizeImage', (e, png) => loadMathOcr().then(m => m.handleMathOcrRecognizeImage(e, png)));
     ipcMain.handle('mathOcr:cancel', (e) => loadMathOcr().then(m => m.handleMathOcrCancel(e)));
     ipcMain.handle('mathOcr:removeModel', (e) => loadMathOcr().then(m => m.handleMathOcrRemoveModel(e)));
-    initDiscordRpc({
+    ipcMain.handle('aiSidecar:getInfo', (e) => loadAiSidecar().then((m) => m.handleAiSidecarGetInfo(e)));
+    ipcMain.handle('secureStore:get', (e, key) => loadSecureStore().then(m => m.handleSecureStoreGet(e, key)));
+    ipcMain.handle('secureStore:set', (e, key, value) => loadSecureStore().then(m => m.handleSecureStoreSet(e, key, value)));
+    ipcMain.handle('secureStore:delete', (e, key) => loadSecureStore().then(m => m.handleSecureStoreDelete(e, key)));
+    ipcMain.handle('auth:consumePendingCallback', (e) => loadAuthProtocol().then((m) => m.handleAuthConsumePendingCallback(e)));
+    ipcMain.handle('auth:openExternalUrl', (e, url) => loadAuthProtocol().then((m) => m.handleAuthOpenExternalUrl(e, url)));
+    ipcMain.handle('fileOpen:consumePending', (e) => loadFileOpen().then((m) => m.handleFileOpenConsumePending(e)));
+    ipcMain.handle('fileOpen:readApprovedFile', (e, filePath) => loadFileOpen().then((m) => m.handleFileOpenReadApproved(e, filePath)));
+    void loadAuthProtocol().then((m) => m.dispatchAuthCallbackFromArgv(process.argv, win));
+    void loadFileOpen().then((m) => m.dispatchOpenedFilesFromArgv(process.argv, win));
+    void loadDiscordRpc().then(m => m.initDiscordRpc({
       debugLogs: !app.isPackaged,
-    });
+    }));
     createWindow();
   });
 }

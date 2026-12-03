@@ -2,6 +2,29 @@
 
 All notable Panvas changes are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.1.17] - 2026-12-03
+
+### Added
+
+- **Direct PDF Content Editor (Free MIT Core)**: Interactive page-level PDF editing powered by `pdf-lib` and `pdfjs-dist` (`src/components/pdf/studio/`): edit existing detected text lines (font family, size, style, color, paper-matched mask, or delete), add new text annotations, insert/move/replace/delete images (with automatic WebP-to-PNG conversion), draw or upload handwritten signatures, apply reversible whiteouts or irreversible 200 DPI raster redactions that strip underlying text and vector streams, fill interactive AcroForm fields (with optional flattening), Undo/Redo staged edits, and save over the active PDF, save as a new workspace PDF, or download.
+- **Offline PDF Studio Suite (Free MIT Core)**: Lazy-loaded offline PDF toolkit accessible from both the PDF reader footer and the Library header: merge PDFs in custom order, split by page ranges / fixed chunk size / single-page ZIP (`fflate`), compress PDFs (`Lossless`, `Balanced 150 DPI`, `Strong 110 DPI` with byte reduction preview), convert PDF pages to PNG/JPEG ZIP or combine images into A4/native PDFs, add customizable text or logo watermarks, add configurable page numbers (`n`, `n / N`, `Page n of N`), export PDFs directly offline to Word (`.docx`) and PowerPoint (`.pptx`) archives, edit or scrub all PDF metadata, and flatten Panvas annotations into static PDF bytes.
+- **Windows Explorer "Open with Panvas" & Single-Instance File Open**: Added non-destructive `SHCTX` NSIS file association registration in `build/installer.nsh` and lazy IPC (`electron/ipc/file-open.ts`, `window.panvas.fileOpen`) supporting `.pdf` (and forwarding `.docx`, `.pptx`, `.one`, `.onepkg`, `.onetoc2` when extensions are registered) across cold start, Windows `second-instance`, and macOS `open-file` with extension allowlisting, regular-file / 250 MiB bounds, one-shot path approval, and `requireTrustedSender` enforcement.
+- **PDF Last-Visited Page & Reading Position Resume**: Added `pdfReadingPosition.ts` (200-entry LRU across `pageId` and `pdfDataId` keys) persisting active page, scroll offset, and zoom with debounced updates, synchronous `pagehide` / `beforeunload` / `visibilitychange` / unmount flushes, height-settled restoration, and a 2.5s `Resumed · Page X` banner.
+- **Docked Drag-Resizable PDF Sidebar, LRU Cache & Centered Layout**: Centered single-page and two-page PDF layouts paired with a drag-resizable docked thumbnail sidebar (`pdfRenderCache.ts` bounded LRU lookahead pre-renderer) and non-overlapping 4-tier responsive footer controls.
+- **Straight Vertical Scroll Lock**: Added single-axis `scrollAxisLock.ts` suppressing horizontal trackpad/wheel drift when PDF pages or notebook sheets fit the viewport horizontally.
+- **True Split-Screen Study Mode**: Polymorphic `SplitSecondaryPane` supporting independent zoom, scroll, vertical/horizontal split ratios, pane swapping, and full-screen return pills synced with `fullscreenchange` and `Esc`.
+- **Nested Notebooks & Sub-Sections**: Recursive hierarchical nesting up to 6 levels deep with cycle detection, ancestor breadcrumbs (`...` popover), recursive Trash suppression and orphan promotion, and Workspace Backup round-trip preservation.
+- **PDF Page Organization, Outlines & Safe Hyperlinks**: Reorder, rotate 90 degrees CW/CCW, insert blank or external PDF pages, duplicate, and delete pages with atomic annotation/bookmark/thumbnail remapping and 1-step session undo, alongside collapsible PDF TOC outlines and protocol-whitelisted (`https:`, `http:`, `mailto:`, internal page) links in Read and Hand modes.
+- **Focus / Pomodoro Timer & Study Statistics Dashboard**: TopBar Focus/Break timer presets (`25/5`, `50/10`, custom duration) with Web Audio chimes, isolated `Study & Stats` analytics (weekly/monthly/yearly totals, 52-week heatmap, daily subject goals, and idle-gated reminders).
+- **Active Recall Tape & 3D Bookshelf**: Masking tape tool with 4 swatches, tap-to-reveal toggles, PNG compositing, pure-CSS 3D bookshelf library view, 10 Classic procedural Canvas 2D covers, custom cover image upload, editable/custom templates, and OneNote-style high-DPI PNG + vector copy (`Ctrl+C`).
+- **Extension Contract, Optional IPC Bridges & Public Site Pages**: Isolated optional `src/ai/`, `proExtensionRegistry.ts`, and cover pack registries; added lazy `electron/ipc/secure-store.ts`, `electron/ipc/auth-protocol.ts` (`panvas://auth/callback`), refreshed landing page showcase media loops, and public pricing, delivery, refund, contact, privacy, and terms routes.
+
+### Changed & Fixed
+
+- **Responsive Toolbars & Vector Writing Tool Icons**: Updated primary/secondary toolbars with 5 custom vector SVG writing tool silhouettes (pen, pencil, marker, highlighter, eraser) and defaulted opening notebooks/PDFs to Edit + Hand navigation.
+- **240 Hz rAF-Coalesced Wet Ink & Cloud Sync Preemption**: Coalesced pointer/stylus input on `requestAnimationFrame`, fixed curve chord fallbacks, deferred autosaves while drawing, and preempted background Cloud Sync workers during active pen input.
+- **Security Hardening**: Hardened Electron `requireTrustedSender` checks across `file-open`, `auth-protocol`, and `secureStore`, preserved zero-wildcard CSP in checked-in `index.html`, and kept optional AI/extension seams strictly isolated at build time.
+
 ## [0.1.16] - 2026-11-22
 
 ### Added

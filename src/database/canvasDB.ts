@@ -101,6 +101,26 @@ export async function storePdfFile(userId: string | null, canvasFileId: string, 
   return pdfFile;
 }
 
+export async function savePdfFile(
+  userId: string | null,
+  id: string,
+  fileName: string,
+  data: ArrayBuffer,
+  canvasFileId?: string,
+): Promise<PdfFileData> {
+  const existing = await db.pdfFiles.get(id).catch(() => undefined);
+  const pdfFile: PdfFileData = {
+    id,
+    canvasFileId: canvasFileId ?? existing?.canvasFileId ?? '',
+    fileName: fileName || existing?.fileName || 'document.pdf',
+    data,
+    createdAt: existing?.createdAt ?? Date.now(),
+    userId: existing?.userId ?? userId ?? '',
+  };
+  await db.pdfFiles.put(pdfFile);
+  return pdfFile;
+}
+
 export async function getPdfFile(userId: string | null, id: string): Promise<PdfFileData | undefined> {
   const pdf = await db.pdfFiles.get(id);
   if (!pdf) return undefined;

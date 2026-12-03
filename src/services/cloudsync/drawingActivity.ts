@@ -8,9 +8,16 @@
  * renderer cannot clear another renderer's active gesture.
  */
 const DRAWING_COOLDOWN_MS = 2_500;
-const NAVIGATION_COOLDOWN_MS = 1_000;
+const NAVIGATION_COOLDOWN_MS = 2_000;
 const SELECTION_COOLDOWN_MS = 1_000;
 const TYPING_COOLDOWN_MS = 1_000;
+
+export class BackgroundSyncPreemptedError extends Error {
+  constructor() {
+    super('Background sync preempted by user interaction');
+    this.name = 'BackgroundSyncPreemptedError';
+  }
+}
 
 const activeOwners = new Set<object>();
 let lastActivityAt = 0;
@@ -61,6 +68,12 @@ export function setSelectionGestureActive(owner: object, active: boolean, now = 
 export function markTextTypingActivity(now = Date.now()): void {
   lastTypingAt = now;
   notifyListeners();
+}
+
+export function subscribeUserInteraction(listener: (interacting: boolean) => void): () => void {
+  const onChange = () => listener(isUserInteracting());
+  idleListeners.add(onChange);
+  return () => { idleListeners.delete(onChange); };
 }
 
 export function isDrawingActive(): boolean {
@@ -187,11 +200,25 @@ export function createSyncTimeSlicer(options: {
   budgetMs?: number;
   pauseOnInteraction?: boolean;
   signal?: AbortSignal;
+  onPauseChange?: (paused: boolean) => void;
+  shouldPreempt?: () => boolean;
 } = {}): SyncTimeSlicer {
   const budgetMs = options.budgetMs ?? 3;
   const pauseOnInteraction = options.pauseOnInteraction !== false;
   const signal = options.signal;
+  const onPauseChange = options.onPauseChange;
+  const shouldPreempt = options.shouldPreempt;
   let sliceStart = nowHighRes();
+
+  const waitOrPreempt = async (): Promise<void> => {
+    if (shouldPreempt?.()) throw new BackgroundSyncPreemptedError();
+    onPauseChange?.(true);
+    try {
+      await waitUntilUserIdle(signal);
+    } finally {
+      onPauseChange?.(false);
+    }
+  };
 
   const isInputPending = (): boolean => {
     try {
@@ -212,10 +239,12 @@ export function createSyncTimeSlicer(options: {
     },
     async checkpoint(): Promise<void> {
       if (signal?.aborted) {
-        throw signal.reason ?? new Error('Sync aborted');
+        if (!(signal.reason instanceof BackgroundSyncPreemptedError) || shouldPreempt?.()) {
+          throw signal.reason ?? new Error('Sync aborted');
+        }
       }
       if (pauseOnInteraction && isUserInteracting()) {
-        await waitUntilUserIdle(signal);
+        await waitOrPreempt();
         sliceStart = nowHighRes();
         return;
       }
@@ -227,10 +256,12 @@ export function createSyncTimeSlicer(options: {
       if (nowHighRes() - sliceStart >= budgetMs || isInputPending()) {
         await yieldToMainThread();
         if (signal?.aborted) {
-          throw signal.reason ?? new Error('Sync aborted');
+          if (!(signal.reason instanceof BackgroundSyncPreemptedError) || shouldPreempt?.()) {
+            throw signal.reason ?? new Error('Sync aborted');
+          }
         }
         if (pauseOnInteraction && isUserInteracting()) {
-          await waitUntilUserIdle(signal);
+          await waitOrPreempt();
         } else if (!pauseOnInteraction && (isDrawingActive() || activeNavigationOwners.size > 0 || activeSelectionOwners.size > 0)) {
           await waitUntilUserIdle(signal, { drawingOnly: true });
         }

@@ -60,7 +60,7 @@ test('shared template preview emits visible representative structures at thumbna
   ]);
   const server = await createServer({
     configFile: false, root: process.cwd(), appType: 'custom', logLevel: 'silent',
-    server: { middlewareMode: true }, optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, watch: null, ws: false, hmr: false }, optimizeDeps: { noDiscovery: true },
     resolve: { alias: { '@': path.resolve('src') } },
   });
   t.after(() => server.close());
@@ -131,7 +131,7 @@ test('final page SVG painter scopes pattern resources and paints every supported
     root: process.cwd(),
     appType: 'custom',
     logLevel: 'silent',
-    server: { middlewareMode: true },
+    server: { middlewareMode: true, watch: null, ws: false, hmr: false },
     optimizeDeps: { noDiscovery: true },
     resolve: { alias: { '@': path.resolve('src') } },
   });

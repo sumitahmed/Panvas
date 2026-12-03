@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useWorkspaceStore } from '@/stores/workspaceStore';
 import { useUIStore } from '@/stores/uiStore';
 import { useLayoutStore } from '@/stores/layoutStore';
@@ -276,7 +277,10 @@ function NavigatorDropdown({
 }: DropdownProps) {
   const [isOpen, setIsOpen] = useState(false);
   const buttonRef = useRef<HTMLButtonElement>(null);
-  const { renamingId, setRenamingId } = useUIStore();
+  const { renamingId, setRenamingId } = useUIStore(useShallow(state => ({
+    renamingId: state.renamingId,
+    setRenamingId: state.setRenamingId,
+  })));
   const [editingId, setEditingId] = useState<string | null>(null);
 
   const currentEditingId = editingId || renamingId;
@@ -285,7 +289,7 @@ function NavigatorDropdown({
     <>
       <button 
         ref={buttonRef}
-        className={`flex items-center gap-1.5 px-2 py-1.5 text-xs rounded-md transition-colors max-w-[150px] ${
+        className={`flex items-center gap-1.5 px-2 py-1.5 text-xs rounded-md transition-colors min-w-0 max-w-[96px] lg:max-w-[128px] xl:max-w-[150px] ${
           isOpen || activeId ? 'bg-panvas-bg-hover text-panvas-text-primary' : 'text-panvas-text-secondary hover:bg-panvas-bg-hover hover:text-panvas-text-primary'
         }`}
         onClick={() => setIsOpen(!isOpen)}
@@ -296,9 +300,9 @@ function NavigatorDropdown({
         aria-expanded={isOpen}
         aria-haspopup="menu"
       >
-        {icon}
-        <span className="truncate font-medium">{label}</span>
-        <ChevronDown size={14} className={`text-panvas-text-tertiary transition-transform ${isOpen ? 'rotate-180' : ''}`} />
+        <span className="shrink-0 flex items-center">{icon}</span>
+        <span className="truncate font-medium min-w-0">{label}</span>
+        <ChevronDown size={14} className={`shrink-0 text-panvas-text-tertiary transition-transform ${isOpen ? 'rotate-180' : ''}`} />
       </button>
 
       <OverlayManager 
@@ -406,7 +410,11 @@ function NotebookManagerOverlay({
   onDeletePage?: (id: string) => Promise<void>;
   onClose: () => void;
 }) {
-  const { openCreateDialog, renamingId, setRenamingId } = useUIStore();
+  const { openCreateDialog, renamingId, setRenamingId } = useUIStore(useShallow(state => ({
+    openCreateDialog: state.openCreateDialog,
+    renamingId: state.renamingId,
+    setRenamingId: state.setRenamingId,
+  })));
   
   const [selectedNotebookId, setSelectedNotebookId] = useState<string>(activeNotebookId);
   const [selectedSectionId, setSelectedSectionId] = useState<string | undefined>(activeSectionId);
@@ -564,9 +572,11 @@ export function NotebookNavigator() {
   const [isManagerOpen, setIsManagerOpen] = useState(false);
   const managerRef = useRef<HTMLDivElement>(null);
 
-  const { 
-    notebooks, notebookSections, notebookPages, 
-    activeWorkspaceId, activePageId, 
+  const {
+    notebooks,
+    notebookSections,
+    notebookPages,
+    activePageId,
     setActivePage,
     setActiveNotebookSection,
     renameNotebookPage,
@@ -574,9 +584,28 @@ export function NotebookNavigator() {
     renameNotebookSection,
     deleteNotebookSection,
     reorderItems,
-  } = useWorkspaceStore();
-  const { notebookModeLevel, isNotebookPaneVisible } = useLayoutStore();
-  const { isSidebarOpen, openCreateDialog, showToast } = useUIStore();
+  } = useWorkspaceStore(useShallow(state => ({
+    notebooks: state.notebooks,
+    notebookSections: state.notebookSections,
+    notebookPages: state.notebookPages,
+    activePageId: state.activePageId,
+    setActivePage: state.setActivePage,
+    setActiveNotebookSection: state.setActiveNotebookSection,
+    renameNotebookPage: state.renameNotebookPage,
+    deleteNotebookPage: state.deleteNotebookPage,
+    renameNotebookSection: state.renameNotebookSection,
+    deleteNotebookSection: state.deleteNotebookSection,
+    reorderItems: state.reorderItems,
+  })));
+  const { notebookModeLevel, isNotebookPaneVisible } = useLayoutStore(useShallow(state => ({
+    notebookModeLevel: state.notebookModeLevel,
+    isNotebookPaneVisible: state.isNotebookPaneVisible,
+  })));
+  const { isSidebarOpen, openCreateDialog, showToast } = useUIStore(useShallow(state => ({
+    isSidebarOpen: state.isSidebarOpen,
+    openCreateDialog: state.openCreateDialog,
+    showToast: state.showToast,
+  })));
 
   const activePage = notebookPages.find(p => p.id === activePageId && !p.deletedAt);
   const activeSection = notebookSections.find(s => s.id === activePage?.sectionId && !s.deletedAt);
@@ -688,17 +717,17 @@ export function NotebookNavigator() {
   };
 
   return (
-    <div className="flex items-center gap-1 bg-panvas-bg-primary/80 backdrop-blur-md rounded-lg p-1 border border-panvas-border-subtle shadow-sm select-none shrink-0 min-w-0">
+    <div className="flex items-center gap-1 bg-panvas-bg-primary/95 rounded-lg p-1 border border-panvas-border-subtle shadow-sm select-none shrink min-w-0 max-w-full overflow-hidden">
       
-      <div ref={managerRef}>
+      <div ref={managerRef} className="min-w-0">
         <button 
-          className="flex items-center gap-1.5 px-2 py-1.5 text-xs rounded-md text-panvas-text-secondary hover:bg-panvas-bg-hover hover:text-panvas-text-primary transition-colors max-w-[150px] focus-ring"
+          className="flex items-center gap-1.5 px-2 py-1.5 text-xs rounded-md text-panvas-text-secondary hover:bg-panvas-bg-hover hover:text-panvas-text-primary transition-colors min-w-0 max-w-[96px] lg:max-w-[128px] xl:max-w-[150px] focus-ring"
           onClick={() => setIsManagerOpen(!isManagerOpen)}
           aria-label={`Notebook: ${activeNotebook.name}`}
         >
-          <Book size={14} className="text-panvas-text-tertiary" />
-          <span className="truncate font-medium text-panvas-text-primary">{activeNotebook.name}</span>
-          <ChevronDown size={14} className={`text-panvas-text-tertiary transition-transform ${isManagerOpen ? 'rotate-180' : ''}`} />
+          <Book size={14} className="shrink-0 text-panvas-text-tertiary" />
+          <span className="truncate font-medium min-w-0 text-panvas-text-primary">{activeNotebook.name}</span>
+          <ChevronDown size={14} className={`shrink-0 text-panvas-text-tertiary transition-transform ${isManagerOpen ? 'rotate-180' : ''}`} />
         </button>
 
         <OverlayManager

@@ -21,13 +21,32 @@ function rangeBytesEqual(a: Uint8Array, b: Uint8Array, start: number, end: numbe
   return true;
 }
 
+function defaultExactHashBudgetBytes(): number {
+  if (typeof navigator !== 'undefined') {
+    const mem = (navigator as { deviceMemory?: number }).deviceMemory;
+    if ((typeof mem === 'number' && Number.isFinite(mem) && mem <= 4) || /Mobi|Android|iPad|iPhone/i.test(navigator.userAgent)) {
+      return 4 * 1024 * 1024;
+    }
+  }
+  return 64 * 1024 * 1024;
+}
+
 /** Memory-only hashes are reusable only after an exact comparison with an
  * owned copy of the previously hashed bytes. Metadata timestamps are not proof. */
 export class ExactPayloadHashCache {
   private entries = new Map<string, { bytes: Uint8Array; hash: string }>();
   private size = 0;
   private readonly maxBytes: number;
-  constructor(maxBytes = 64 * 1024 * 1024) { this.maxBytes = maxBytes; }
+  constructor(maxBytes = defaultExactHashBudgetBytes()) { this.maxBytes = maxBytes; }
+
+  clear(): void {
+    this.entries.clear();
+    this.size = 0;
+  }
+
+  get byteSize(): number {
+    return this.size;
+  }
 
   async hash(key: string, bytes: Uint8Array, slicer?: SyncTimeSlicer): Promise<string> {
     const previous = this.entries.get(key);

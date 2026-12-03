@@ -21,10 +21,14 @@ import { LandingPage } from '@/components/marketing/LandingPage';
 import { ComingSoonPage } from '@/components/marketing/ComingSoonPage';
 import { RoadmapPage } from '@/components/marketing/RoadmapPage';
 import { DownloadPage } from '@/components/marketing/DownloadPage';
+import { PricingPage } from '@/components/marketing/PricingPage';
 import { NotFoundPage } from '@/components/marketing/NotFoundPage';
 import { PrivacyPolicyPage } from '@/components/legal/PrivacyPolicyPage';
 import { TermsOfServicePage } from '@/components/legal/TermsOfServicePage';
 import { SecurityPage } from '@/components/legal/SecurityPage';
+import { RefundPolicyPage } from '@/components/legal/RefundPolicyPage';
+import { DeliveryPolicyPage } from '@/components/legal/DeliveryPolicyPage';
+import { ContactPage } from '@/components/legal/ContactPage';
 // Auth Pages
 import { AuthGuard } from '@/components/auth/AuthGuard';
 import { CLOUD_SYNC_ENABLED, CLOUD_SYNC_V2_ENABLED } from '@/config/features';
@@ -33,6 +37,8 @@ import { rememberAppRoute } from '@/services/library/libraryRouteState';
 import { PANVAS_LOGO_SRC } from '@/lib/brand';
 import { scheduleDeferredLocalModelPreparation } from '@/services/recognition/modelPreparation';
 import { ViewportErrorBoundary } from '@/components/ui/ErrorBoundary';
+import { PdfImportHost } from '@/components/pdf/PdfImportHost';
+import { useProExtensionRegistry } from '@/lib/proExtensionRegistry';
 
 function AppRouteMemory() {
   const [location] = useLocation();
@@ -57,6 +63,18 @@ const LazyLibraryWorkspace = React.lazy(() => import('@/components/library/Libra
 const KnowledgeWorkspace = React.lazy(() => import('@/components/knowledge/KnowledgeWorkspace').then(({ KnowledgeWorkspace }) => ({ default: KnowledgeWorkspace })));
 const CommandPalette = React.lazy(() => import('@/components/ui/CommandPalette').then(({ CommandPalette }) => ({ default: CommandPalette })));
 
+function ProUnavailableFallback({ label, onBack }: { label: string; onBack: () => void }) {
+  return (
+    <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-panvas-bg-primary p-6 text-center">
+      <p className="text-sm font-medium text-panvas-text-primary">{label} requires Panvas Pro</p>
+      <p className="max-w-sm text-xs text-panvas-text-secondary">This document studio is available when Panvas Pro extensions are enabled.</p>
+      <button type="button" onClick={onBack} className="panvas-action-button panvas-action-button--secondary focus-ring">
+        Back to Library
+      </button>
+    </div>
+  );
+}
+
 function LibraryWorkspace() {
   return (
     <React.Suspense fallback={null}>
@@ -74,6 +92,7 @@ export function App() {
   const { loadWorkspaces, loadRecentFiles, loadTrash } = useWorkspaceStore();
   const { initAuth } = useAuthStore();
   const isCommandPaletteOpen = useUIStore(state => state.isCommandPaletteOpen);
+  const { features: proFeatures, account: proAccount } = useProExtensionRegistry();
 
   // Register keyboard shortcuts
   useKeyboardShortcuts();
@@ -199,14 +218,30 @@ export function App() {
         </Route>
         <Route path="/landing" component={LandingPage} />
         <Route path="/app/landing" component={LandingPage} />
+        <Route path="/pricing" component={PricingPage} />
         <Route path="/download" component={DownloadPage} />
         <Route path="/privacy" component={PrivacyPolicyPage} />
         <Route path="/terms" component={TermsOfServicePage} />
         <Route path="/security" component={SecurityPage} />
+        <Route path="/refund" component={RefundPolicyPage} />
+        <Route path="/delivery" component={DeliveryPolicyPage} />
+        <Route path="/contact" component={ContactPage} />
         <Route path="/roadmap" component={RoadmapPage} />
         {/* Auth routes */}
-        <Route path="/auth/login"><React.Suspense fallback={<LegacyAuthFallback />}><LoginPage /></React.Suspense></Route>
-        <Route path="/auth/signup"><React.Suspense fallback={<LegacyAuthFallback />}><SignUpPage /></React.Suspense></Route>
+        <Route path="/auth/login">
+          {import.meta.env.VITE_ENABLE_PANVAS_AI === 'true' ? (
+            <Redirect to="/app/settings/account" />
+          ) : (
+            <React.Suspense fallback={<LegacyAuthFallback />}><LoginPage /></React.Suspense>
+          )}
+        </Route>
+        <Route path="/auth/signup">
+          {import.meta.env.VITE_ENABLE_PANVAS_AI === 'true' ? (
+            <Redirect to="/app/settings/account" />
+          ) : (
+            <React.Suspense fallback={<LegacyAuthFallback />}><SignUpPage /></React.Suspense>
+          )}
+        </Route>
         <Route path="/auth/verify-email"><React.Suspense fallback={null}><VerifyEmailPage /></React.Suspense></Route>
         <Route path="/auth/forgot-password"><React.Suspense fallback={<LegacyAuthFallback />}><ForgotPasswordPage /></React.Suspense></Route>
         <Route path="/auth/reset-password"><React.Suspense fallback={<LegacyAuthFallback />}><ResetPasswordPage /></React.Suspense></Route>
@@ -235,6 +270,42 @@ export function App() {
             </React.Suspense>
           </AuthGuard>
         </Route>}
+        <Route path="/app/slides/:deckId">
+          {(params) => {
+            const PptxWorkspace = proFeatures?.PptxWorkspaceComponent;
+            return (
+              <AuthGuard>
+                <AppShell>
+                  <ViewportErrorBoundary surface="Slides studio">
+                    {PptxWorkspace ? (
+                      <PptxWorkspace deckId={params.deckId} />
+                    ) : (
+                      <ProUnavailableFallback label="Slides studio" onBack={() => { window.location.assign('#/app/library'); }} />
+                    )}
+                  </ViewportErrorBoundary>
+                </AppShell>
+              </AuthGuard>
+            );
+          }}
+        </Route>
+        <Route path="/app/docs/:docId">
+          {(params) => {
+            const DocxWorkspace = proFeatures?.DocxWorkspaceComponent;
+            return (
+              <AuthGuard>
+                <AppShell>
+                  <ViewportErrorBoundary surface="Word document studio">
+                    {DocxWorkspace ? (
+                      <DocxWorkspace docId={params.docId} />
+                    ) : (
+                      <ProUnavailableFallback label="Word document studio" onBack={() => { window.location.assign('#/app/library'); }} />
+                    )}
+                  </ViewportErrorBoundary>
+                </AppShell>
+              </AuthGuard>
+            );
+          }}
+        </Route>
         <Route path="/app/library">
           <AuthGuard>
             <AppShell>
@@ -260,6 +331,9 @@ export function App() {
           <CommandPalette />
         </React.Suspense>
       )}
+      <PdfImportHost />
+      {proFeatures && <proFeatures.GlobalProHostsComponent />}
+      {proAccount && <proAccount.LifecycleHostComponent />}
       <CreateDialog />
       <ContextMenu />
       <Toast />

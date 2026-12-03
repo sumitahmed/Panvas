@@ -23,10 +23,14 @@ export const isPublicRoute = (route: string, desktop: boolean = isDesktop): bool
     route === '/' ||
     route === '/landing' ||
     route === '/app/landing' ||
+    route === '/pricing' ||
     route === '/download' ||
     route === '/privacy' ||
     route === '/terms' ||
     route === '/security' ||
+    route === '/refund' ||
+    route === '/delivery' ||
+    route === '/contact' ||
     route === '/roadmap'
   );
 };

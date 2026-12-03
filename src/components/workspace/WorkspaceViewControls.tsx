@@ -1,7 +1,12 @@
 import React from 'react';
-import { BookOpen, Columns2, MousePointer2, Pencil, Presentation, Rows2, X } from 'lucide-react';
+import { useLocation } from 'wouter';
+import { useShallow } from 'zustand/react/shallow';
+import { ArrowLeftRight, BookOpen, Columns2, Maximize2, MousePointer2, Pencil, Presentation, Rows2, X } from 'lucide-react';
+import { isAnyWorkspaceFullscreen, planSplitPaneSwap, type SplitPaneTarget } from '@/lib/splitScreenState';
 import { useLayoutStore, type PaneLayoutMode } from '@/stores/layoutStore';
+import { useUIStore } from '@/stores/uiStore';
 import { useWorkspaceStore } from '@/stores/workspaceStore';
+import { enterPrimaryWorkspaceFullscreen } from './workspaceFullscreenActions';
 
 const layouts: Array<{ value: PaneLayoutMode; label: string }> = [
   { value: 'single', label: 'Single pane' },
@@ -12,10 +17,86 @@ const layouts: Array<{ value: PaneLayoutMode; label: string }> = [
 
 /** The contextual view section is shared by notebook and PDF inspectors. */
 export function WorkspaceViewInspector() {
-  const { workspaceViewMode, setWorkspaceViewMode, paneLayout, setPaneLayout, secondaryPageId, setSecondaryPageId, laserMode, setLaserMode } = useLayoutStore();
-  const { activePageId, notebookPages, notebooks, notebookSections } = useWorkspaceStore();
+  const [location, setLocation] = useLocation();
+  const showToast = useUIStore(s => s.showToast);
+  const {
+    workspaceViewMode,
+    setWorkspaceViewMode,
+    notebookModeLevel,
+    splitFullscreenSnapshot,
+    isBrowserFullscreen,
+    paneLayout,
+    setPaneLayout,
+    secondaryPageId,
+    secondaryTarget,
+    setSecondaryTarget,
+    toggleSplitOrientation,
+    closeSplitPane,
+    laserMode,
+    setLaserMode,
+  } = useLayoutStore(useShallow(s => ({
+    workspaceViewMode: s.workspaceViewMode,
+    setWorkspaceViewMode: s.setWorkspaceViewMode,
+    notebookModeLevel: s.notebookModeLevel,
+    splitFullscreenSnapshot: s.splitFullscreenSnapshot,
+    isBrowserFullscreen: s.isBrowserFullscreen,
+    paneLayout: s.paneLayout,
+    setPaneLayout: s.setPaneLayout,
+    secondaryPageId: s.secondaryPageId,
+    secondaryTarget: s.secondaryTarget,
+    setSecondaryTarget: s.setSecondaryTarget,
+    toggleSplitOrientation: s.toggleSplitOrientation,
+    closeSplitPane: s.closeSplitPane,
+    laserMode: s.laserMode,
+    setLaserMode: s.setLaserMode,
+  })));
+  const isFullscreenActive = isAnyWorkspaceFullscreen({
+    notebookModeLevel,
+    workspaceViewMode,
+    splitFullscreenSnapshot,
+    isBrowserFullscreen,
+  });
+  const { activePageId, notebookPages, notebooks, notebookSections, setActivePage } = useWorkspaceStore(useShallow(s => ({
+    activePageId: s.activePageId,
+    notebookPages: s.notebookPages,
+    notebooks: s.notebooks,
+    notebookSections: s.notebookSections,
+    setActivePage: s.setActivePage,
+  })));
   const pages = notebookPages.filter(page => !page.deletedAt);
   const isSplit = paneLayout === 'vertical-split' || paneLayout === 'horizontal-split';
+  const activePage = pages.find(page => page.id === activePageId);
+  const selectValue =
+    secondaryTarget && (secondaryTarget.kind === 'notebook-page' || secondaryTarget.kind === 'pdf')
+      ? secondaryTarget.id
+      : secondaryTarget
+        ? ''
+        : secondaryPageId ?? '';
+
+  const handleSwap = () => {
+    const primaryTarget: SplitPaneTarget | null = activePage
+      ? { kind: activePage.type === 'pdf' ? 'pdf' : 'notebook-page', id: activePage.id, title: activePage.title }
+      : null;
+    const plan = planSplitPaneSwap(primaryTarget, secondaryTarget);
+    if (!plan.ok) {
+      if (plan.reason === 'unsupported-primary') {
+        showToast('Video lectures stay in the split pane or floating mini-player.', 'info');
+      }
+      return;
+    }
+    if (plan.mode === 'swap-pages') {
+      void setActivePage(plan.nextPrimary.id);
+      setSecondaryTarget(plan.nextSecondary);
+    } else if (plan.mode === 'promote-secondary') {
+      void setActivePage(plan.nextPrimary.id);
+      setSecondaryTarget(null);
+      closeSplitPane();
+    } else if (plan.mode === 'navigate-primary') {
+      if (plan.nextSecondary) setSecondaryTarget(plan.nextSecondary);
+      else closeSplitPane();
+      setLocation(plan.route);
+    }
+  };
 
   return (
     <div className="space-y-4 text-xs">
@@ -26,6 +107,18 @@ export function WorkspaceViewInspector() {
           <ModeButton label="Read" active={workspaceViewMode === 'read'} onClick={() => setWorkspaceViewMode(workspaceViewMode === 'read' ? 'edit' : 'read')}><BookOpen size={14} /></ModeButton>
           <ModeButton label="Present" active={workspaceViewMode === 'present'} onClick={() => setWorkspaceViewMode(workspaceViewMode === 'present' ? 'edit' : 'present')} emphasis={workspaceViewMode === 'present'}><Presentation size={14} /></ModeButton>
         </div>
+        {!isFullscreenActive && (
+          <button
+            type="button"
+            data-testid="workspace-view-fullscreen-toggle"
+            aria-pressed={false}
+            onClick={() => enterPrimaryWorkspaceFullscreen(location)}
+            className="mt-2 flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-panvas-border-subtle bg-panvas-bg-secondary px-2 text-xs font-medium text-panvas-text-secondary transition-colors hover:bg-panvas-bg-hover hover:text-panvas-text-primary focus-ring"
+          >
+            <Maximize2 size={13} aria-hidden="true" />
+            <span>Full screen</span>
+          </button>
+        )}
       </section>
 
       <section aria-labelledby="workspace-layout-heading">
@@ -37,17 +130,70 @@ export function WorkspaceViewInspector() {
             {layouts.map(layout => <option key={layout.value} value={layout.value}>{layout.label}</option>)}
           </select>
         </div>
-        {isSplit && <div className="mt-2">
-          <label className="mb-1 block text-[11px] text-panvas-text-secondary" htmlFor="reference-page">Reference page</label>
-          <select id="reference-page" value={secondaryPageId ?? ''} onChange={event => setSecondaryPageId(event.target.value || null)} className="panvas-control h-8 w-full px-2 text-xs focus-ring" title="Reference page">
-            <option value="">Choose a page…</option>
-            {pages.filter(page => page.id !== activePageId).map(page => {
-              const notebook = notebooks.find(item => item.id === page.notebookId);
-              const section = notebookSections.find(item => item.id === page.sectionId);
-              const context = [notebook?.name, section?.name].filter(Boolean).join(' · ');
-              return <option key={page.id} value={page.id}>{context ? `${context} · ${page.title}` : page.title}</option>;
-            })}
-          </select>
+        {isSplit && <div className="mt-2 space-y-2">
+          <div>
+            <label className="mb-1 block text-[11px] text-panvas-text-secondary" htmlFor="reference-page">Reference page</label>
+            <select
+              id="reference-page"
+              value={selectValue}
+              onChange={event => {
+                const nextId = event.target.value;
+                if (!nextId) {
+                  setSecondaryTarget(null);
+                  return;
+                }
+                const picked = pages.find(item => item.id === nextId);
+                setSecondaryTarget({
+                  kind: picked?.type === 'pdf' ? 'pdf' : 'notebook-page',
+                  id: nextId,
+                  ...(picked?.title ? { title: picked.title } : {}),
+                });
+              }}
+              className="panvas-control h-8 w-full px-2 text-xs focus-ring"
+              title="Reference page"
+            >
+              <option value="">Choose a page…</option>
+              {pages.filter(page => page.id !== activePageId).map(page => {
+                const notebook = notebooks.find(item => item.id === page.notebookId);
+                const section = notebookSections.find(item => item.id === page.sectionId);
+                const context = [notebook?.name, section?.name].filter(Boolean).join(' · ');
+                return <option key={page.id} value={page.id}>{context ? `${context} · ${page.title}` : page.title}</option>;
+              })}
+            </select>
+          </div>
+          <div className="flex items-center gap-1" role="group" aria-label="Split pane quick actions">
+            <button
+              type="button"
+              disabled={!secondaryTarget || secondaryTarget.kind === 'video'}
+              onClick={handleSwap}
+              className="panvas-control flex h-7 flex-1 items-center justify-center gap-1 px-2 text-[11px] text-panvas-text-secondary hover:bg-panvas-bg-hover hover:text-panvas-text-primary disabled:opacity-40 focus-ring"
+              title="Swap primary and split panes"
+              aria-label="Swap panes"
+            >
+              <ArrowLeftRight size={12} />
+              <span>Swap</span>
+            </button>
+            <button
+              type="button"
+              onClick={toggleSplitOrientation}
+              className="panvas-control flex h-7 flex-1 items-center justify-center gap-1 px-2 text-[11px] text-panvas-text-secondary hover:bg-panvas-bg-hover hover:text-panvas-text-primary focus-ring"
+              title="Flip split orientation"
+              aria-label="Flip split"
+            >
+              {paneLayout === 'horizontal-split' ? <Columns2 size={12} /> : <Rows2 size={12} />}
+              <span>Flip</span>
+            </button>
+            <button
+              type="button"
+              onClick={closeSplitPane}
+              className="panvas-control flex h-7 items-center justify-center gap-1 px-2 text-[11px] text-panvas-text-secondary hover:bg-panvas-bg-hover hover:text-panvas-text-primary focus-ring"
+              title="Close split view"
+              aria-label="Close split"
+            >
+              <X size={12} />
+              <span>Close</span>
+            </button>
+          </div>
         </div>}
       </section>
 

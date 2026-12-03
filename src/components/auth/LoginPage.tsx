@@ -24,14 +24,6 @@ function GoogleIcon() {
   );
 }
 
-function GitHubIcon() {
-  return (
-    <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" className="flex-shrink-0">
-      <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.531 1.032 1.531 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"/>
-    </svg>
-  );
-}
-
 export function LoginPage() {
   const [, navigate] = useLocation();
   const { signIn, signInWithOAuth } = useAuthStore();
@@ -57,7 +49,7 @@ export function LoginPage() {
     navigate('/app');
   };
 
-  const handleOAuth = async (provider: 'google' | 'github') => {
+  const handleOAuth = async (provider: 'google') => {
     setOauthLoading(provider);
     const result = await signInWithOAuth(provider);
     if (result.error) {
@@ -147,7 +139,7 @@ export function LoginPage() {
         <button
           type="submit"
           disabled={isSubmitting}
-          className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#E8E8E8] text-[#0D0D0D] text-sm font-semibold hover:bg-white transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-[#E8E8E8]/40"
+          className="focus-ring w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-panvas-text-primary text-panvas-bg-primary text-sm font-semibold hover:opacity-90 transition-opacity disabled:opacity-50 disabled:cursor-not-allowed"
         >
           {isSubmitting ? (
             <Loader2 size={16} className="animate-spin" />
@@ -161,40 +153,28 @@ export function LoginPage() {
 
         {/* Divider */}
         <div className="flex items-center gap-3 py-1">
-          <div className="flex-1 h-px bg-white/6" />
-          <span className="text-[11px] text-[#525252] font-medium">or continue with</span>
-          <div className="flex-1 h-px bg-white/6" />
+          <div className="flex-1 h-px bg-panvas-border-subtle" />
+          <span className="text-[11px] text-panvas-text-tertiary font-medium">or</span>
+          <div className="flex-1 h-px bg-panvas-border-subtle" />
         </div>
 
-        {/* OAuth */}
-        <div className="grid grid-cols-2 gap-3">
-          <button
-            type="button"
-            onClick={() => handleOAuth('google')}
-            disabled={!!oauthLoading}
-            className="flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg bg-[#121212] border border-white/8 text-sm text-[#A3A3A3] hover:bg-[#1A1A1A] hover:border-white/12 transition-all duration-200 disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-white/10"
-            aria-label="Sign in with Google"
-          >
-            {oauthLoading === 'google' ? <Loader2 size={16} className="animate-spin" /> : <GoogleIcon />}
-            <span className="font-medium">Google</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => handleOAuth('github')}
-            disabled={!!oauthLoading}
-            className="flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg bg-[#121212] border border-white/8 text-sm text-[#A3A3A3] hover:bg-[#1A1A1A] hover:border-white/12 transition-all duration-200 disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-white/10"
-            aria-label="Sign in with GitHub"
-          >
-            {oauthLoading === 'github' ? <Loader2 size={16} className="animate-spin" /> : <GitHubIcon />}
-            <span className="font-medium">GitHub</span>
-          </button>
-        </div>
+        {/* Google OAuth */}
+        <button
+          type="button"
+          onClick={() => handleOAuth('google')}
+          disabled={!!oauthLoading}
+          className="focus-ring w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg bg-panvas-bg-secondary border border-panvas-border-default text-sm text-panvas-text-primary hover:bg-panvas-bg-hover hover:border-panvas-border-strong transition-colors disabled:opacity-50"
+          aria-label="Continue with Google"
+        >
+          {oauthLoading === 'google' ? <Loader2 size={16} className="animate-spin" /> : <GoogleIcon />}
+          <span className="font-medium">Continue with Google</span>
+        </button>
 
         {/* Sign up link */}
-        <p className="text-center text-xs text-[#525252] pt-2">
-          Don't have an account?{' '}
+        <p className="text-center text-xs text-panvas-text-secondary pt-2">
+          Don&apos;t have an account?{' '}
           <Link href="/auth/signup">
-            <span className="text-[#A3A3A3] hover:text-[#E8E8E8] font-medium transition-colors cursor-pointer">
+            <span className="text-panvas-text-primary underline-offset-2 hover:underline font-medium cursor-pointer">
               Create one
             </span>
           </Link>

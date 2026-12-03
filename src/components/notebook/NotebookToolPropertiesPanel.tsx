@@ -3,6 +3,7 @@
 // ============================================
 
 import React, { Suspense, lazy, useState, useRef, useEffect } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import type { ViewportManager } from './engine/ViewportManager';
 import {
   type PageOrientationOption,
@@ -11,12 +12,16 @@ import {
   useNotebookSettingsStore
 } from '@/stores/notebookSettingsStore';
 import type { PageProperties, PageTemplate } from './engine/drawingTypes';
-import { Palette, CheckCheck, LayoutGrid, AlertCircle, X, ChevronDown } from 'lucide-react';
-import { TEMPLATE_CATEGORIES, TEMPLATE_REGISTRY } from './templates/TemplateRegistry.tsx';
+import { Palette, CheckCheck, LayoutGrid, AlertCircle, X, ChevronDown, Plus } from 'lucide-react';
+import { TEMPLATE_CATEGORIES, TEMPLATE_REGISTRY, getTemplateDefinition } from './templates/TemplateRegistry.tsx';
+import { getCustomTemplateSync, isCustomTemplateId, toCustomTemplateId, useCustomTemplates } from '@/services/templates/customTemplateService';
 import { useWorkspaceStore } from '@/stores/workspaceStore';
 
 const TemplateGalleryModal = lazy(() =>
   import('./templates/TemplateGalleryModal').then((module) => ({ default: module.TemplateGalleryModal })),
+);
+const CustomTemplateBuilderModal = lazy(() =>
+  import('./templates/CustomTemplateBuilderModal').then((module) => ({ default: module.CustomTemplateBuilderModal })),
 );
 import { useUIStore } from '@/stores/uiStore';
 import type { NotebookPropertyBatchSnapshot } from '@/types/notebook';
@@ -25,6 +30,7 @@ import { NoteSpaceControl } from './NoteSpaceControl';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { OverlayManager } from '@/components/ui/OverlayManager';
 import { NotebookWritingModeControl } from './NotebookWritingModeControl';
+import '../../styles/bookshelf.css';
 
 interface NotebookToolPropertiesPanelProps {
   viewportEngine: ViewportManager;
@@ -54,29 +60,14 @@ function ZoomPercentReadout({ viewportEngine, fallbackZoom }: { viewportEngine: 
   return <span className="text-panvas-text-secondary">{Math.round(scale * 100)}%</span>;
 }
 
-const colorSwatches: { label: string; color: string }[] = [
-  { label: 'White', color: '#ffffff' },
-  { label: 'Cream', color: '#F5F5F0' },
-  { label: 'Yellow', color: '#FFF9C4' },
-  { label: 'Blue', color: '#E3F2FD' },
-  { label: 'Pink', color: '#FCE4EC' },
-  { label: 'Mint', color: '#E8F5E9' },
-  { label: 'Charcoal', color: '#232323' },
-];
-
-const lineColorSwatches: { label: string; color: string }[] = [
-  { label: 'Soft gray', color: '#cbd5e1' },
-  { label: 'Slate', color: '#64748b' },
-  { label: 'Blue', color: '#93c5fd' },
-  { label: 'Cyan', color: '#67e8f9' },
-  { label: 'Green', color: '#86efac' },
-  { label: 'Amber', color: '#fcd34d' },
-  { label: 'Rose', color: '#fda4af' },
-  { label: 'Violet', color: '#c4b5fd' },
-];
-
-const pageSizes: PageSizeOption[] = ['A3', 'A4', 'A5', 'Letter', 'Infinite'];
-const marginsOptions: PageMarginOption[] = ['No Margin', 'Narrow', 'Normal', 'Wide'];
+const parseSwatches = (s: string) => s.split(',').map(p => { const [label, color] = p.split(':'); return { label, color }; });
+const colorSwatches = parseSwatches('White:#ffffff,Cream:#F5F5F0,Yellow:#FFF9C4,Blue:#E3F2FD,Pink:#FCE4EC,Mint:#E8F5E9,Charcoal:#232323');
+const lineColorSwatches = parseSwatches('Soft gray:#cbd5e1,Slate:#64748b,Blue:#93c5fd,Cyan:#67e8f9,Green:#86efac,Amber:#fcd34d,Rose:#fda4af,Violet:#c4b5fd');
+const pageSizes = 'A3,A4,A5,Letter,Infinite'.split(',') as PageSizeOption[];
+const marginsOptions = 'No Margin,Narrow,Normal,Wide'.split(',') as PageMarginOption[];
+const Hdr = ({ label, global }: { label: string; global: boolean }) => (
+  <div className="panvas-pp-hdr"><span className="font-medium text-panvas-text-primary">{label}</span>{global && <span className="panvas-pp-global">Global</span>}</div>
+);
 
 export const NotebookToolPropertiesPanel: React.FC<NotebookToolPropertiesPanelProps> = ({
   viewportEngine,
@@ -89,12 +80,20 @@ export const NotebookToolPropertiesPanel: React.FC<NotebookToolPropertiesPanelPr
   onRestorePropertiesBatch,
   onZoom,
 }) => {
-  const { activeWorkspaceId, activeNotebookId, notebookPages } = useWorkspaceStore();
-  const { showToast, theme, togglePropertiesPanel } = useUIStore();
-  const isDark = theme === 'dark';
+  const { activeWorkspaceId, activeNotebookId, notebookPages } = useWorkspaceStore(useShallow(state => ({
+    activeWorkspaceId: state.activeWorkspaceId,
+    activeNotebookId: state.activeNotebookId,
+    notebookPages: state.notebookPages,
+  })));
+  const { showToast, togglePropertiesPanel } = useUIStore(useShallow(state => ({
+    showToast: state.showToast,
+    togglePropertiesPanel: state.togglePropertiesPanel,
+  })));
 
+  const customTemplates = useCustomTemplates();
   const [recentColors, setRecentColors] = useState<string[]>([]);
   const [isGalleryOpen, setIsGalleryOpen] = useState(false);
+  const [isCustomBuilderOpen, setIsCustomBuilderOpen] = useState(false);
   const [isLineColorOpen, setIsLineColorOpen] = useState(false);
   const lineColorPanelRef = useRef<HTMLDivElement>(null);
 
@@ -130,34 +129,22 @@ export const NotebookToolPropertiesPanel: React.FC<NotebookToolPropertiesPanelPr
     handleUpdate({ template });
   };
 
+  const withApplying = async (fn: () => Promise<void>, errMsg: string) => {
+    try { setIsApplying(true); await fn(); }
+    catch (err) { console.error(errMsg, err); showToast(errMsg, 'error'); }
+    finally { setIsApplying(false); }
+  };
+
   // Batch apply properties to all pages in current notebook
-  const executeBatchApply = async (updates: Partial<PageProperties>) => {
-    if (!activeWorkspaceId || !activeNotebookId) {
-      showToast('No active notebook selected', 'error');
-      return;
-    }
-
-    const pagesInNotebook = notebookPages.filter(
-      p => p.notebookId === activeNotebookId && p.type !== 'pdf' && !p.deletedAt
-    );
-
-    if (pagesInNotebook.length === 0) {
-      showToast('No eligible pages in this notebook', 'info');
-      return;
-    }
-
-    try {
-      setIsApplying(true);
-      showToast(`Applying changes to ${pagesInNotebook.length} pages...`, 'info');
-      const snapshot = await onApplyPropertiesToAll(updates);
-      setLastBatch(snapshot);
-      showToast(`Successfully updated all ${pagesInNotebook.length} pages!`, 'success');
-    } catch (err) {
-      console.error('Failed batch apply:', err);
-      showToast('Failed to apply to all pages', 'error');
-    } finally {
-      setIsApplying(false);
-    }
+  const executeBatchApply = (updates: Partial<PageProperties>) => {
+    if (!activeWorkspaceId || !activeNotebookId) { showToast('No active notebook selected', 'error'); return; }
+    const count = notebookPages.filter(p => p.notebookId === activeNotebookId && p.type !== 'pdf' && !p.deletedAt).length;
+    if (!count) { showToast('No eligible pages in this notebook', 'info'); return; }
+    return withApplying(async () => {
+      showToast(`Applying changes to ${count} pages...`, 'info');
+      setLastBatch(await onApplyPropertiesToAll(updates));
+      showToast(`Updated all ${count} pages!`, 'success');
+    }, 'Failed to apply to all pages');
   };
 
   return (
@@ -172,74 +159,29 @@ export const NotebookToolPropertiesPanel: React.FC<NotebookToolPropertiesPanelPr
         onClick={togglePropertiesPanel}
         aria-label="Close Page Properties"
       />
-      <aside className="panvas-properties-panel panvas-layer-sheet absolute inset-y-0 right-0 flex w-72 flex-shrink-0 flex-col overflow-y-auto border-l border-panvas-border-subtle bg-panvas-bg-primary shadow-2xl select-none xl:static xl:z-auto xl:shadow-none max-[599px]:fixed max-[599px]:inset-x-0 max-[599px]:top-auto max-[599px]:bottom-0 max-[599px]:h-auto max-[599px]:max-h-[70vh] max-[599px]:w-full max-[599px]:rounded-t-2xl max-[599px]:border-l-0 max-[599px]:border-t">
-        <div className="flex items-center justify-between border-b border-panvas-border-subtle p-4">
-          <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-panvas-text-tertiary">Page &amp; view</div>
-          <button
-            type="button"
-            onClick={togglePropertiesPanel}
-            className="flex h-7 w-7 items-center justify-center rounded-md text-panvas-text-secondary transition-colors hover:bg-panvas-bg-hover hover:text-panvas-text-primary xl:hidden"
-            aria-label="Close Page Properties"
-            title="Close Page Properties"
-          >
-            <X size={15} />
-          </button>
+      <aside className="panvas-properties-panel panvas-layer-sheet panvas-pp-aside shadow-2xl max-[599px]:fixed max-[599px]:inset-x-0 max-[599px]:top-auto max-[599px]:bottom-0 max-[599px]:h-auto max-[599px]:max-h-[70vh] max-[599px]:w-full max-[599px]:rounded-t-2xl max-[599px]:border-l-0 max-[599px]:border-t">
+        <div className="panvas-pp-top">
+          <div className="panvas-pp-title">Page &amp; view</div>
+          <button type="button" onClick={togglePropertiesPanel} className="panvas-pp-close hover:bg-panvas-bg-hover hover:text-panvas-text-primary" aria-label="Close Page Properties" title="Close Page Properties"><X size={15} /></button>
         </div>
 
-        <div className="border-b border-panvas-border-subtle p-4">
-          <WorkspaceViewInspector />
-        </div>
-
-        <div className="p-4 space-y-5 text-xs">
+        <div className="panvas-pp-sec"><WorkspaceViewInspector /></div>
+        <div className="panvas-pp-body">
           {/* Zoom */}
           <div>
-            <div className="mb-2 flex items-center justify-between">
+            <div className="panvas-pp-hdr">
               <span className="font-medium text-panvas-text-primary">Zoom</span>
               <ZoomPercentReadout viewportEngine={viewportEngine} fallbackZoom={zoom} />
             </div>
-            <div className="flex gap-2">
-              <button
-                onClick={() => {
-                  if (onZoom) {
-                    onZoom(0.9);
-                  } else {
-                    viewportEngine.zoomBy(0.9, window.innerWidth / 2, window.innerHeight / 2);
-                  }
-                }}
-                className="flex-1 rounded-md border border-panvas-border-default bg-panvas-bg-secondary px-2 py-1.5 text-xs text-panvas-text-primary hover:bg-panvas-bg-hover hover:border-panvas-border-strong active:bg-panvas-bg-active transition-colors focus-ring"
-              >
-                Out
-              </button>
-              <button
-                onClick={() => {
-                  if (onZoom) {
-                    // Reach exactly 100% while still anchoring around the viewport center.
-                    onZoom(1 / (viewportEngine.getState().scale || 1));
-                  } else {
-                    viewportEngine.reset();
-                  }
-                }}
-                className="flex-1 rounded-md border border-panvas-border-default bg-panvas-bg-secondary px-2 py-1.5 text-xs text-panvas-text-primary hover:bg-panvas-bg-hover hover:border-panvas-border-strong active:bg-panvas-bg-active transition-colors focus-ring"
-              >
-                100%
-              </button>
-              <button
-                onClick={() => {
-                  if (onZoom) {
-                    onZoom(1.1);
-                  } else {
-                    viewportEngine.zoomBy(1.1, window.innerWidth / 2, window.innerHeight / 2);
-                  }
-                }}
-                className="flex-1 rounded-md border border-panvas-border-default bg-panvas-bg-secondary px-2 py-1.5 text-xs text-panvas-text-primary hover:bg-panvas-bg-hover hover:border-panvas-border-strong active:bg-panvas-bg-active transition-colors focus-ring"
-              >
-                In
-              </button>
+            <div className="panvas-pp-row2">
+              <button onClick={() => onZoom ? onZoom(0.9) : viewportEngine.zoomBy(0.9, window.innerWidth / 2, window.innerHeight / 2)} className="panvas-prop-btn focus-ring">Out</button>
+              <button onClick={() => onZoom ? onZoom(1 / (viewportEngine.getState().scale || 1)) : viewportEngine.reset()} className="panvas-prop-btn focus-ring">100%</button>
+              <button onClick={() => onZoom ? onZoom(1.1) : viewportEngine.zoomBy(1.1, window.innerWidth / 2, window.innerHeight / 2)} className="panvas-prop-btn focus-ring">In</button>
             </div>
           </div>
 
           {/* Scope Control Toggle */}
-          <div className="flex items-center justify-between p-1.5 mb-2 rounded-lg bg-panvas-bg-secondary border border-panvas-border-subtle">
+          <div className="panvas-pp-scope">
             <span className="font-medium text-panvas-text-primary text-[11px] ml-1">Apply to all pages</span>
             <button
               type="button"
@@ -255,93 +197,38 @@ export const NotebookToolPropertiesPanel: React.FC<NotebookToolPropertiesPanelPr
                 setIsScopeConfirmationOpen(true);
               }}
               disabled={isApplying}
-              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors duration-200 ease-in-out focus-ring ${
-                applyToAllPages ? 'bg-panvas-text-primary' : 'bg-[#e0e0e0] dark:bg-[#444]'
-              }`}
+              className={`panvas-pp-toggle focus-ring ${applyToAllPages ? 'bg-panvas-text-primary' : 'bg-[#e0e0e0] dark:bg-[#444]'}`}
             >
-              <span
-                className={`inline-block h-4 w-4 transform rounded-full bg-panvas-bg-primary shadow transition duration-200 ease-in-out ${
-                  applyToAllPages ? 'translate-x-4.5 dark:translate-x-4' : 'translate-x-0.5'
-                }`}
-                style={{ transform: applyToAllPages ? 'translateX(18px)' : 'translateX(2px)' }}
-              />
+              <span className="panvas-pp-knob shadow" style={{ transform: applyToAllPages ? 'translateX(18px)' : 'translateX(2px)' }} />
             </button>
           </div>
           {lastBatch && (
             <button
               type="button"
-              className="w-full rounded-md border border-panvas-border-default bg-panvas-bg-secondary px-2 py-1.5 text-xs font-medium text-panvas-text-primary hover:bg-panvas-bg-hover focus-ring"
-              onClick={async () => {
-                try {
-                  setIsApplying(true);
-                  await onRestorePropertiesBatch(lastBatch);
-                  setLastBatch(null);
-                  showToast('Restored the previous page properties', 'success');
-                } catch (error) {
-                  console.error('Failed to restore page properties:', error);
-                  showToast('Failed to restore the previous page properties', 'error');
-                } finally {
-                  setIsApplying(false);
-                }
-              }}
+              className="panvas-prop-btn w-full focus-ring"
+              onClick={() => void withApplying(async () => { await onRestorePropertiesBatch(lastBatch); setLastBatch(null); showToast('Restored previous properties', 'success'); }, 'Failed to restore page properties')}
               disabled={isApplying}
             >
               Undo last Apply to all
             </button>
           )}
 
-          {/* Paper Color */}
           <div>
-            <div className="mb-2 flex items-center justify-between">
-              <span className="font-medium text-panvas-text-primary">Paper Color</span>
-              {applyToAllPages && (
-                <span className="text-[10px] font-medium text-panvas-accent-blue bg-panvas-accent-blue/10 px-1.5 py-0.5 rounded">Global</span>
-              )}
-            </div>
-
-            <div className="flex flex-wrap gap-2 mb-2">
-              {colorSwatches.map((item) => (
-                <button
-                  key={item.color}
-                  onClick={() => handleColorSelect(item.color)}
-                  className={`h-6 w-6 rounded-full border transition-transform hover:scale-110 focus-ring ${
-                    properties.paperColor.toLowerCase() === item.color.toLowerCase()
-                      ? 'ring-2 ring-panvas-text-primary ring-offset-2 ring-offset-panvas-bg-primary border-transparent'
-                      : 'border-panvas-border-default'
-                  }`}
-                  style={{ backgroundColor: item.color }}
-                  title={item.label}
-                  aria-label={`Select paper color ${item.label}`}
-                />
+            <Hdr label="Paper Color" global={applyToAllPages} />
+            <div className="panvas-pp-swatches">
+              {colorSwatches.map(item => (
+                <button key={item.color} onClick={() => handleColorSelect(item.color)} className={`panvas-color-swatch panvas-pp-swatch focus-ring ${properties.paperColor.toLowerCase() === item.color.toLowerCase() ? 'panvas-pp-swatch--active' : ''}`} style={{ backgroundColor: item.color }} title={item.label} aria-label={`Select paper color ${item.label}`} />
               ))}
-              <label className="relative flex h-6 w-6 cursor-pointer items-center justify-center rounded-full border border-panvas-border-default bg-panvas-bg-secondary transition-transform hover:scale-110 hover:bg-panvas-bg-hover focus-ring" title="Custom color picker">
-                <Palette size={12} className="text-panvas-text-secondary" />
-                <input
-                  type="color"
-                  value={properties.paperColor}
-                  onChange={(e) => {
-                    handleColorSelect(e.target.value);
-                  }}
-                  onBlur={(e) => addRecentColor(e.target.value)}
-                  className="absolute inset-0 h-full w-full opacity-0 cursor-pointer"
-                />
+              <label className="panvas-pp-swatch panvas-pp-pick focus-ring" title="Custom color picker">
+                <Palette size={14} className="text-panvas-text-secondary" />
+                <input type="color" value={properties.paperColor} onChange={e => handleColorSelect(e.target.value)} onBlur={e => addRecentColor(e.target.value)} className="panvas-pp-cfile" />
               </label>
             </div>
 
             {recentColors.length > 0 && (
-              <div className="flex flex-wrap gap-2 pt-0.5">
-                {recentColors.map((color) => (
-                  <button
-                    key={`recent-${color}`}
-                    onClick={() => handleColorSelect(color)}
-                    className={`h-5 w-5 rounded-full border transition-transform hover:scale-110 focus-ring ${
-                      properties.paperColor.toLowerCase() === color.toLowerCase()
-                        ? 'ring-2 ring-panvas-text-primary ring-offset-1 ring-offset-panvas-bg-primary border-transparent'
-                        : 'border-panvas-border-default'
-                    }`}
-                    style={{ backgroundColor: color }}
-                    title={color}
-                  />
+              <div className="panvas-pp-row2 flex-wrap pt-0.5">
+                {recentColors.map(color => (
+                  <button key={`recent-${color}`} onClick={() => handleColorSelect(color)} className={`panvas-color-swatch panvas-pp-swatch focus-ring ${properties.paperColor.toLowerCase() === color.toLowerCase() ? 'panvas-pp-swatch--active' : ''}`} style={{ backgroundColor: color }} title={color} />
                 ))}
               </div>
             )}
@@ -349,19 +236,21 @@ export const NotebookToolPropertiesPanel: React.FC<NotebookToolPropertiesPanelPr
 
           {/* Background Format */}
           <div>
-            <div className="mb-2 flex items-center justify-between">
-              <span className="font-medium text-panvas-text-primary">Background Format</span>
-              {applyToAllPages && (
-                <span className="text-[10px] font-medium text-panvas-accent-blue bg-panvas-accent-blue/10 px-1.5 py-0.5 rounded">Global</span>
-              )}
-            </div>
+            <Hdr label="Background Format" global={applyToAllPages} />
 
-            <div className="flex gap-1.5 mb-2">
+            <div className="panvas-pp-tplrow">
               <select
                 value={properties.template}
                 onChange={(e) => handleTemplateSelect(e.target.value as PageTemplate)}
-                className="flex-1 min-w-0 rounded-md border border-panvas-border-default bg-panvas-bg-secondary px-2.5 py-1.5 text-xs text-panvas-text-primary focus-ring"
+                className="panvas-prop-select flex-1 min-w-0 focus-ring"
               >
+                {customTemplates.length > 0 && (
+                  <optgroup label="My Templates">
+                    {customTemplates.map(ct => (
+                      <option key={ct.id} value={toCustomTemplateId(ct.id)}>{ct.name}</option>
+                    ))}
+                  </optgroup>
+                )}
                 {TEMPLATE_CATEGORIES.map(cat => (
                   <optgroup key={cat.id} label={cat.title}>
                     {cat.templates.map(t => (
@@ -371,18 +260,16 @@ export const NotebookToolPropertiesPanel: React.FC<NotebookToolPropertiesPanelPr
                 ))}
               </select>
 
-              <button
-                type="button"
-                onClick={() => setIsGalleryOpen(true)}
-                className="flex h-8 w-8 items-center justify-center rounded-md border border-panvas-border-default bg-panvas-bg-secondary text-panvas-text-secondary hover:bg-panvas-bg-hover hover:text-panvas-text-primary transition-colors focus-ring shrink-0"
-                title="Browse template gallery preview"
-                aria-label="Browse template gallery"
-              >
+              <button type="button" onClick={() => setIsCustomBuilderOpen(true)} className="panvas-prop-icon-btn focus-ring" title="Create custom template" aria-label="Create custom template">
+                <Plus size={14} />
+              </button>
+
+              <button type="button" onClick={() => setIsGalleryOpen(true)} className="panvas-prop-icon-btn focus-ring" title="Browse template gallery preview" aria-label="Browse template gallery">
                 <LayoutGrid size={14} />
               </button>
             </div>
 
-            {TEMPLATE_REGISTRY[properties.template]?.supportsLineColor && (() => {
+            {getTemplateDefinition(properties.template, isCustomTemplateId(properties.template) ? getCustomTemplateSync(properties.template) : undefined).supportsLineColor && (() => {
               const selectedLineColor = /^#[0-9a-f]{6}$/i.test(properties.ruleLineColor || '')
                 ? properties.ruleLineColor!
                 : '#e0e0e0';
@@ -390,30 +277,28 @@ export const NotebookToolPropertiesPanel: React.FC<NotebookToolPropertiesPanelPr
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] text-panvas-text-secondary">Line color</span>
                   <div className="flex items-center gap-1.5">
-                    {applyToAllPages && (
-                      <span className="text-[10px] font-medium text-panvas-accent-blue bg-panvas-accent-blue/10 px-1.5 py-0.5 rounded">Global</span>
-                    )}
+                    {applyToAllPages && <span className="panvas-pp-global">Global</span>}
                     <button
                       type="button"
                       aria-label="Choose line color"
                       aria-expanded={isLineColorOpen}
                       aria-haspopup="dialog"
                       onClick={() => setIsLineColorOpen(open => !open)}
-                      className="flex h-7 items-center gap-1.5 rounded-md border border-panvas-border-default bg-panvas-bg-secondary px-1.5 text-panvas-text-secondary transition-colors hover:bg-panvas-bg-hover hover:text-panvas-text-primary focus-ring"
+                      className="panvas-pp-linebtn focus-ring"
                       title="Choose line color"
                     >
-                      <span className="panvas-ink-palette h-4 w-4 rounded-full border border-panvas-border-strong shadow-sm" style={{ backgroundColor: selectedLineColor }} />
+                      <span className="panvas-ink-palette panvas-pp-dot shadow-sm" style={{ backgroundColor: selectedLineColor }} />
                       <ChevronDown size={12} className={`transition-transform ${isLineColorOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
                     </button>
                   </div>
                 </div>
                 <OverlayManager isOpen={isLineColorOpen} onClose={() => setIsLineColorOpen(false)} anchorRef={lineColorPanelRef} placement="bottom-end" asSheet>
-                <div role="dialog" aria-label="Line color choices" className="panvas-utility-panel w-52 rounded-xl border border-panvas-border-strong bg-panvas-bg-elevated p-2.5 shadow-2xl">
-                  <div className="mb-2 flex items-center justify-between">
+                <div role="dialog" aria-label="Line color choices" className="panvas-utility-panel panvas-pp-pop shadow-2xl">
+                  <div className="panvas-pp-hdr">
                     <span className="text-[11px] font-medium text-panvas-text-primary">Line color</span>
                     <span className="text-[10px] text-panvas-text-tertiary">Applies instantly</span>
                   </div>
-                  <div className="panvas-ink-palette grid grid-cols-4 gap-2" role="radiogroup" aria-label="Preset line colors">
+                  <div className="panvas-ink-palette panvas-pp-grid4" role="radiogroup" aria-label="Preset line colors">
                     {lineColorSwatches.map(swatch => <button
                       key={swatch.color}
                       type="button"
@@ -421,20 +306,20 @@ export const NotebookToolPropertiesPanel: React.FC<NotebookToolPropertiesPanelPr
                       aria-label={swatch.label}
                       aria-checked={selectedLineColor.toLowerCase() === swatch.color.toLowerCase()}
                       onClick={() => { handleUpdate({ ruleLineColor: swatch.color }); setIsLineColorOpen(false); }}
-                      className={`grid h-8 w-8 place-items-center rounded-full border transition-transform hover:scale-105 focus-ring ${selectedLineColor.toLowerCase() === swatch.color.toLowerCase() ? 'border-panvas-text-primary ring-2 ring-panvas-accent-blue ring-offset-1 ring-offset-panvas-bg-elevated' : 'border-panvas-border-default'}`}
+                      className={`panvas-color-swatch panvas-pp-swatch grid place-items-center focus-ring ${selectedLineColor.toLowerCase() === swatch.color.toLowerCase() ? 'panvas-pp-swatch--active' : ''}`}
                       style={{ backgroundColor: swatch.color }}
                     >
-                      {selectedLineColor.toLowerCase() === swatch.color.toLowerCase() && <span className="h-1.5 w-1.5 rounded-full bg-white shadow" />}
+                      {selectedLineColor.toLowerCase() === swatch.color.toLowerCase() && <span className="panvas-pp-pip shadow" />}
                     </button>)}
                   </div>
-                  <label className="mt-2.5 flex items-center justify-between gap-2 rounded-lg border border-panvas-border-subtle bg-panvas-bg-secondary/60 px-2 py-1.5 text-[10px] text-panvas-text-secondary">
+                  <label className="panvas-pp-custom">
                     <span className="flex items-center gap-1.5"><Palette size={12} aria-hidden="true" /> Custom</span>
                     <input
                       type="color"
                       aria-label="Custom line color"
                       value={selectedLineColor}
                       onChange={event => handleUpdate({ ruleLineColor: event.target.value })}
-                      className="panvas-ink-palette h-6 w-8 cursor-pointer rounded border-0 bg-transparent p-0"
+                      className="panvas-ink-palette panvas-pp-cinput"
                     />
                   </label>
                 </div>
@@ -445,35 +330,18 @@ export const NotebookToolPropertiesPanel: React.FC<NotebookToolPropertiesPanelPr
 
           {/* Orientation */}
           <div>
-            <div className="mb-2 flex items-center justify-between">
-              <span className="font-medium text-panvas-text-primary">Orientation</span>
-              {applyToAllPages && (
-                <span className="text-[10px] font-medium text-panvas-accent-blue bg-panvas-accent-blue/10 px-1.5 py-0.5 rounded">Global</span>
-              )}
-            </div>
-            <div className="flex gap-2">
-              <button
-                disabled={properties.pageSize === 'Infinite'}
-                onClick={() => handleUpdate({ orientation: 'portrait' })}
-                className={`flex-1 rounded-md border px-2 py-1.5 text-xs transition-colors focus-ring ${
-                  properties.orientation === 'portrait'
-                    ? 'border-panvas-border-strong bg-panvas-bg-active text-panvas-text-primary font-medium shadow-sm'
-                    : 'border-panvas-border-default bg-panvas-bg-secondary text-panvas-text-secondary hover:bg-panvas-bg-hover'
-                }`}
-              >
-                Portrait
-              </button>
-              <button
-                disabled={properties.pageSize === 'Infinite'}
-                onClick={() => handleUpdate({ orientation: 'landscape' })}
-                className={`flex-1 rounded-md border px-2 py-1.5 text-xs transition-colors focus-ring ${
-                  properties.orientation === 'landscape'
-                    ? 'border-panvas-border-strong bg-panvas-bg-active text-panvas-text-primary font-medium shadow-sm'
-                    : 'border-panvas-border-default bg-panvas-bg-secondary text-panvas-text-secondary hover:bg-panvas-bg-hover'
-                }`}
-              >
-                Landscape
-              </button>
+            <Hdr label="Orientation" global={applyToAllPages} />
+            <div className="panvas-pp-row2">
+              {(['portrait', 'landscape'] as const).map(orient => (
+                <button
+                  key={orient}
+                  disabled={properties.pageSize === 'Infinite'}
+                  onClick={() => handleUpdate({ orientation: orient })}
+                  className={`panvas-pp-orient focus-ring ${properties.orientation === orient ? 'panvas-pp-orient--active' : ''}`}
+                >
+                  {orient === 'portrait' ? 'Portrait' : 'Landscape'}
+                </button>
+              ))}
             </div>
           </div>
 
@@ -481,45 +349,35 @@ export const NotebookToolPropertiesPanel: React.FC<NotebookToolPropertiesPanelPr
           <div>
             <div className="mb-2 font-medium text-panvas-text-primary">Writing Layout</div>
             <NotebookWritingModeControl properties={properties} onChange={onUpdateProperties} onConvert={onConvertText} canConvert={canConvertText} />
-            <p className="mt-2 text-[11px] leading-relaxed text-panvas-text-secondary">Document flows across sheets. Freeform keeps movable text boxes and handwriting.</p>
+            <p className="panvas-pp-help">Document flows across sheets. Freeform keeps movable text boxes and handwriting.</p>
           </div>
           <div>
-            <div className="mb-2 flex items-center justify-between">
-              <span className="font-medium text-panvas-text-primary">Page Size</span>
-              {applyToAllPages && (
-                <span className="text-[10px] font-medium text-panvas-accent-blue bg-panvas-accent-blue/10 px-1.5 py-0.5 rounded">Global</span>
-              )}
-            </div>
+            <Hdr label="Page Size" global={applyToAllPages} />
             <select
               aria-label="Page Size"
               value={properties.pageSize}
               onChange={(e) => handleUpdate({ pageSize: e.target.value as PageSizeOption })}
-              className="w-full rounded-md border border-panvas-border-default bg-panvas-bg-secondary px-2.5 py-1.5 text-xs text-panvas-text-primary focus-ring"
+              className="panvas-prop-select focus-ring"
             >
               {pageSizes.map(s => <option key={s} value={s}>{s}</option>)}
             </select>
-            {properties.pageSize === 'Infinite' && <form className="mt-3 flex gap-2" onSubmit={event => {
+            {properties.pageSize === 'Infinite' && <form className="panvas-pp-jump" onSubmit={event => {
               event.preventDefault();
               const y = Number(new FormData(event.currentTarget).get('logicalY'));
               document.dispatchEvent(new CustomEvent('panvas:go-to-logical-y', { detail: { y } }));
             }}>
-              <input name="logicalY" type="number" min="0" aria-label="Vertical position" placeholder="Vertical position (px)" className="min-w-0 flex-1 rounded border border-panvas-border-default bg-panvas-bg-secondary p-1 text-xs" />
-              <button type="submit" className="rounded border border-panvas-border-default px-2 text-xs focus-ring">Go</button>
+              <input name="logicalY" type="number" min="0" aria-label="Vertical position" placeholder="Vertical position (px)" className="panvas-pp-jin" />
+              <button type="submit" className="panvas-pp-jgo focus-ring">Go</button>
             </form>}
           </div>
 
           {/* Margins */}
           <div>
-            <div className="mb-2 flex items-center justify-between">
-              <span className="font-medium text-panvas-text-primary">Margins</span>
-              {applyToAllPages && (
-                <span className="text-[10px] font-medium text-panvas-accent-blue bg-panvas-accent-blue/10 px-1.5 py-0.5 rounded">Global</span>
-              )}
-            </div>
+            <Hdr label="Margins" global={applyToAllPages} />
             <select
               value={properties.margins}
               onChange={(e) => handleUpdate({ margins: e.target.value as PageMarginOption })}
-              className="w-full rounded-md border border-panvas-border-default bg-panvas-bg-secondary px-2.5 py-1.5 text-xs text-panvas-text-primary focus-ring"
+              className="panvas-prop-select focus-ring"
             >
               {marginsOptions.map(m => <option key={m} value={m}>{m}</option>)}
             </select>
@@ -542,10 +400,27 @@ export const NotebookToolPropertiesPanel: React.FC<NotebookToolPropertiesPanelPr
         </Suspense>
       )}
 
+      {isCustomBuilderOpen && (
+        <Suspense fallback={null}>
+          <CustomTemplateBuilderModal
+            isOpen={isCustomBuilderOpen}
+            onClose={() => setIsCustomBuilderOpen(false)}
+            onSaved={(record, templateId) => {
+              handleUpdate({
+                template: templateId,
+                paperColor: record.paperColor,
+                ruleLineColor: record.ruleLineColor,
+                margins: record.margins,
+              });
+            }}
+          />
+        </Suspense>
+      )}
+
       <ConfirmDialog
         open={isScopeConfirmationOpen}
         title="Apply changes to every page?"
-        description="This will apply the current page's paper color, background format, line color, orientation, page size, and margins to all pages in this notebook and to newly created pages. Research space is not affected."
+        description="Applies paper color, template, line color, orientation, page size, and margins to all notebook pages (Research space unaffected)."
         confirmLabel="Apply to all pages"
         onCancel={() => setIsScopeConfirmationOpen(false)}
         onConfirm={async () => {

@@ -60,10 +60,10 @@ interface UIState {
     x: number;
     y: number;
     targetId: string | null;
-    targetType: 'workspace' | 'folder' | 'notebook' | 'section' | 'page' | 'canvas' | null;
+    targetType: 'workspace' | 'folder' | 'notebook' | 'section' | 'page' | 'canvas' | 'document' | 'presentation' | null;
     exportTarget: ContextMenuExportTarget | null;
   };
-  openContextMenu: (x: number, y: number, targetId: string, targetType: 'workspace' | 'folder' | 'notebook' | 'section' | 'page' | 'canvas', exportTarget?: ContextMenuExportTarget | null) => void;
+  openContextMenu: (x: number, y: number, targetId: string, targetType: 'workspace' | 'folder' | 'notebook' | 'section' | 'page' | 'canvas' | 'document' | 'presentation', exportTarget?: ContextMenuExportTarget | null) => void;
   closeContextMenu: () => void;
 
   // Rename
@@ -96,6 +96,7 @@ interface UIState {
   // isFullscreen: boolean;
   // toggleFullscreen: () => void;
   isPropertiesPanelOpen: boolean;
+  setPropertiesPanelOpen: (open: boolean) => void;
   togglePropertiesPanel: () => void;
   // Wall-clock ms of the last explicit panel toggle. The notebook renderer
   // auto-closes the properties drawer when the notebook area gets too narrow
@@ -111,7 +112,7 @@ export const useUIStore = create<UIState>()(
     (set, get) => ({
   // Sidebar
   isSidebarOpen: true,
-  sidebarWidth: 280,
+  sidebarWidth: 286,
   toggleSidebar: () => set(s => ({ isSidebarOpen: !s.isSidebarOpen })),
   setSidebarWidth: (width) => set({ sidebarWidth: Math.max(220, Math.min(480, width)) }),
 
@@ -205,8 +206,12 @@ export const useUIStore = create<UIState>()(
   // New UI States
   // isFullscreen: false,
   // toggleFullscreen: () => set(s => ({ isFullscreen: !s.isFullscreen })),
-    isPropertiesPanelOpen: false,
+  isPropertiesPanelOpen: false,
   lastPropertiesPanelToggleAt: 0,
+  setPropertiesPanelOpen: (open) => set({
+    isPropertiesPanelOpen: open,
+    lastPropertiesPanelToggleAt: Date.now(),
+  }),
   togglePropertiesPanel: () => set(s => ({
     isPropertiesPanelOpen: !s.isPropertiesPanelOpen,
     lastPropertiesPanelToggleAt: Date.now(),

@@ -1,4 +1,5 @@
 import type { LineStyle } from './lineStyleGeometry.ts';
+import { DEFAULT_RECALL_TAPE_COLOR, type RecallTapeColorId } from './recallTape.ts';
 // ============================================
 // Panvas — Notebook Drawing Engine Types
 // ============================================
@@ -210,7 +211,7 @@ export type ShapeToolMode = ShapeType;
 export type ScrollDirection = 'vertical';
 
 /** The active mode of the notebook page. */
-export type NotebookMode = 'text' | 'draw' | 'select' | 'erase' | 'shape' | 'hand';
+export type NotebookMode = 'text' | 'draw' | 'select' | 'erase' | 'shape' | 'hand' | 'tape';
 
 /** Complete tool state managed by ToolManager. */
 export interface ToolState {
@@ -223,6 +224,7 @@ export interface ToolState {
   handwritingInkThickness: number;
   eraserMode: EraserMode;
   shapeTool: ShapeToolMode;
+  recallTapeColorId: RecallTapeColorId;
   color: string;
   thickness: number;
   opacity: number;
@@ -241,6 +243,8 @@ export interface ToolState {
   lineStyle?: LineStyle;
   /** Selection drag shape while the select tool is active. */
   selectionShape: SelectionShape;
+  /** Opt-in offline vector handwriting smoothing & baseline alignment. STRICT OFF by default. */
+  autoTidyHandwriting: boolean;
 }
 
 export type SelectionShape = 'freeform' | 'rectangle';
@@ -254,6 +258,7 @@ export const DEFAULT_TOOL_STATE: ToolState = {
   handwritingInkThickness: 2.4,
   eraserMode: 'pixel',
   shapeTool: 'rectangle',
+  recallTapeColorId: DEFAULT_RECALL_TAPE_COLOR,
   color: '#20242a',
   thickness: 2,
   opacity: 1,
@@ -269,6 +274,7 @@ export const DEFAULT_TOOL_STATE: ToolState = {
   stabilization: 50,
   shapeFillEnabled: false,
   selectionShape: 'freeform',
+  autoTidyHandwriting: false,
 };
 
 // ---- Unified History ----

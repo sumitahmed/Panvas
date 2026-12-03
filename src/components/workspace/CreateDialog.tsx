@@ -2,21 +2,28 @@ import { TEMPLATE_REGISTRY } from '@/components/notebook/templates/TemplateRegis
 import { TemplatePreview } from '@/components/notebook/templates/TemplatePreview';
 import { createEmptyDrawingData, type PageTemplate } from '@/components/notebook/engine/drawingTypes';
 import { useNotebookSettingsStore } from '@/stores/notebookSettingsStore';
+import { toCustomTemplateId, useCustomTemplates } from '@/services/templates/customTemplateService';
 // ============================================
 // Panvas — Create Dialog
 // ============================================
 
-import React, { useState, useRef, useEffect, useLayoutEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import { X, FileText, Folder, Briefcase, BookOpen, ListTree } from 'lucide-react';
+import React, { Suspense, lazy, useState, useRef, useEffect, useLayoutEffect } from 'react';
+import { X, FileText, Folder, Briefcase, BookOpen, ListTree, Plus } from 'lucide-react';
 import { useUIStore } from '@/stores/uiStore';
 import { useWorkspaceStore } from '@/stores/workspaceStore';
 import type { NotebookCover } from '@/types/notebook';
 import { DEFAULT_NOTEBOOK_COVER } from '@/components/library/notebookCovers';
-import { NotebookCoverPicker } from '@/components/library/NotebookCoverPicker';
 import { validateEntityName } from '@/lib/entityName';
 import { useLocation } from 'wouter';
 import type { NewDocumentPageOptions } from '@/stores/workspaceStore';
+import '../../styles/bookshelf.css';
+
+const NotebookCoverPicker = lazy(() =>
+  import('@/components/library/NotebookCoverPicker').then(module => ({ default: module.NotebookCoverPicker })),
+);
+const CustomTemplateBuilderModal = lazy(() =>
+  import('@/components/notebook/templates/CustomTemplateBuilderModal').then(module => ({ default: module.CustomTemplateBuilderModal })),
+);
 
 export function CreateDialog() {
   const {
@@ -37,6 +44,8 @@ export function CreateDialog() {
   const [template, setTemplate] = useState<PageTemplate>('Blank');
   const [layoutMode, setLayoutMode] = useState<'document' | 'freeform'>('document');
   const [pageSize, setPageSize] = useState<NewDocumentPageOptions['pageSize']>('A4');
+  const [isCustomBuilderOpen, setIsCustomBuilderOpen] = useState(false);
+  const customTemplates = useCustomTemplates();
   const [, navigate] = useLocation();
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -76,15 +85,31 @@ export function CreateDialog() {
       // Filesystem-safe names (Windows reserved device names like CON/LPT1,
       // illegal characters) are rejected here with a clean error before any
       // store or repository path runs. Valid names pass through unchanged.
-      const validated = validateEntityName(trimmed, current.title.toLowerCase());
+      const entityKindLabel = createDialogType === 'notebook' && createDialogParentType === 'notebook'
+        ? 'notebook'
+        : createDialogType === 'section' && createDialogParentType === 'section'
+          ? 'section'
+          : current.title.toLowerCase();
+      const validated = validateEntityName(trimmed, entityKindLabel);
       if (createDialogType === 'workspace') {
         await createWorkspace(validated);
       } else if (createDialogType === 'folder') {
         await createFolder(createDialogParentId, validated);
       } else if (createDialogType === 'notebook') {
-        await createNotebook(createDialogParentId, validated, cover, template);
+        if (createDialogParentType === 'notebook' && createDialogParentId) {
+          const parentNb = useWorkspaceStore.getState().notebooks.find(n => n.id === createDialogParentId);
+          await createNotebook(parentNb?.folderId ?? null, validated, cover, template, createDialogParentId);
+        } else {
+          await createNotebook(createDialogParentId, validated, cover, template);
+        }
       } else if (createDialogType === 'section' && createDialogParentId) {
-        await createNotebookSection(createDialogParentId, validated);
+        if (createDialogParentType === 'section') {
+          const parentSection = useWorkspaceStore.getState().notebookSections.find(s => s.id === createDialogParentId);
+          if (!parentSection) throw new Error('Parent section not found.');
+          await createNotebookSection(parentSection.notebookId, validated, parentSection.id);
+        } else {
+          await createNotebookSection(createDialogParentId, validated);
+        }
       } else if (createDialogType === 'page' && createDialogParentId) {
         const page = await createNotebookPage(createDialogParentId, validated, { layoutMode, pageSize });
         if (createDialogAfterPageId) {
@@ -114,94 +139,39 @@ export function CreateDialog() {
   };
 
   const config = {
-    workspace: {
-      icon: <Briefcase size={18} className="text-panvas-accent-violet" />,
-      title: 'New Workspace',
-      description: 'A top-level space for notebooks, canvases, and folders.',
-      placeholder: 'Workspace name...',
-      defaultName: 'My Workspace',
-    },
-    folder: {
-      icon: <Folder size={18} className="text-panvas-accent-amber" />,
-      title: 'New Folder',
-      description: 'Keep related notebooks and canvases together.',
-      placeholder: 'Folder name...',
-      defaultName: 'New Folder',
-    },
-    notebook: {
-      icon: <BookOpen size={18} className="text-panvas-accent-blue" />,
-      title: 'New Notebook',
-      description: 'Create a page-based workspace for writing and drawing.',
-      placeholder: 'Notebook name...',
-      defaultName: 'Untitled Notebook',
-    },
-    section: {
-      icon: <ListTree size={18} className="text-panvas-accent-emerald" />,
-      title: 'New Section',
-      description: 'Add a focused section to the active notebook.',
-      placeholder: 'Section name...',
-      defaultName: 'Untitled Section',
-    },
-    page: {
-      icon: <FileText size={18} className="text-panvas-accent-violet" />,
-      title: 'New Page',
-      description: 'Write across automatic sheets, or choose a Freeform page.',
-      placeholder: 'Page title...',
-      defaultName: 'Untitled Page',
-    },
-    canvas: {
-      icon: <FileText size={18} className="text-panvas-accent-blue" />,
-      title: 'New Canvas',
-      description: 'Open an infinite surface for visual thinking.',
-      placeholder: 'Canvas name...',
-      defaultName: 'Untitled Canvas',
-    },
+    workspace: { icon: <Briefcase size={18} className="text-panvas-accent-violet" />, title: 'New Workspace', description: 'Top-level space for items.', placeholder: 'Workspace name...' },
+    folder: { icon: <Folder size={18} className="text-panvas-accent-amber" />, title: 'New Folder', description: 'Organize notebooks & canvases.', placeholder: 'Folder name...' },
+    notebook: createDialogParentType === 'notebook'
+      ? { icon: <BookOpen size={18} className="text-panvas-accent-blue" />, title: 'New Sub-Notebook', description: 'Nested inside the selected notebook.', placeholder: 'Sub-notebook name...' }
+      : { icon: <BookOpen size={18} className="text-panvas-accent-blue" />, title: 'New Notebook', description: 'Pages, sections, handwriting.', placeholder: 'Notebook name...' },
+    section: createDialogParentType === 'section'
+      ? { icon: <ListTree size={18} className="text-panvas-accent-emerald" />, title: 'New Sub-Section', description: 'Nested section inside the selected section.', placeholder: 'Sub-section name...' }
+      : { icon: <ListTree size={18} className="text-panvas-accent-emerald" />, title: 'New Section', description: 'Add a notebook section.', placeholder: 'Section name...' },
+    page: { icon: <FileText size={18} className="text-panvas-accent-violet" />, title: 'New Page', description: 'Document sheets or Freeform.', placeholder: 'Page title...' },
+    canvas: { icon: <FileText size={18} className="text-panvas-accent-blue" />, title: 'New Canvas', description: 'Infinite visual workspace.', placeholder: 'Canvas name...' },
   };
 
   const current = createDialogType ? config[createDialogType] : config.canvas;
-
   if (!isCreateDialogOpen) return null;
+  const baseProps = createEmptyDrawingData().properties;
 
   return (
-    <AnimatePresence>
-      <div className="panvas-layer-modal fixed inset-0 flex items-center justify-center p-4 max-[599px]:p-2">
-        {/* Backdrop */}
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.12 }}
-          className="panvas-dialog-backdrop absolute inset-0"
-          onClick={closeCreateDialog}
-        />
-
-        {/* Dialog */}
-        <motion.div
-          initial={{ opacity: 0, scale: 0.96, y: 4 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.96, y: 4 }}
-          transition={{ duration: 0.15, ease: 'easeOut' }}
+    <>
+      <div className="panvas-layer-modal panvas-modal-wrap max-[599px]:p-2">
+        <div className="panvas-dialog-backdrop absolute inset-0" onClick={closeCreateDialog} />
+        <div
           role="dialog"
           aria-modal="true"
           aria-labelledby="create-dialog-title"
           className={`panvas-dialog relative max-h-[calc(100dvh-1rem)] w-full overflow-y-auto p-5 ${createDialogType === 'notebook' ? 'max-w-xl' : 'max-w-sm'}`}
         >
-          {/* Close Button */}
-          <button
-            type="button"
-            onClick={closeCreateDialog}
-            className="absolute top-3.5 right-3.5 flex h-7 w-7 items-center justify-center rounded-md text-panvas-text-tertiary hover:bg-panvas-bg-hover hover:text-panvas-text-primary transition-colors focus-ring"
-            aria-label="Close dialog"
-          >
+          <button type="button" onClick={closeCreateDialog} className="panvas-modal-close absolute top-3.5 right-3.5 focus-ring" aria-label="Close dialog">
             <X size={15} />
           </button>
 
-          {/* Header */}
-          <div className="flex items-center gap-2.5 mb-4">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-panvas-bg-secondary border border-panvas-border-subtle">
-              {current.icon}
-            </div>
-            <div><h2 id="create-dialog-title" className="text-sm font-semibold text-panvas-text-primary">{current.title}</h2><p className="mt-1 text-[11px] leading-relaxed text-panvas-text-tertiary">{current.description}</p></div>
+          <div className="panvas-cd-hdr">
+            <div className="panvas-cd-ic">{current.icon}</div>
+            <div><h2 id="create-dialog-title" className="panvas-cd-h2">{current.title}</h2><p className="panvas-cd-desc">{current.description}</p></div>
           </div>
 
           {/* Form */}
@@ -212,54 +182,64 @@ export function CreateDialog() {
                 value={name}
                 onChange={e => setName(e.target.value)}
                 placeholder={current.placeholder}
-                className="w-full h-9 px-3 rounded-lg bg-panvas-bg-primary border border-panvas-border-default text-panvas-text-primary text-xs placeholder:text-panvas-text-tertiary focus:outline-none focus:border-panvas-border-strong focus:ring-1 focus:ring-panvas-border-strong transition-colors"
+                className="panvas-cd-input"
                 id="create-dialog-input"
                 autoComplete="off"
               />
             </div>
-            {createDialogType === 'notebook' && <NotebookCoverPicker value={cover} onChange={setCover} title={name || 'Notebook'} />}
-            {createDialogType === 'page' && <div className="space-y-3 text-xs text-panvas-text-secondary">
-              <fieldset><legend className="mb-1.5">Writing layout</legend><div className="grid grid-cols-2 gap-2">
-                {(['document', 'freeform'] as const).map(mode => <button key={mode} type="button" aria-pressed={layoutMode === mode} onClick={() => setLayoutMode(mode)} className={`rounded-lg border p-3 text-left focus-ring ${layoutMode === mode ? 'border-panvas-accent-blue bg-panvas-accent-blue/10 text-panvas-text-primary' : 'border-panvas-border-default hover:bg-panvas-bg-hover'}`}>
+            {createDialogType === 'notebook' && (
+              <Suspense fallback={<div className="panvas-lw-cload">Loading Cover Studio…</div>}>
+                <NotebookCoverPicker value={cover} onChange={setCover} title={name || 'Notebook'} />
+              </Suspense>
+            )}
+            {createDialogType === 'page' && <div className="panvas-cd-pg">
+              <fieldset><legend className="mb-1.5">Writing layout</legend><div className="panvas-cd-g2">
+                {(['document', 'freeform'] as const).map(mode => <button key={mode} type="button" aria-pressed={layoutMode === mode} onClick={() => setLayoutMode(mode)} className={`panvas-cd-choice focus-ring ${layoutMode === mode ? 'panvas-cd-choice--active' : ''}`}>
                   <span className="block font-medium">{mode === 'document' ? 'Document' : 'Freeform'}</span><span className="mt-1 block text-2xs text-panvas-text-secondary">{mode === 'document' ? 'Text flows across sheets' : 'Text boxes and handwriting'}</span>
                 </button>)}
               </div></fieldset>
-              <fieldset><legend className="mb-1.5">Paper size</legend><div className="flex flex-wrap gap-1">
-                {(['A4', 'A3', 'A5', 'Letter', 'Infinite'] as const).map(size => <button key={size} type="button" aria-pressed={pageSize === size} onClick={() => setPageSize(size)} className={`min-h-8 rounded-md border px-3 focus-ring ${pageSize === size ? 'border-panvas-accent-blue bg-panvas-accent-blue/10 text-panvas-text-primary' : 'border-panvas-border-default hover:bg-panvas-bg-hover'}`}>{size}</button>)}
+              <fieldset><legend className="mb-1.5">Paper size</legend><div className="panvas-cd-szrow">
+                {(['A4', 'A3', 'A5', 'Letter', 'Infinite'] as const).map(size => <button key={size} type="button" aria-pressed={pageSize === size} onClick={() => setPageSize(size)} className={`panvas-cd-size focus-ring ${pageSize === size ? 'panvas-cd-size--active' : ''}`}>{size}</button>)}
               </div></fieldset>
               <p className="text-2xs leading-relaxed">{layoutMode === 'freeform' ? 'Place text boxes and handwriting anywhere on the page.' : pageSize === 'Infinite' ? 'One continuous document with a fixed writing width.' : 'Text continues onto the next sheet automatically.'}</p>
             </div>}
-            {createDialogType === 'notebook' && <fieldset className="mt-3 min-w-0"><legend className="mb-2 text-xs font-medium text-panvas-text-secondary">Paper for new pages</legend>
+            {createDialogType === 'notebook' && <fieldset className="mt-3 min-w-0">
+              <div className="mb-2 flex items-center justify-between">
+                <legend className="text-xs font-medium text-panvas-text-secondary">Paper for new pages</legend>
+                <button type="button" onClick={() => setIsCustomBuilderOpen(true)} className="panvas-cd-add focus-ring"><Plus size={12} /> Create Custom Template</button>
+              </div>
               <div className="relative min-w-0">
-                <div className="flex max-w-full snap-x snap-proximity gap-2 overflow-x-auto pb-2 pr-8 [scrollbar-color:var(--color-panvas-border-strong)_transparent] [scrollbar-width:thin]">
-                  {Object.values(TEMPLATE_REGISTRY).map(item => <button key={item.id} type="button" aria-pressed={template === item.id} onClick={() => setTemplate(item.id)} title={item.description} className={`group w-[96px] shrink-0 snap-start rounded-xl border p-1.5 text-left transition-all focus-ring ${template === item.id ? 'border-panvas-accent-blue bg-panvas-accent-blue/10 shadow-sm ring-1 ring-panvas-accent-blue/30' : 'border-panvas-border-subtle bg-panvas-bg-secondary/35 hover:border-panvas-border-strong hover:bg-panvas-bg-hover'}`}>
-                    <div className="h-28 overflow-hidden rounded-lg border border-panvas-border-subtle bg-panvas-bg-primary shadow-inner"><TemplatePreview template={item.id} properties={createEmptyDrawingData().properties} /></div>
-                    <span className="mt-1.5 block truncate text-2xs font-medium text-panvas-text-primary">{item.name}</span>
-                  </button>)}
+                <div className="panvas-cd-strip overflow-x-auto">
+                  {[
+                    ...customTemplates.map(r => ({ id: toCustomTemplateId(r.id) as PageTemplate, name: r.name, title: r.name, bg: r.paperColor, rec: r, props: { ...baseProps, paperColor: r.paperColor, ruleLineColor: r.ruleLineColor, margins: r.margins } })),
+                    ...Object.values(TEMPLATE_REGISTRY).map(t => ({ id: t.id, name: t.name, title: t.description, bg: undefined, rec: undefined, props: baseProps })),
+                  ].map(item => (
+                    <button key={item.id} type="button" aria-pressed={template === item.id} onClick={() => setTemplate(item.id)} title={item.title} className={`panvas-tpl-strip-card focus-ring ${template === item.id ? 'panvas-tpl-strip-card--active' : 'hover:bg-panvas-bg-hover'}`}>
+                      <div className="panvas-cd-thumb" style={item.bg ? { backgroundColor: item.bg } : undefined}><TemplatePreview template={item.id} properties={item.props} backgroundColor={item.bg} customTemplate={item.rec} /></div>
+                      <span className="panvas-cd-cname">{item.name}</span>
+                    </button>
+                  ))}
                 </div>
-                <div aria-hidden="true" className="pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-l from-panvas-bg-primary to-transparent" />
+                <div aria-hidden="true" className="panvas-cd-fade" />
               </div>
             </fieldset>}
 
-            <div className="flex gap-2 justify-end pt-1">
-              <button
-                type="button"
-                onClick={closeCreateDialog}
-                className="h-8 px-3 rounded-md text-xs font-medium text-panvas-text-secondary hover:bg-panvas-bg-hover hover:text-panvas-text-primary transition-colors focus-ring"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={!name.trim()}
-                className="h-8 px-4 rounded-md bg-panvas-text-primary text-panvas-bg-primary text-xs font-medium transition-all hover:opacity-90 active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed focus-ring"
-              >
-                Create
-              </button>
+            <div className="panvas-cd-ftr">
+              <button type="button" onClick={closeCreateDialog} className="panvas-cd-cancel focus-ring">Cancel</button>
+              <button type="submit" disabled={!name.trim()} className="panvas-cd-submit focus-ring">Create</button>
             </div>
           </form>
-        </motion.div>
+        </div>
       </div>
-    </AnimatePresence>
+      {isCustomBuilderOpen && (
+        <Suspense fallback={null}>
+          <CustomTemplateBuilderModal
+            isOpen={isCustomBuilderOpen}
+            onClose={() => setIsCustomBuilderOpen(false)}
+            onSaved={(_record, templateId) => setTemplate(templateId)}
+          />
+        </Suspense>
+      )}
+    </>
   );
 }

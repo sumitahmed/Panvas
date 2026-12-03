@@ -80,7 +80,7 @@ test('final inactive voice card emits saved color opacity coordinates and no mis
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: () => null, setItem: () => {}, removeItem: () => {} } });
   t.after(() => { if (previousStorage) Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: previousStorage }); else delete (globalThis as any).localStorage; });
   const [{ createServer }, React, { renderToStaticMarkup }, path] = await Promise.all([import('vite'), import('react'), import('react-dom/server'), import('node:path')]);
-  const server = await createServer({ configFile: false, root: process.cwd(), appType: 'custom', logLevel: 'silent', server: { middlewareMode: true }, optimizeDeps: { noDiscovery: true }, resolve: { alias: { '@': path.resolve('src') } } });
+  const server = await createServer({ configFile: false, root: process.cwd(), appType: 'custom', logLevel: 'silent', server: { middlewareMode: true, watch: null, ws: false, hmr: false }, optimizeDeps: { noDiscovery: true }, resolve: { alias: { '@': path.resolve('src') } } });
   t.after(() => server.close());
   const { StaticVoiceNote } = await server.ssrLoadModule('/src/components/notebook/NotebookVoiceNote.tsx');
   const object = createVoiceNoteObject(note); object.metadata.voiceOpacity = .5; object.metadata.voiceColor = '#dcecff';

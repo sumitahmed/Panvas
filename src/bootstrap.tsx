@@ -3,9 +3,13 @@ import ReactDOM from 'react-dom/client';
 import { Router, Route, Switch } from 'wouter';
 import { usePanvasLocation, isPublicRoute, isDesktop, normalizeBrowserHash } from '@/lib/location';
 import { LandingPage } from '@/components/marketing/LandingPage';
+import { PricingPage } from '@/components/marketing/PricingPage';
 import { PrivacyPolicyPage } from '@/components/legal/PrivacyPolicyPage';
 import { TermsOfServicePage } from '@/components/legal/TermsOfServicePage';
 import { SecurityPage } from '@/components/legal/SecurityPage';
+import { RefundPolicyPage } from '@/components/legal/RefundPolicyPage';
+import { DeliveryPolicyPage } from '@/components/legal/DeliveryPolicyPage';
+import { ContactPage } from '@/components/legal/ContactPage';
 import { RoadmapPage } from '@/components/marketing/RoadmapPage';
 import { DownloadPage } from '@/components/marketing/DownloadPage';
 import { NotFoundPage } from '@/components/marketing/NotFoundPage';
@@ -25,10 +29,14 @@ function PublicSurface() {
   return (
     <Router hook={usePanvasLocation}>
       <Switch>
+        <Route path="/pricing" component={PricingPage} />
         <Route path="/download" component={DownloadPage} />
         <Route path="/privacy" component={PrivacyPolicyPage} />
         <Route path="/terms" component={TermsOfServicePage} />
         <Route path="/security" component={SecurityPage} />
+        <Route path="/refund" component={RefundPolicyPage} />
+        <Route path="/delivery" component={DeliveryPolicyPage} />
+        <Route path="/contact" component={ContactPage} />
         <Route path="/roadmap" component={RoadmapPage} />
         <Route path="/landing" component={LandingPage} />
         <Route path="/app/landing" component={LandingPage} />
@@ -74,15 +82,15 @@ export function mountPanvas(): void {
     if (import.meta.env.DEV || location.hostname === 'localhost' || location.hostname === '127.0.0.1') {
       void navigator.serviceWorker.getRegistrations().then(registrations => {
         for (const registration of registrations) {
-          void registration.unregister();
+          void registration.unregister().catch(() => {});
         }
-      });
+      }).catch(() => {});
       if ('caches' in window) {
         void caches.keys().then(keys => {
           for (const key of keys) {
-            void caches.delete(key);
+            void caches.delete(key).catch(() => {});
           }
-        });
+        }).catch(() => {});
       }
     } else if (location.protocol === 'https:') {
       const registerOfflineShell = () => {

@@ -31,7 +31,7 @@ const MATH_OCR_MODEL_ID = 'onnx-community/TexTeller3-ONNX';
 const MATH_OCR_MODEL_DTYPE = 'q8' as const;
 const MATH_OCR_APPROX_SIZE_MB = 317;
 const MATH_OCR_LICENSE = 'Apache-2.0';
-const WORKER_IDLE_TIMEOUT_MS = 90 * 1000;
+const WORKER_IDLE_TIMEOUT_MS = 45 * 1000;
 const MAX_PNG_BYTES = 10 * 1024 * 1024;
 const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 

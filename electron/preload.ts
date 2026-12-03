@@ -167,4 +167,43 @@ contextBridge.exposeInMainWorld('panvas', {
       };
     },
   },
+  aiSidecar: {
+    getInfo: () => ipcRenderer.invoke('aiSidecar:getInfo'),
+  },
+  secureStore: {
+    get: (key: string) => ipcRenderer.invoke('secureStore:get', key),
+    set: (key: string, value: string) => ipcRenderer.invoke('secureStore:set', key, value),
+    delete: (key: string) => ipcRenderer.invoke('secureStore:delete', key),
+  },
+  auth: {
+    onCallback: (listener: (callbackUrl: string) => void) => {
+      const wrapped = (_event: unknown, callbackUrl: unknown) => {
+        if (typeof callbackUrl === 'string') {
+          listener(callbackUrl);
+        }
+      };
+      ipcRenderer.on('auth:deepLinkCallback', wrapped);
+      return () => {
+        ipcRenderer.removeListener('auth:deepLinkCallback', wrapped);
+      };
+    },
+    consumePendingCallback: () => ipcRenderer.invoke('auth:consumePendingCallback'),
+    openExternalUrl: (url: string) => ipcRenderer.invoke('auth:openExternalUrl', url),
+  },
+  fileOpen: {
+    onFilesOpened: (listener: (filePaths: string[]) => void) => {
+      const wrapped = (_event: unknown, filePaths: unknown) => {
+        if (Array.isArray(filePaths)) {
+          const valid = filePaths.filter((p): p is string => typeof p === 'string' && p.length > 0);
+          if (valid.length > 0) listener(valid);
+        }
+      };
+      ipcRenderer.on('fileOpen:opened', wrapped);
+      return () => {
+        ipcRenderer.removeListener('fileOpen:opened', wrapped);
+      };
+    },
+    consumePending: () => ipcRenderer.invoke('fileOpen:consumePending'),
+    readApprovedFile: (filePath: string) => ipcRenderer.invoke('fileOpen:readApprovedFile', filePath),
+  },
 });

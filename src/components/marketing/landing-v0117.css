@@ -1,0 +1,285 @@
+/* ============================================
+   PANVAS v0.1.17 — Dedicated Flagship Advertising Bands
+   Exact original Panvas aesthetic: crisp off-white canvas,
+   bold tight-tracked sans, #345fba cobalt highlights,
+   Panvas Hand annotations, layered 3D perspective frames.
+   ============================================ */
+
+.pl-showcase-pic { display: block; width: 100%; height: 100%; }
+.pl-hero-video-frame .pl-hero-video { object-fit: cover; object-position: top left; }
+
+.pl-v17-band { padding-block: clamp(78px, 7.5vw, 118px); }
+.pl-v17-band-head { align-items: end; margin-bottom: clamp(36px, 4vw, 56px); }
+.pl-v17-band-head p { margin-top: 0; }
+.pl-v17-band-head .pl-sketch-note { margin-top: 14px; transform: rotate(-2.5deg); }
+.pl-v17-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font: 9px/1.2 ui-monospace, Consolas, monospace;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  padding: 4px 8px;
+  border: 1px solid #345fba4a;
+  border-radius: 4px;
+  background: #345fba0e;
+  color: #254f9d;
+}
+
+/* Band A: Panvas AI Studio — Full-Width Elevated Showcase */
+.pl-ai-band { background: linear-gradient(180deg, transparent, #e9f1f855 45%, transparent); }
+.pl-ai-stage { position: relative; margin-top: 12px; }
+.pl-ai-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  margin-bottom: 22px;
+}
+.pl-ai-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 11px;
+  border-radius: 5px;
+  border: 1px solid #c7d5e2;
+  background: #fcfaf5;
+  font: 11px/1.2 ui-monospace, Consolas, monospace;
+  color: #2c4356;
+  box-shadow: 0 3px 10px -6px #1c355430;
+  transition: transform 180ms var(--ease-out), border-color 180ms ease;
+}
+.pl-ai-chip.is-accent { border-color: #345fba66; color: #254f9d; background: #eef4fc; }
+.pl-ai-chip:hover { transform: translateY(-2px); border-color: #345fba; }
+.pl-ai-showcase {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 296px;
+  gap: clamp(18px, 2.2vw, 28px);
+  align-items: center;
+  max-width: 1240px;
+}
+.pl-ai-frame {
+  position: relative;
+  min-width: 0;
+  padding: 7px;
+  border-radius: 8px;
+  background: linear-gradient(145deg, #ffffff, #d9e4ee 55%, #f9fbfd);
+  border: 1px solid #cfdbe6;
+  box-shadow: 0 2px 4px #1f364d10, 0 34px 64px -32px #1c375766;
+  transform: perspective(1500px) rotateX(1deg);
+  transition: transform 340ms var(--ease-out), box-shadow 340ms var(--ease-out);
+}
+.pl-ai-frame:hover {
+  transform: perspective(1500px) rotateX(0deg) translateY(-3px);
+  box-shadow: 0 4px 8px #1f364d12, 0 42px 74px -34px #1c375778;
+}
+.pl-ai-viewport {
+  width: 100%;
+  aspect-ratio: 1024 / 588;
+  overflow: hidden;
+  border-radius: 4px;
+  background: #fbf9f4;
+}
+.pl-ai-viewport img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.pl-ai-tools-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid #cfdbe6;
+  background: #fcfaf5;
+  box-shadow: 0 2px 4px #1f364d10, 0 26px 48px -28px #1c375758;
+  transition: transform 280ms var(--ease-out), border-color 220ms ease;
+}
+.pl-ai-tools-card:hover { transform: translateY(-3px); border-color: #9cb4cc; }
+.pl-ai-tools-card .pl-v17-kicker { align-self: flex-start; }
+.pl-ai-tools-viewport {
+  width: 100%;
+  aspect-ratio: 341 / 450;
+  overflow: hidden;
+  border-radius: 5px;
+  border: 1px solid #dcd8ce;
+  background: #ebe7de;
+}
+.pl-ai-tools-viewport img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.pl-section .pl-ai-tools-cap {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: #4f6374;
+}
+.pl-ai-foot {
+  max-width: 1240px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  margin-top: 18px;
+  font: 10px/1.5 ui-monospace, Consolas, monospace;
+  color: #556e82;
+}
+
+/* Band B: Office Studios, OneNote Import & Split PDF — Asymmetric 2x2 Bento */
+.pl-bento-grid {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: clamp(20px, 2.4vw, 30px);
+}
+.pl-bento-card {
+  grid-column: span 6;
+  display: flex;
+  flex-direction: column;
+  padding: clamp(18px, 2.2vw, 26px);
+  border-radius: 7px;
+  border: 1px solid #d5d2c8;
+  background: #fcfaf5;
+  box-shadow: 0 18px 36px -28px #223b5748;
+  transition: transform 260ms var(--ease-out), border-color 220ms ease, box-shadow 260ms var(--ease-out);
+}
+.pl-bento-card.is-wide { grid-column: span 7; }
+.pl-bento-card.is-narrow { grid-column: span 5; }
+.pl-bento-card:hover {
+  transform: translateY(-4px);
+  border-color: #9cb4cc;
+  box-shadow: 0 28px 48px -28px #1d39585c;
+}
+.pl-bento-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.pl-bento-card h3 {
+  margin: 0;
+  font-size: clamp(22px, 2vw, 28px);
+  font-weight: 580;
+  line-height: 1.12;
+  letter-spacing: -.04em;
+  color: #1c1917;
+}
+.pl-bento-card p {
+  margin: 10px 0 18px;
+  font-size: 14px;
+  line-height: 1.62;
+  color: #556470;
+  max-width: 52ch;
+}
+.pl-bento-media {
+  margin-top: auto;
+  border-radius: 5px;
+  border: 1px solid #d8d5cc;
+  overflow: hidden;
+  background: #f5f2eb;
+  aspect-ratio: 16 / 10;
+}
+.pl-bento-media.is-square { aspect-ratio: 11 / 9; }
+.pl-bento-media img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top center;
+  transition: transform 360ms var(--ease-out);
+}
+.pl-bento-card:hover .pl-bento-media img { transform: scale(1.018); }
+
+/* Band C: Active Recall, Lecture Video PiP & 52 Designer Covers */
+.pl-study-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: clamp(20px, 2.4vw, 30px);
+}
+.pl-study-grid .pl-bento-card { grid-column: auto; }
+.pl-study-covers {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: .72fr 1.28fr;
+  gap: clamp(24px, 3.5vw, 48px);
+  align-items: center;
+  padding: clamp(22px, 2.8vw, 34px);
+  border-radius: 7px;
+  border: 1px solid #d5d2c8;
+  background: #fcfaf5;
+  box-shadow: 0 20px 40px -28px #223b5748;
+}
+.pl-study-covers h3 {
+  margin: 12px 0 0;
+  font-size: clamp(26px, 2.5vw, 36px);
+  font-weight: 580;
+  line-height: 1.08;
+  letter-spacing: -.045em;
+}
+.pl-study-covers p { margin: 14px 0 0; font-size: 14.5px; line-height: 1.65; color: #556470; }
+.pl-covers-pair {
+  display: grid;
+  grid-template-columns: 1.05fr .95fr;
+  gap: 14px;
+  align-items: stretch;
+}
+.pl-covers-pair figure {
+  margin: 0;
+  border-radius: 5px;
+  border: 1px solid #d8d5cc;
+  overflow: hidden;
+  background: #f5f2eb;
+  aspect-ratio: 10 / 9;
+}
+.pl-covers-pair img { width: 100%; height: 100%; object-fit: cover; object-position: top center; }
+.pl-covers-note { margin-top: 16px; display: block; transform: rotate(-2deg); }
+
+/* Band D: Video Showcase Slot 2 — Panvas Pro + Pricing Spotlight */
+.pl-pro { padding-block: clamp(86px, 8.5vw, 130px); }
+.pl-pro-grid {
+  display: grid;
+  grid-template-columns: .86fr 1.24fr;
+  gap: clamp(32px, 5vw, 72px);
+  align-items: center;
+}
+.pl-pro-ledger { margin: 26px 0 0; border-top: 1px solid #c6cec9; }
+.pl-pro-row {
+  display: grid;
+  grid-template-columns: 152px 1fr;
+  gap: 16px;
+  padding: 14px 0;
+  border-bottom: 1px solid #c6cec9;
+  align-items: baseline;
+}
+.pl-pro-row dt {
+  font: 10px/1.4 ui-monospace, Consolas, monospace;
+  letter-spacing: .09em;
+  text-transform: uppercase;
+  color: #567387;
+}
+.pl-pro-row dd { margin: 0; font-size: 13.5px; line-height: 1.55; color: #2f3e49; }
+.pl-pro-row dd strong { font-weight: 650; color: #1c1917; }
+.pl-pro-actions { margin-top: 24px; }
+.pl-pro-stage { position: relative; min-width: 0; }
+.pl-pro-stage .pl-sketch-note { display: block; margin-bottom: 14px; transform: rotate(-2.5deg); }
+.pl-pro-depth {
+  transform: perspective(1400px) rotateY(-2deg);
+  transition: transform 320ms var(--ease-out);
+}
+.pl-pro-depth:hover { transform: perspective(1400px) rotateY(0deg); }
+.pl-pro-depth .pl-hero-video-frame { aspect-ratio: 1024 / 588; }
+.pl-pro-depth .pl-hero-video-frame .pl-hero-video { object-fit: contain; aspect-ratio: 1024 / 588; }
+
+@media (max-width: 960px) {
+  .pl-ai-showcase { grid-template-columns: 1fr; }
+  .pl-ai-tools-card { max-width: 280px; margin-inline: auto; }
+  .pl-bento-card, .pl-bento-card.is-wide, .pl-bento-card.is-narrow { grid-column: span 12; }
+  .pl-study-grid, .pl-study-covers, .pl-pro-grid { grid-template-columns: 1fr; }
+  .pl-ai-frame, .pl-pro-depth { transform: none; }
+}
+
+@media (max-width: 760px) {
+  .pl-v17-band, .pl-pro { padding-block: 64px; }
+  .pl-covers-pair { grid-template-columns: 1fr; }
+  .pl-pro-row { grid-template-columns: 1fr; gap: 4px; }
+  .pl-ai-foot { flex-direction: column; align-items: flex-start; gap: 4px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pl-ai-frame, .pl-ai-tools-card, .pl-bento-card, .pl-bento-media img, .pl-pro-depth, .pl-ai-chip {
+    transform: none !important;
+    transition: none !important;
+  }
+}

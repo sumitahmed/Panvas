@@ -8,6 +8,7 @@ import { AudioPlaybackController, audioNoteTitle, createPlaybackBlob, formatAudi
 import { clampVoiceNoteRect, voiceNoteStyle, VOICE_NOTE_COLORS } from '@/services/audio/voiceNoteObjects';
 import { changeVoiceObject } from '@/services/audio/voiceNoteCommands';
 import { OverlayManager } from '@/components/ui/OverlayManager';
+import { safeReleasePointerCapture, safeSetPointerCapture } from './engine/InputManager';
 
 const idle: AudioPlaybackState = { activeNoteId: null, status: 'idle', elapsedMs: 0, durationMs: 0 };
 
@@ -73,7 +74,7 @@ export function NotebookVoiceNote({ object, note, engine, editable, onChange, on
     cleanup.current?.();
     engine.selection.selectElement(object.id, 'text');
     const target = event.currentTarget as HTMLElement;
-    target.setPointerCapture(event.pointerId);
+    safeSetPointerCapture(target, event.pointerId);
     const start = structuredClone(engine.texts.getTexts().find(item => item.id === object.id) ?? object);
     const zoom = (root.current?.getBoundingClientRect().width ?? object.width) / object.width;
     const origin = { x: event.clientX, y: event.clientY };
@@ -91,7 +92,7 @@ export function NotebookVoiceNote({ object, note, engine, editable, onChange, on
       target.removeEventListener('pointermove', move);
       target.removeEventListener('pointerup', up);
       target.removeEventListener('pointercancel', cancel);
-      if (target.hasPointerCapture(event.pointerId)) target.releasePointerCapture(event.pointerId);
+      safeReleasePointerCapture(target, event.pointerId);
       cleanup.current = undefined;
       setTransforming(false);
       const after = structuredClone(engine.texts.getTexts().find(item => item.id === object.id) ?? start);

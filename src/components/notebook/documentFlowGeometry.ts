@@ -18,8 +18,12 @@ export function positionedContentBottom(objects: readonly NotebookObject[]): num
     if (object.type === 'stroke') {
       for (const point of object.points) bottom = Math.max(bottom, point.y + object.thickness);
     } else {
+      const estimatedHeight = object.type === 'text' && typeof object.metadata?.estimatedHeight === 'number' && Number.isFinite(object.metadata.estimatedHeight)
+        ? object.metadata.estimatedHeight
+        : 0;
+      const objHeight = object.height ?? estimatedHeight;
       // A diagonal conservatively retains rotated positioned content.
-      bottom = Math.max(bottom, object.y + (object.rotation ? Math.hypot(object.width, object.height ?? 0) : object.height ?? 0));
+      bottom = Math.max(bottom, object.y + (object.rotation ? Math.hypot(object.width, objHeight) : objHeight));
     }
   }
   return bottom;

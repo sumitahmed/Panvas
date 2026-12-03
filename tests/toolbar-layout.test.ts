@@ -2,17 +2,23 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import {
+  MOBILE_DOCK_GROUP_ORDER,
   resolveToolbarLayout,
   resolveFullscreenToolbarLayout,
   resolveMobileQuickTools,
   TOOLBAR_COMPACT_BREAKPOINT,
+  TOOLBAR_CORE_COLLAPSE_FLOOR,
   TOOLBAR_FULL_BREAKPOINT,
   TOOLBAR_MEDIUM_BREAKPOINT,
   TOOLBAR_MINIMAL_CELL_WIDTH,
   TOOLBAR_GROUP_ORDER,
   TOOLBAR_GROUP_WIDTHS,
   recordRecentColor,
+  shouldShowInlineWritingPresets,
 } from '../src/components/notebook/toolbarLayout.ts';
+import { DEFAULT_TOOL_STATE } from '../src/components/notebook/engine/drawingTypes.ts';
+import { ToolManager } from '../src/components/notebook/engine/ToolManager.ts';
+import { resolveViewportTier } from '../src/hooks/useViewportTier.ts';
 import {
   MAX_ACTIVE_CANVAS_PIXELS,
   MAX_CANVAS_DIMENSION,
@@ -21,90 +27,130 @@ import {
 } from '../src/components/notebook/engine/ViewportManager.ts';
 
 const ALL_GROUPS = [...TOOLBAR_GROUP_ORDER];
+const LOCKED_DIRECT_GROUPS = ['history', 'core', 'highlighter', 'marker', 'pencil', 'handwriting'] as const;
+const LOCKED_OVERFLOW_GROUPS = ['tape', 'image', 'shapes', 'ruler', 'laser', 'gestures', 'format'] as const;
 
-test('mobile quick tools keep Hand direct and fit each narrow width', () => {
-  for (const width of [132, 176, 220, 280, 308, 352, 360, 375, 390, 412, 430]) {
-    const tools = resolveMobileQuickTools(width);
-    assert.ok(tools.includes('hand'));
-    assert.ok(tools.includes('pen'));
-    assert.equal(new Set(tools).size, tools.length);
-    assert.ok((tools.length + (tools.includes('history') ? 1 : 0) + 1) * 44 <= width);
-  }
-  assert.deepEqual(resolveMobileQuickTools(360), ['history', 'pen', 'select', 'hand', 'eraser', 'text']);
-  assert.deepEqual(resolveMobileQuickTools(220), ['pen', 'select', 'hand', 'eraser']);
+test('TOOLBAR_GROUP_ORDER locks Undo/Redo first on desktop & tablet and MOBILE_DOCK_GROUP_ORDER keeps 5 tools first on phone', () => {
+  assert.deepEqual(TOOLBAR_GROUP_ORDER, [
+    'history',
+    'core',
+    'highlighter',
+    'marker',
+    'pencil',
+    'handwriting',
+    'tape',
+    'image',
+    'shapes',
+    'ruler',
+    'laser',
+    'gestures',
+    'format',
+  ]);
+  assert.deepEqual(MOBILE_DOCK_GROUP_ORDER, [
+    'core',
+    'history',
+    'highlighter',
+    'marker',
+    'pencil',
+    'handwriting',
+    'tape',
+    'image',
+    'shapes',
+    'ruler',
+    'laser',
+    'gestures',
+    'format',
+  ]);
+  assert.equal(TOOLBAR_CORE_COLLAPSE_FLOOR, 448);
+  assert.equal(TOOLBAR_GROUP_WIDTHS.core, 232);
+  assert.equal(TOOLBAR_GROUP_WIDTHS.history, 98);
+  assert.equal(TOOLBAR_GROUP_WIDTHS.highlighter, 54);
+  assert.equal(TOOLBAR_GROUP_WIDTHS.marker, 54);
+  assert.equal(TOOLBAR_GROUP_WIDTHS.pencil, 54);
+  assert.equal(TOOLBAR_GROUP_WIDTHS.handwriting, 54);
 });
+
+test('mobile quick tools keep all 5 core tools direct even below 352px and include history at >= 352px', () => {
+  for (const width of [132, 176, 220, 280, 308, 351]) {
+    const tools = resolveMobileQuickTools(width);
+    assert.deepEqual(tools, ['pen', 'eraser', 'hand', 'select', 'text'], `width ${width}`);
+  }
+  for (const width of [352, 360, 375, 390, 412, 430, 440]) {
+    const tools = resolveMobileQuickTools(width);
+    assert.deepEqual(tools, ['pen', 'eraser', 'hand', 'select', 'text', 'history'], `width ${width}`);
+    assert.equal(new Set(tools).size, tools.length);
+    assert.ok((tools.length + 2) * 44 <= width || width === 352, `8 controls fit at ${width}`);
+  }
+  // Default null width (375px iPhone SE) shows all 5 core tools + Undo/Redo + More (8 * 44 = 352 <= 367).
+  assert.deepEqual(resolveMobileQuickTools(null), ['pen', 'eraser', 'hand', 'select', 'text', 'history']);
+  assert.equal((resolveMobileQuickTools(375).length + 2) * 44, 352);
+});
+
 // Smallest width at which the fit check can still show every group:
-// chrome + overflow button + all group widths.
+// chrome + all group widths.
 const FULL_FIT_WIDTH =
   70 + ALL_GROUPS.reduce((sum, id) => sum + TOOLBAR_GROUP_WIDTHS[id], 0);
 
-test('unknown width (before first measurement) renders every group', () => {
+test('unknown width (before first measurement) renders locked 6 primary/secondary groups', () => {
   const layout = resolveToolbarLayout(null);
-  assert.deepEqual(layout.visible, ['history', 'handwriting', 'primary', 'select', 'hand']);
-  assert.deepEqual(layout.overflow, ['pencil', 'image', 'shapes', 'ruler', 'laser', 'gestures', 'format']);
+  assert.deepEqual(layout.visible, [...LOCKED_DIRECT_GROUPS]);
+  assert.deepEqual(layout.overflow, [...LOCKED_OVERFLOW_GROUPS]);
   assert.equal(layout.compact, false);
 });
 
-test('desktop bracket (>= full breakpoint) keeps every group directly visible', () => {
-  for (const width of [TOOLBAR_FULL_BREAKPOINT, 1200, 1600]) {
+test('desktop and tablet landscape brackets (752, 1000, 1212, >= full breakpoint) fit all 6 locked groups directly', () => {
+  for (const width of [712, 752, 960, 1000, TOOLBAR_FULL_BREAKPOINT, 1212, 1280, 1492, 1600]) {
     const layout = resolveToolbarLayout(width);
-    assert.deepEqual(layout.visible, ['history', 'handwriting', 'primary', 'select', 'hand'], `width ${width}`);
-    assert.deepEqual(layout.overflow, ['pencil', 'image', 'shapes', 'ruler', 'laser', 'gestures', 'format'], `width ${width}`);
-  }
-});
-
-test('half-window bracket (720-959px) keeps primary tools and select, moves secondary groups into More', () => {
-  for (const width of [TOOLBAR_MEDIUM_BREAKPOINT, 800, 959]) {
-    const layout = resolveToolbarLayout(width);
-    assert.deepEqual(layout.visible, ['history', 'handwriting', 'primary', 'select', 'hand'], `width ${width}`);
-    assert.deepEqual(layout.overflow, ['pencil', 'image', 'shapes', 'ruler', 'laser', 'gestures', 'format'], `width ${width}`);
+    assert.deepEqual(layout.visible, [...LOCKED_DIRECT_GROUPS], `width ${width}`);
+    assert.deepEqual(layout.overflow, [...LOCKED_OVERFLOW_GROUPS], `width ${width}`);
     assert.equal(layout.compact, false, `width ${width}`);
   }
 });
 
-test('small desktop bracket keeps handwriting recognition and all primary writing tools direct', () => {
-  for (const width of [TOOLBAR_COMPACT_BREAKPOINT, 640, 719]) {
+test('mid-width brackets (448-663px) keep history + core directly visible and never collapse into active-tool', () => {
+  for (const width of [TOOLBAR_CORE_COLLAPSE_FLOOR, 502, TOOLBAR_COMPACT_BREAKPOINT, 610, 640]) {
     const layout = resolveToolbarLayout(width);
-    assert.deepEqual(layout.visible.slice(0, 3), ['history', 'handwriting', 'primary'], `width ${width}`);
-    if (width >= 600) assert.ok(layout.visible.includes('select'), `width ${width}`);
     assert.equal(layout.compact, false, `width ${width}`);
+    assert.deepEqual(layout.visible.slice(0, 2), ['history', 'core'], `width ${width}`);
+    assert.ok(!layout.visible.includes('active-tool'), `core must not collapse at width ${width}`);
   }
+  assert.deepEqual(resolveToolbarLayout(448).visible, ['history', 'core']);
+  assert.deepEqual(resolveToolbarLayout(502).visible, ['history', 'core', 'highlighter']);
+  assert.deepEqual(resolveToolbarLayout(560).visible, ['history', 'core', 'highlighter', 'marker']);
+  assert.deepEqual(resolveToolbarLayout(610).visible, ['history', 'core', 'highlighter', 'marker', 'pencil']);
 });
 
-test('narrow bracket (< 560px) collapses to history + active-tool + More', () => {
-  for (const width of [559, 480, 360]) {
+test('sub-448px bracket (< 448px) degrades gracefully to history + active-tool or active-tool + More for narrow splits', () => {
+  for (const width of [100, TOOLBAR_MINIMAL_CELL_WIDTH, 195, 269]) {
     const layout = resolveToolbarLayout(width);
     assert.equal(layout.compact, true, `width ${width}`);
-    assert.deepEqual(
-      layout.visible.slice(0, 3),
-      ['history', 'handwriting', 'active-tool'],
-      `width ${width}`,
-    );
-    // Select stays unless the width cannot hold it.
-    if (layout.visible.length > 3) {
-      assert.equal(layout.visible[3], 'select', `width ${width}`);
+    assert.deepEqual(layout.visible, ['active-tool'], `width ${width}`);
+    assert.ok(layout.overflow.includes('core'), `width ${width}`);
+    assert.ok(layout.overflow.includes('history'), `width ${width}`);
+  }
+  for (const width of [270, 320, 400, 447]) {
+    const withHistory = resolveToolbarLayout(width);
+    assert.equal(withHistory.compact, true, `width ${width}`);
+    assert.deepEqual(withHistory.visible, ['history', 'active-tool'], `width ${width}`);
+    assert.ok(withHistory.overflow.includes('core'), `width ${width}`);
+    assert.ok(!withHistory.overflow.includes('history'), `width ${width}`);
+  }
+});
+
+test('compact active secondary tool is represented once and not duplicated in More', () => {
+  for (const width of [195, 269, 300, 400]) {
+    for (const activeGroup of ['highlighter', 'marker', 'pencil', 'shapes', 'laser'] as const) {
+      const layout = resolveToolbarLayout(width, activeGroup);
+      assert.ok(layout.visible.includes('active-tool'), `width ${width} group ${activeGroup}`);
+      assert.ok(!layout.visible.includes(activeGroup), `width ${width} group ${activeGroup}`);
+      assert.ok(!layout.overflow.includes(activeGroup), `width ${width} group ${activeGroup}`);
+      assert.ok(layout.overflow.includes('core'), `width ${width} group ${activeGroup}`);
     }
-    // Primary tools remain reachable through the overflow menu.
-    assert.ok(layout.overflow.includes('primary'), `width ${width}`);
   }
-});
-
-test('compact active Select is represented once and is not duplicated in More', () => {
-  for (const width of [195, 269, 360, 559]) {
-    const layout = resolveToolbarLayout(width, 'select');
-    assert.ok(layout.visible.includes('active-tool'), `width ${width}`);
-    assert.ok(!layout.visible.includes('select'), `width ${width}`);
-    assert.ok(!layout.overflow.includes('select'), `width ${width}`);
-  }
-});
-
-test('fullscreen active Select is not repeated in an overflow group', () => {
-  const layout = resolveFullscreenToolbarLayout(620, 'select');
-  assert.ok(!layout.overflow.includes('select'));
 });
 
 test('every tool group is always either visible or in the overflow menu', () => {
-  const widths = [null, 100, 150, 195, 360, 480, 559, 560, 640, 719, 720, 800, 959, 960, 1200];
+  const widths = [null, 100, 150, 195, 270, 319, 320, 360, 447, 448, 480, 559, 560, 640, 712, 752, 960, 1000, 1212, 1600];
   for (const width of widths) {
     const layout = resolveToolbarLayout(width);
     const accounted = new Set<string>(layout.visible);
@@ -115,13 +161,9 @@ test('every tool group is always either visible or in the overflow menu', () => 
   }
 });
 
-test('the rendered toolbar never exceeds the measured container width', () => {
+test('the rendered toolbar never exceeds the measured container width above core fit floor or below collapse floor', () => {
   const PADDING_AND_HIDE = 70;
   const MORE_BUTTON = 48;
-  // Below ~172px not even the minimal tier (chrome + active-tool + More)
-  // fits; that range is outside every supported target (Electron enforces
-  // minWidth 680, leaving the toolbar cell >= ~195px) and is documented as a
-  // browser-only floor.
   for (let width = 180; width <= 1600; width += 20) {
     const layout = resolveToolbarLayout(width);
     const inlineWidth = layout.visible.reduce(
@@ -136,56 +178,12 @@ test('the rendered toolbar never exceeds the measured container width', () => {
   }
 });
 
-test('minimal tier keeps recognition direct when it fits and otherwise keeps only the active tool', () => {
-  // Worst case reachable in Electron: 680px window minimum with the 280px
-  // sidebar open leaves the toolbar cell around 195px.
-  for (const width of [100, TOOLBAR_MINIMAL_CELL_WIDTH, 195]) {
-    const layout = resolveToolbarLayout(width);
-    assert.equal(layout.compact, true, `width ${width}`);
-    assert.deepEqual(layout.visible, ['active-tool'], `width ${width}`);
-    assert.ok(layout.overflow.includes('primary'), `width ${width}`);
-    assert.ok(layout.overflow.includes('history'), `width ${width}`);
-  }
-  const recognitionTier = resolveToolbarLayout(269);
-  assert.deepEqual(recognitionTier.visible, ['handwriting', 'active-tool']);
-  assert.ok(recognitionTier.overflow.includes('history'));
-});
-
-test('history is directly visible whenever the cell can hold it', () => {
-  for (const width of [340, 400, 559]) {
-    const layout = resolveToolbarLayout(width);
-    assert.ok(layout.visible.includes('history'), `width ${width}`);
-  }
-  // Below the minimal cell width history moves into the overflow menu.
-  const layout = resolveToolbarLayout(150);
-  assert.ok(!layout.visible.includes('history'));
-  assert.ok(layout.overflow.includes('history'));
-});
-
-test('group order overflows secondary tools before primary tools', () => {
-  // The overflow list must be a suffix of the group order, and 'primary' may
-  // never be overflowed while 'format' is still visible.
-  assert.equal(TOOLBAR_GROUP_ORDER.indexOf('primary') < TOOLBAR_GROUP_ORDER.indexOf('format'), true);
-  const layout = resolveToolbarLayout(720);
+test('group order overflows trailing utility tools before core writing tools', () => {
+  assert.equal(TOOLBAR_GROUP_ORDER.indexOf('core') < TOOLBAR_GROUP_ORDER.indexOf('format'), true);
+  const layout = resolveToolbarLayout(TOOLBAR_MEDIUM_BREAKPOINT);
   assert.equal(layout.overflow.includes('format'), true);
-  assert.equal(layout.overflow.includes('primary'), false);
-});
-
-test('Pencil and Shapes stay in More while Select and Hand are direct when width permits', () => {
-  for (const width of [640, 720, 960, TOOLBAR_FULL_BREAKPOINT, 1600]) {
-    const layout = resolveToolbarLayout(width);
-    assert.deepEqual(layout.visible.slice(-2), ['select', 'hand']);
-    for (const group of ['pencil', 'shapes'] as const) {
-      assert.ok(layout.overflow.includes(group));
-      assert.ok(!layout.visible.includes(group));
-    }
-  }
-  for (const width of [195, 480]) {
-    const layout=resolveToolbarLayout(width,'pencil');
-    assert.ok(layout.visible.includes('active-tool'));
-    assert.ok(layout.overflow.includes('primary'));
-    assert.ok(!layout.overflow.includes('pencil'));
-  }
+  assert.equal(layout.overflow.includes('core'), false);
+  assert.equal(layout.overflow.includes('history'), false);
 });
 
 test('desktop primary sequence fits before the More button', () => {
@@ -195,12 +193,31 @@ test('desktop primary sequence fits before the More button', () => {
   assert.ok(FULL_FIT_WIDTH > directWidth);
 });
 
-test('primary toolbar source order is Undo, Redo, Handwriting, Pen, Highlighter, Marker, Eraser, Text, Select, Hand', async () => {
+test('desktop/tablet toolbar places Undo/Redo first while phone dock keeps 5 tools first', async () => {
   const toolbar = await readFile(new URL('../src/components/notebook/NotebookFloatingToolbar.tsx', import.meta.url), 'utf8');
-  const keys = ['key="undo"', 'key="redo"', 'key="handwriting-to-text"', 'key="pen"', 'key="highlighter"', 'key="marker"', 'key="eraser"', 'key="text"', 'key="select"', 'key="hand"'];
+  const keys = [
+    'key="undo"',
+    'key="redo"',
+    'key="pen"',
+    'key="eraser"',
+    'key="hand"',
+    'key="select"',
+    'key="text"',
+    'key="highlighter"',
+    'key="marker"',
+    'key="pencil"',
+    'key="handwriting-to-text"',
+  ];
   const positions = keys.map(key => toolbar.indexOf(key));
   assert.ok(positions.every(position => position >= 0));
   assert.deepEqual([...positions].sort((left, right) => left - right), positions);
+
+  // Phone dock renders core (Pen, Eraser, Hand, Select, Text) then history,
+  // while tablet/desktop docks resolve Undo/Redo first via TOOLBAR_GROUP_ORDER.
+  assert.match(toolbar, /const usePhoneToolOrder = isPhone \|\| viewportTier === 'phone'/);
+  assert.match(toolbar, /\{usePhoneToolOrder && <>\s*\{groupById\.get\('core'\)\?\.items\}\s*\{mobileQuickTools\.includes\('history'\) && groupById\.get\('history'\)\?\.items\}/);
+  assert.match(toolbar, /MOBILE_DOCK_GROUP_ORDER\.filter/);
+  assert.match(toolbar, /group !== 'core' && !\(group === 'history' && mobileQuickTools\.includes\('history'\)\)/);
 });
 
 test('toolbar exposes one Shapes family trigger backed by the complete existing picker', async () => {
@@ -211,7 +228,7 @@ test('toolbar exposes one Shapes family trigger backed by the complete existing 
   }
 });
 
-test('fullscreen notebook chrome is one hideable drawing-tool header', async () => {
+test('fullscreen notebook chrome is one hideable drawing-tool header (Contract A)', async () => {
   const [renderer, toolbar] = await Promise.all([
     readFile(new URL('../src/components/notebook/NotebookRenderer.tsx', import.meta.url), 'utf8'),
     readFile(new URL('../src/components/notebook/NotebookFloatingToolbar.tsx', import.meta.url), 'utf8'),
@@ -219,7 +236,7 @@ test('fullscreen notebook chrome is one hideable drawing-tool header', async () 
   const start = renderer.indexOf('aria-label="Fullscreen notebook tools"');
   // Stop before the normal-mode utility header so the assertions only inspect
   // the fullscreen branch itself.
-  const end = renderer.indexOf("{!isMobileViewport && !useMobileDock && workspaceViewMode !== 'present' && notebookModeLevel !== 2", start);
+  const end = renderer.indexOf("{!useCompactDocumentChrome && workspaceViewMode !== 'present' && notebookModeLevel !== 2", start);
   assert.ok(start >= 0 && end > start, 'fullscreen toolbar block should be present');
   const fullscreen = renderer.slice(start, end);
   assert.match(renderer, /aria-label="Fullscreen notebook tools"/);
@@ -233,21 +250,34 @@ test('fullscreen notebook chrome is one hideable drawing-tool header', async () 
   assert.match(toolbar, /WritingPresetStrip/);
 });
 
-test('fullscreen layout prioritizes history, writing tools, and select before secondary tools', () => {
+test('fullscreen layout prioritizes core, history, and secondary writing tools before trailing utilities', () => {
   const layout = resolveFullscreenToolbarLayout(820);
-  assert.deepEqual(layout.visible, ['history', 'handwriting', 'primary', 'select', 'hand']);
-  assert.ok(layout.overflow.includes('pencil'));
-  assert.ok(layout.overflow.includes('gestures'));
+  assert.deepEqual(layout.visible, [...LOCKED_DIRECT_GROUPS]);
+  assert.deepEqual(layout.overflow, [...LOCKED_OVERFLOW_GROUPS]);
 
   const narrow = resolveFullscreenToolbarLayout(620);
-  assert.ok(narrow.visible.includes('primary'));
+  assert.ok(narrow.visible.includes('core'));
+  assert.ok(narrow.visible.includes('pencil'));
   assert.ok(narrow.overflow.includes('shapes'));
+
+  const coreWithHistory = resolveFullscreenToolbarLayout(448);
+  assert.deepEqual(coreWithHistory.visible, ['history', 'core']);
+  assert.equal(coreWithHistory.compact, false);
+
+  const sub448WithHistory = resolveFullscreenToolbarLayout(340);
+  assert.deepEqual(sub448WithHistory.visible, ['history', 'active-tool']);
+  assert.equal(sub448WithHistory.compact, true);
+
+  const sub270 = resolveFullscreenToolbarLayout(240, 'laser');
+  assert.deepEqual(sub270.visible, ['active-tool']);
+  assert.equal(sub270.compact, true);
+  assert.ok(!sub270.overflow.includes('laser'));
 });
 
 test('fullscreen desktop host exposes all writing tools from available host width', async () => {
   const renderer = await readFile(new URL('../src/components/notebook/NotebookRenderer.tsx', import.meta.url), 'utf8');
   const layout = resolveFullscreenToolbarLayout(900);
-  assert.deepEqual(layout.visible, ['history', 'handwriting', 'primary', 'select', 'hand']);
+  assert.deepEqual(layout.visible, [...LOCKED_DIRECT_GROUPS]);
   assert.match(renderer, /left-3 right-3 top-3[^\"]*min-w-0/);
   assert.match(renderer, /availableWidth=\{fullscreenToolbarHostWidth/);
   assert.doesNotMatch(renderer, /aria-label="Fullscreen notebook tools"[^>]+left-1\/2/);
@@ -264,10 +294,10 @@ test('fullscreen measurement host is full-width but the painted toolbar surface 
   assert.match(toolbar, /fullscreenToolOnly \? 'w-auto max-w-full' : 'w-full'/);
 });
 
-test('fullscreen exit remains beside the expanded toolbar and reachable after restore', async () => {
+test('fullscreen exit remains beside the expanded toolbar and reachable after restore (Contract A)', async () => {
   const renderer = await readFile(new URL('../src/components/notebook/NotebookRenderer.tsx', import.meta.url), 'utf8');
-  const start = renderer.indexOf("!isMobileViewport && !useMobileDock && workspaceViewMode !== 'present' && notebookModeLevel === 2");
-  const end = renderer.indexOf("!isMobileViewport && !useMobileDock && workspaceViewMode !== 'present' && notebookModeLevel !== 2", start);
+  const start = renderer.indexOf("!useCompactDocumentChrome && workspaceViewMode !== 'present' && notebookModeLevel === 2");
+  const end = renderer.indexOf("!useCompactDocumentChrome && workspaceViewMode !== 'present' && notebookModeLevel !== 2", start);
   assert.ok(start > -1 && end > start, 'inspect the desktop fullscreen branch, independently of the mobile header');
   const fullscreen = renderer.slice(start, end);
   assert.match(fullscreen, /NotebookWorkspaceControls focusOnly embedded/);
@@ -275,10 +305,15 @@ test('fullscreen exit remains beside the expanded toolbar and reachable after re
   assert.match(fullscreen, /aria-label="Show fullscreen tools and exit control"/);
 });
 
-test('writing presets are outside the primary toolbar flex flow', async () => {
+test('writing presets are outside the primary toolbar flex flow and prevent swatch ring clipping', async () => {
   const toolbar = await readFile(new URL('../src/components/notebook/NotebookFloatingToolbar.tsx', import.meta.url), 'utf8');
-  assert.doesNotMatch(toolbar, /groupId === 'primary' && showInlineWritingPresets/);
+  assert.doesNotMatch(toolbar, /groupId === 'core' && showInlineWritingPresets/);
   assert.match(toolbar, /panvas-writing-preset-host[^\"]*absolute[^\"]*top-full/);
+  assert.match(toolbar, /panvas-writing-preset-strip flex min-h-10 shrink-0 items-center gap-1 py-1 px-2 max-\[599px\]:min-h-9/);
+  assert.match(toolbar, /panvas-toolbar-swatch relative inline-flex h-7 w-7/);
+  assert.match(toolbar, /showToolChip=\{usePhoneToolOrder && activeTool !== 'pen'\}/);
+  assert.match(toolbar, /asSheet=\{viewportTier === 'phone'\}/);
+  assert.match(toolbar, /active:scale-\[0\.97\]/);
 });
 
 test('text formatting and writing presets are mutually exclusive contextual surfaces', async () => {
@@ -335,7 +370,7 @@ test('high-DPR 400% backing remains bounded and active pages exceed inactive pre
   assert.ok(Math.floor(595 * active) * Math.floor(842 * active) <= MAX_ACTIVE_CANVAS_PIXELS);
 
   const pageView = await readFile(new URL('../src/components/notebook/NotebookPageView.tsx', import.meta.url), 'utf8');
-  assert.match(pageView, /notebookEngine.drawing.setScaleMultiplier\(renderScale\)/);
+  assert.match(pageView, /notebookEngine\.drawing\.setScaleMultiplier\(renderScale\)/);
   assert.match(pageView, /Math\.min\(renderScale, MAX_INACTIVE_PAGE_RENDER_ZOOM\)/);
   assert.match(pageView, /drawing\.setScaleMultiplier\(Math\.min\(renderScale, MAX_INACTIVE_PAGE_RENDER_ZOOM\)\)/);
 });
@@ -357,4 +392,57 @@ test('insert-page affordance is page-anchored fully outside the paper bounds', a
   assert.doesNotMatch(renderer, /<span>Insert page<\/span>/);
   const headerBeforeViewport = renderer.slice(renderer.indexOf('Responsive Floating Header'), renderer.indexOf('Native Scrolling Viewport'));
   assert.doesNotMatch(headerBeforeViewport, /aria-label="Insert page after current page"/);
+});
+
+test('resolveViewportTier maps all 5 target device widths and tier boundaries accurately', () => {
+  assert.equal(resolveViewportTier(440), 'phone');
+  assert.equal(resolveViewportTier(639), 'phone');
+  assert.equal(resolveViewportTier(640), 'tablet-portrait');
+  assert.equal(resolveViewportTier(960), 'tablet-portrait');
+  assert.equal(resolveViewportTier(1024), 'tablet-portrait');
+  assert.equal(resolveViewportTier(1025), 'tablet-landscape');
+  assert.equal(resolveViewportTier(1032), 'tablet-landscape');
+  assert.equal(resolveViewportTier(1280), 'tablet-landscape');
+  assert.equal(resolveViewportTier(1281), 'desktop');
+  assert.equal(resolveViewportTier(1492), 'desktop');
+});
+
+test('inline color and thickness presets stay active for pen, marker, highlighter, and pencil independently of core group visibility', async () => {
+  for (const tool of ['pen', 'marker', 'highlighter', 'pencil']) {
+    assert.equal(shouldShowInlineWritingPresets(tool, false), true, `${tool} shows inline presets`);
+    assert.equal(shouldShowInlineWritingPresets(tool, true), false, `${tool} hides inline presets in H2T`);
+  }
+  for (const tool of ['eraser', 'text', 'select', 'hand', 'laser']) {
+    assert.equal(shouldShowInlineWritingPresets(tool, false), false, `${tool} does not show writing presets`);
+  }
+
+  const toolbar = await readFile(new URL('../src/components/notebook/NotebookFloatingToolbar.tsx', import.meta.url), 'utf8');
+  assert.match(toolbar, /shouldShowInlineWritingPresets\(/);
+  assert.doesNotMatch(toolbar, /showInlineWritingPresets\s*=[\s\S]*layout\.visible\.includes\('(?:primary|core)'\)/);
+  assert.match(toolbar, /<WritingToolIcon\s+tool=\{tool\}/);
+  assert.match(toolbar, /<WritingToolIcon\s+tool=\{toolName\}/);
+});
+
+test('universal startup defaults start in Edit mode with Hand tool selected across all devices', async () => {
+  assert.equal(DEFAULT_TOOL_STATE.mode, 'hand');
+  assert.equal(new ToolManager().getState().mode, 'hand');
+  assert.equal(shouldShowInlineWritingPresets(DEFAULT_TOOL_STATE.mode, false), false);
+
+  const [layoutStoreSource, notebookRendererSource, pdfWorkspaceSource] = await Promise.all([
+    readFile(new URL('../src/stores/layoutStore.ts', import.meta.url), 'utf8'),
+    readFile(new URL('../src/components/notebook/NotebookRenderer.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../src/components/pdf/PdfWorkspace.tsx', import.meta.url), 'utf8'),
+  ]);
+  assert.match(layoutStoreSource, /workspaceViewMode:\s*'edit'/);
+  assert.match(layoutStoreSource, /workspaceViewMode:\s*'edit'\s*as\s*const/);
+  // Every switch to 'read' must be an explicit user button click (no startup/viewport auto-switch).
+  for (const source of [notebookRendererSource, pdfWorkspaceSource]) {
+    const matches = [...source.matchAll(/setWorkspaceViewMode\('read'\)/g)];
+    assert.ok(matches.length >= 1, 'explicit Read mode toggle button should exist');
+    for (const match of matches) {
+      const idx = match.index ?? 0;
+      const context = source.slice(Math.max(0, idx - 30), idx + 40);
+      assert.match(context, /onClick=\{\(\)\s*=>\s*setWorkspaceViewMode\('read'\)/);
+    }
+  }
 });

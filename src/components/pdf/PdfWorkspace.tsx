@@ -1,16 +1,31 @@
-import React, { useEffect, useLayoutEffect, useRef, useState, useMemo, useCallback } from 'react';
+import React, { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState, useMemo, useCallback } from 'react';
 import { flushSync } from 'react-dom';
-import { Bookmark, BookOpen, CalendarClock, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Copy, Download, FileText, Hand, Maximize2, MessageCircle, Minus, PanelLeftClose, PanelLeftOpen, PanelRight, Plus, Redo2, Scan, Undo2 } from 'lucide-react';
+import { useLocation } from 'wouter';
+import { Bookmark, BookOpen, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Download, FileEdit, Hand, Maximize2, Minus, MoreHorizontal, PanelLeftOpen, PanelRight, Pencil, Plus, RotateCcw, Scan, Wrench, X } from 'lucide-react';
+import '@/styles/pdf-reader.css';
+
+const LazyPdfContentEditorModal = lazy(() => import('./studio/PdfContentEditorModal'));
+const LazyPdfStudioModal = lazy(() => import('./studio/PdfStudioModal'));
 import { PdfThumbnailSidebar } from './PdfThumbnailSidebar';
-import { PdfPageRenderer } from './PdfPageRenderer';
+import { isPdfCancel, PdfPageRenderer, renderPdfPageToCache, resolvePdfDocCacheKey } from './PdfPageRenderer';
 import { PdfStaticAnnotationLayer } from './PdfStaticAnnotationLayer';
+import {
+  clampPdfSidebarWidth,
+  clearPdfRenderCache,
+  DEFAULT_PDF_SIDEBAR_WIDTH,
+  PDF_SIDEBAR_WIDTH_SETTING_KEY,
+} from './pdfRenderCache';
+import { settingsRepository } from '@/repositories/SettingsRepository';
+import { doesContentFitHorizontally, lockScrollDelta } from '@/lib/scrollAxisLock';
+import { isDrawingRecentlyActive } from '@/services/cloudsync/drawingActivity';
 import { usePdfViewportZoom } from './usePdfViewportZoom';
 import { resolveDocumentToolCursor } from '@/components/notebook/documentToolCursor';
 import { usePdfDocument } from '@/hooks/usePdfDocument';
-import type { NotebookPage, PdfPageState, PdfPageRotation } from '@/types/notebook';
+import type { NotebookPage, PdfPageRotation } from '@/types/notebook';
 import { NotebookEngine } from '@/components/notebook/engine/NotebookEngine';
 import type { ImageManager } from '@/components/notebook/engine/ImageManager';
-import { createEmptyDrawingData, type DrawingData, type ViewportState, type TextObject } from '@/components/notebook/engine/drawingTypes';
+import { createEmptyDrawingData, type DrawingData, type HistoryCommand, type Shape, type ViewportState, type TextObject } from '@/components/notebook/engine/drawingTypes';
+import { generateId } from '@/lib/utils/id';
 import { useWorkspaceStore } from '@/stores/workspaceStore';
 import { useLayoutStore } from '@/stores/layoutStore';
 import { notebookRepository } from '@/repositories/NotebookRepository';
@@ -26,8 +41,12 @@ import { NotebookPageUtilities } from '@/components/notebook/NotebookPageUtiliti
 import { NotebookWorkspaceControls } from '@/components/notebook/NotebookWorkspaceControls';
 import { PresentationOverlay } from '@/components/workspace/PresentationOverlay';
 import { WorkspaceViewInspectorPanel } from '@/components/workspace/WorkspaceViewControls';
+import { enterPrimaryWorkspaceFullscreen, exitFullscreenSession } from '@/components/workspace/workspaceFullscreenActions';
+import { isAnyWorkspaceFullscreen } from '@/lib/splitScreenState';
 import { canvasRepository } from '@/repositories/CanvasRepository';
-import { extractPdfSourcePage, movePdfPage, normalizePdfPageState, rotatePdfPage } from '@/services/pdf/pdfPageOperations';
+import { extractPdfSourcePage, normalizePdfPageState } from '@/services/pdf/pdfPageOperations';
+import type { PdfPageEditOperation, PdfPageEditUndoSnapshot } from '@/services/pdf/pdfPageEditor';
+import { hasProFeature, useProExtensionRegistry } from '@/lib/proExtensionRegistry';
 import { pdfAnnotationStorageId } from '@/services/search/searchIndexEvents';
 import { pdfSurroundingGeometry } from '@/components/notebook/engine/pdfCoordinates';
 import { pageAudioPersistence } from '@/services/audio/pageAudioPersistenceInstance';
@@ -37,45 +56,125 @@ import { resolveActivePdfPage } from './pdfNavigation';
 import { attachTwoFingerViewportGesture } from '@/components/notebook/engine/touchViewportGesture';
 import { useIsMobileViewport } from '@/hooks/useIsMobileViewport';
 import { useIsCompactTouchViewport } from '@/hooks/useIsCompactTouchViewport';
+import { useHasTouchInput } from '@/hooks/useHasTouchInput';
+import { resolvePdfResidentRadius } from '@/components/notebook/pageVisualWindow';
+import { isLowRamDevice } from '@/components/notebook/engine/ViewportManager';
 import { useFullDarkView } from '@/hooks/useFullDarkView';
 import { fullDarkSurfaceColor } from '@/lib/fullDarkView';
 import { savePdfPosition, getPdfPosition } from '@/lib/readingPosition';
+import {
+  getPdfReadingPosition,
+  savePdfReadingPosition,
+} from '@/lib/pdfReadingPosition';
 import { useBookmarkStore } from '@/stores/bookmarkStore';
 import { toggleBookmarkWithHistory } from '@/services/bookmarks/bookmarkHistory';
+import { isEventOrSelectionInsideAi, registerActiveSurface } from '@/ai/activeSurfaceRegistry';
+import { downscaleCanvasToJpeg, truncateSurfaceText } from '@/ai/surfaceSnapshot';
+import { createStickyNote, DEFAULT_STICKY_NOTE_COLOR, isLegacyStickyPlaceholderContent, isStickyNote } from '@/components/notebook/stickyNotes';
 
-const iconButtonClass = 'flex h-8 w-8 items-center justify-center rounded-md text-panvas-text-secondary transition-colors hover:bg-panvas-bg-hover hover:text-panvas-text-primary active:bg-panvas-bg-active focus-ring';
+function extractTipTapJsonText(node: any): string {
+  if (!node || typeof node !== 'object') return '';
+  if (node.type === 'hardBreak') return '\n';
+  if (typeof node.text === 'string') return node.text;
+  if (!Array.isArray(node.content)) return '';
+  const inline = node.content.some((c: any) => typeof c?.text === 'string' || c?.type === 'hardBreak');
+  return node.content.map(extractTipTapJsonText).filter(Boolean).join(inline ? '' : '\n');
+}
+
+const iconButtonClass = 'panvas-pdf-btn';
 interface PdfPageDescriptor {
   source: { width: number; height: number };
   noteSpace: PageNoteSpace;
   drawing: DrawingData;
 }
+const FALLBACK_DESC: PdfPageDescriptor = { source: { width: 794, height: 1123 }, noteSpace: resolvePageNoteSpace({}), drawing: createEmptyDrawingData() };
 const settledPdfScale = (current: number, next: number) => Math.abs(current - next) < 1e-7 ? current : next;
-// Five pages in each direction cover fast flicks and reversals. The previous
-// editing owner may sit outside this window until its gesture/scroll settles.
-const PDF_RESIDENT_PAGE_RADIUS = 5;
+
+function togglePdfPageBookmark(
+  engine: NotebookEngine,
+  documentId: string,
+  pageNumber: number,
+  workspaceId?: string | null,
+) {
+  if (engine?.history) {
+    return toggleBookmarkWithHistory(engine.history, {
+      documentId,
+      pageIdOrNumber: pageNumber,
+      documentType: 'pdf',
+      pageNumber,
+      title: `Page ${pageNumber}`,
+      workspaceId,
+    });
+  }
+  return useBookmarkStore.getState().toggleBookmark(documentId, pageNumber, 'pdf', pageNumber, `Page ${pageNumber}`, workspaceId);
+}
+
+function savePdfPageDrawing(
+  workspaceId: string,
+  notebookId: string,
+  ownerPageId: string,
+  sourcePage: number,
+  data: DrawingData,
+) {
+  return pageAudioPersistence.saveDrawing(
+    { workspaceId, notebookId, pageId: pdfAnnotationStorageId(ownerPageId, sourcePage) },
+    data,
+    { pdfOwnerPageId: ownerPageId, pdfSourcePage: sourcePage },
+  );
+}
+
+function centerElementHorizontally(scroller: HTMLElement, element: HTMLElement) {
+  const b = scroller.getBoundingClientRect(), e = element.getBoundingClientRect();
+  scroller.scrollLeft += e.left + e.width / 2 - b.left - b.width / 2;
+}
+
+const offsetTopInScroller = (scroller: HTMLElement, element: HTMLElement) =>
+  scroller.scrollTop + element.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+
+const KEY_TOOLS: Record<string, [0 | 1 | 2, any]> = {
+  v: [0, 'select'], t: [0, 'text'], e: [0, 'erase'],
+  p: [1, 'pen'], n: [1, 'pencil'], h: [1, 'highlighter'], m: [1, 'marker'],
+  r: [2, 'rectangle'], o: [2, 'ellipse'], a: [2, 'arrow'], l: [2, 'line'],
+};
 
 export function PdfWorkspace({ page }: { page?: NotebookPage }) {
   const isPhone = useIsMobileViewport();
   // Landscape phones and small touch tablets read on the mobile dock too.
   const compactTouchViewport = useIsCompactTouchViewport();
+  const hasTouchInput = useHasTouchInput();
   const fullDarkView = useFullDarkView();
   const [mobileControlsOpen, setMobileControlsOpen] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
   const [visiblePage, setVisiblePage] = useState(1);
   const [residentCenter, setResidentCenter] = useState(1);
+  const [pdfRevision, setPdfRevision] = useState(0);
+  const [isEditingPages, setIsEditingPages] = useState(false);
+  const [undoSnapshot, setUndoSnapshot] = useState<PdfPageEditUndoSnapshot | null>(null);
+  const [convertModalOpen, setConvertModalOpen] = useState(false);
+  const [contentEditorModal, setContentEditorModal] = useState<{ open: boolean; bytes: Uint8Array | null }>({ open: false, bytes: null });
+  const [pdfStudioModal, setPdfStudioModal] = useState<{ open: boolean; bytes: Uint8Array | null }>({ open: false, bytes: null });
+  const [resumedBannerPage, setResumedBannerPage] = useState<number | null>(null);
   const residentCenterRef = useRef(1);
-  const visiblePageRef = useRef(visiblePage);
-  visiblePageRef.current = visiblePage;
-  const currentPageRef = useRef(currentPage);
-  currentPageRef.current = currentPage;
   const hydratingScene = useRef(false);
-  
-  const { pdfDocument, numPages, isLoading, error } = usePdfDocument(page?.pdfDataId);
-  const { workspaces, notebooks, loadWorkspaceContents, setActivePage } = useWorkspaceStore();
-  const { notebookModeLevel, setNotebookModeLevel, workspaceViewMode, setWorkspaceViewMode, paneLayout } = useLayoutStore();
+
+  const { pdfDocument, numPages, isLoading, error } = usePdfDocument(page?.pdfDataId, pdfRevision);
+  const workspaces = useWorkspaceStore(s => s.workspaces), notebooks = useWorkspaceStore(s => s.notebooks), { loadWorkspaceContents, setActiveNotebook, setActiveNotebookSection, setActivePage } = useWorkspaceStore.getState();
+  const [location, setLocation] = useLocation();
+  const notebookModeLevel = useLayoutStore(s => s.notebookModeLevel), workspaceViewMode = useLayoutStore(s => s.workspaceViewMode), paneLayout = useLayoutStore(s => s.paneLayout), splitFullscreenSnapshot = useLayoutStore(s => s.splitFullscreenSnapshot), isBrowserFullscreen = useLayoutStore(s => s.isBrowserFullscreen), { setWorkspaceViewMode } = useLayoutStore.getState();
+  const isFullscreenActive = isAnyWorkspaceFullscreen({
+    notebookModeLevel,
+    workspaceViewMode,
+    splitFullscreenSnapshot,
+    isBrowserFullscreen,
+  });
   const useToolDock = isPhone || compactTouchViewport;
-  const { isPropertiesPanelOpen, togglePropertiesPanel } = useUIStore();
-  
+  const isMobilePdfDrawer = useIsMobileViewport(767);
+  const useOverlaySidebar = useToolDock || isMobilePdfDrawer;
+  const { features: proFeatures } = useProExtensionRegistry();
+  const canConvertToNotebook = hasProFeature('pdf-convert') && Boolean(proFeatures?.ConvertPdfToNotebookModalComponent);
+  const pdfResidentRadius = resolvePdfResidentRadius({ isCompactViewport: useToolDock, hasTouchInput, lowRam: isLowRamDevice() });
+  const isPropertiesPanelOpen = useUIStore(s => s.isPropertiesPanelOpen), { togglePropertiesPanel } = useUIStore.getState();
+
   const notebook = page ? notebooks.find(item => item.id === page.notebookId) : undefined;
   const workspace = notebook ? workspaces.find(item => item.id === notebook.workspaceId) : undefined;
 
@@ -86,7 +185,10 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
     if (images) staticPageImages.current.set(sourcePage, images);
     else staticPageImages.current.delete(sourcePage);
   }, []);
-  useEffect(() => () => notebookEngine.destroy(), [notebookEngine]);
+  useEffect(() => {
+    notebookEngine.viewport.setRenderTransform({ pan: false, scale: false });
+    return () => { notebookEngine.viewport.setRenderTransform({ pan: true, scale: false }); notebookEngine.destroy(); };
+  }, [notebookEngine]);
   useLayoutEffect(() => { notebookEngine.drawing.setFullDarkView(fullDarkView); }, [notebookEngine, fullDarkView]);
   const [rasterScale, setRasterScale] = useState(1);
   const annotationGestureActive = useRef(false);
@@ -99,12 +201,174 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
   const activeAnnotationId = page ? pdfAnnotationStorageId(page.id, currentPage) : null;
   const activeSceneReady = activeAnnotationId !== null && loadedAnnotationId === activeAnnotationId;
   const [activeEditor, setActiveEditor] = useState<Editor | null>(null);
+  const liveRef = useRef<{
+    workspaceId: string | null; notebookId: string | null; sectionId: string | null; pageId: string | null;
+    pdfDataId: string | null; documentSessionId: string | null;
+    title: string | null; editor: Editor | null; totalPages: number | null;
+    currentPage: number; visiblePage: number; pdfDoc: typeof pdfDocument;
+    descriptors: Record<number, PdfPageDescriptor>; rotation: PdfPageRotation;
+    geometry: ReturnType<typeof pdfSurroundingGeometry>; isSidebarOpen: boolean;
+  }>({} as never);
+  useEffect(() => registerActiveSurface({
+    kind: 'pdf',
+    get workspaceId() { return liveRef.current.workspaceId; },
+    get notebookId() { return liveRef.current.notebookId; },
+    get pageId() { return liveRef.current.pageId; },
+    get title() { return liveRef.current.title; },
+    getEngine: () => notebookEngine,
+    getEditor: () => liveRef.current.editor,
+    getPageNumber: () => liveRef.current.currentPage,
+    getTotalPages: () => liveRef.current.totalPages,
+    captureSnapshot: async (options) => {
+      const meta = liveRef.current, pageNum = meta.currentPage, pdfDoc = meta.pdfDoc;
+      if (!meta.pageId) return null;
+      const pageLabel = `${pageNum}${meta.totalPages ? `/${meta.totalPages}` : ''}`;
+      const parts: string[] = [`[PDF: ${meta.title || 'Document'} · Page ${pageLabel}]`];
+
+      let pdfPage: Awaited<ReturnType<NonNullable<typeof pdfDoc>['getPage']>> | null = null;
+      if (pdfDoc) {
+        try {
+          pdfPage = await pdfDoc.getPage(pageNum);
+          const tc = await pdfPage.getTextContent();
+          const txt = (tc.items as any[]).map(it => typeof it.str === 'string' ? it.str + (it.hasEOL ? '\n' : ' ') : '').join('').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+          if (txt) parts.push(`[PDF text]\n${txt}`);
+        } catch {}
+      }
+
+      const drawingData = notebookEngine.getDrawingData(), objects = drawingData.objects ?? [];
+      const norm = (s: string) => s.replace(/\s+/g, ' ').trim();
+      const notes = new Set<string>();
+      let textCount = 0, ssCount = drawingData.version === 1 ? (drawingData.strokes?.length ?? 0) + (drawingData.shapes?.length ?? 0) : 0, imgCount = 0;
+      for (const obj of objects) {
+        if (obj.type === 'text') {
+          textCount++;
+          if (isLegacyStickyPlaceholderContent(obj.content)) continue;
+          const t = extractTipTapJsonText(obj.content).trim();
+          if (t) { notes.add(norm(t)); parts.push(`${isStickyNote(obj) ? '[Sticky note]' : '[Annotation note]'}\n${t}`); }
+        } else if (obj.type === 'image') imgCount++;
+        else if (drawingData.version !== 1 && (obj.type === 'stroke' || obj.type === 'shape')) ssCount++;
+      }
+      const edText = meta.editor && !meta.editor.isDestroyed ? meta.editor.getText().trim() : '';
+      if (edText && !notes.has(norm(edText))) parts.push(`[Active annotation editor]\n${edText}`);
+
+      const annCount = ssCount + imgCount + textCount;
+      const summary = `PDF page ${pageLabel}${annCount > 0 ? ` · ${annCount} annotation${annCount === 1 ? '' : 's'}` : ''}`;
+
+      let imageSnapshot: ReturnType<typeof downscaleCanvasToJpeg> = null;
+      if (options?.includeImage !== false && pdfPage) {
+        let outCanvas: HTMLCanvasElement | null = null, pdfCanvas: HTMLCanvasElement | null = null;
+        try {
+          const maxEdge = options?.maxImageEdgePx ?? 1536, rotation = meta.rotation, geom = meta.geometry;
+          const effRot = (((pdfPage.rotate ?? 0) + rotation) % 360 + 360) % 360;
+          const unscaled = pdfPage.getViewport({ scale: 1, rotation: effRot });
+          const visualW = geom.visual.width || unscaled.width, visualH = geom.visual.height || unscaled.height;
+          const scale = Math.max(0.1, Math.min(3, maxEdge / Math.max(visualW, visualH)));
+          const mk = (w: number, h: number) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
+          outCanvas = mk(visualW * scale, visualH * scale);
+          const outCtx = outCanvas.getContext('2d'), outW = outCanvas.width, outH = outCanvas.height;
+          if (outCtx) {
+            outCtx.fillStyle = '#ffffff'; outCtx.fillRect(0, 0, outW, outH);
+            const pdfVp = pdfPage.getViewport({ scale, rotation: effRot });
+            pdfCanvas = mk(pdfVp.width, pdfVp.height);
+            const pdfCtx = pdfCanvas.getContext('2d');
+            if (pdfCtx) {
+              await pdfPage.render({ canvasContext: pdfCtx, viewport: pdfVp }).promise;
+              outCtx.drawImage(pdfCanvas, geom.pdf.x * scale, geom.pdf.y * scale, (geom.pdf.width || unscaled.width) * scale, (geom.pdf.height || unscaled.height) * scale);
+            }
+            const pageEl = pageElementRefs.current.get(pageNum), pr = pageEl?.getBoundingClientRect();
+            if (pageEl && pr?.width && pr.height) {
+              for (const c of pageEl.querySelectorAll('canvas')) {
+                if (c.hasAttribute('data-pdf-raster') || !c.width || !c.height) continue;
+                const st = getComputedStyle(c), r = c.getBoundingClientRect();
+                if (st.display !== 'none' && st.visibility === 'visible' && +(st.opacity || 1) > 0 && r.width > 0 && r.height > 0) {
+                  try { outCtx.drawImage(c, ((r.left - pr.left) / pr.width) * outW, ((r.top - pr.top) / pr.height) * outH, (r.width / pr.width) * outW, (r.height / pr.height) * outH); } catch {}
+                }
+              }
+            } else if (canvasRef.current?.width && canvasRef.current?.height) {
+              try { outCtx.drawImage(canvasRef.current, 0, 0, outW, outH); } catch {}
+            }
+            imageSnapshot = downscaleCanvasToJpeg(outCanvas, maxEdge);
+          }
+        } catch {} finally {
+          if (pdfCanvas) pdfCanvas.width = pdfCanvas.height = 0;
+          if (outCanvas) outCanvas.width = outCanvas.height = 0;
+        }
+      }
+
+      const { text } = truncateSurfaceText(parts.join('\n\n'), options?.maxTextChars ?? 24000);
+      return {
+        kind: 'pdf', label: meta.title || 'PDF document', workspaceId: meta.workspaceId, notebookId: meta.notebookId,
+        sectionId: meta.sectionId, pageId: meta.pageId, pageNumber: pageNum, totalPages: meta.totalPages,
+        textContent: text, summary, ...(imageSnapshot ?? {}),
+      };
+    },
+    applyPdfAnnotation: async (req) => {
+      const meta = liveRef.current, mountedPage = meta.currentPage;
+      const pdfPageId = meta.pageId ? pdfAnnotationStorageId(meta.pageId, mountedPage) : '';
+      if (!meta.pageId || req.pageNumber !== mountedPage || notebookEngine.getDrawingOwnership().pageId !== pdfPageId) return { ok: false, summary: '', error: 'page_not_mounted' };
+      if (!notebookEngine.drawing.canEditActiveLayer()) return { ok: false, summary: '', error: 'active_layer_locked' };
+
+      const source = meta.geometry.source, activeLayerId = notebookEngine.layers.getActiveLayerId();
+      const isHighlight = req.kind === 'highlight', isCallout = req.kind === 'callout';
+      const paragraphs = (req.text || '').split(/\r?\n/).map(line => ({ type: 'paragraph', content: line ? [{ type: 'text', text: line }] : [] }));
+      const width = Math.max(isHighlight ? 24 : 160, req.width ?? (isHighlight ? Math.min(260, Math.round(source.width * 0.4)) : isCallout ? 240 : 220));
+      const x = req.x ?? (isHighlight ? 48 : Math.max(24, Math.round(source.width - width - 32))), y = req.y ?? (isHighlight ? 72 : 64);
+      const id = generateId(isHighlight ? 'shape' : 'txt'), createdAt = Date.now();
+      let createdShape: Shape | null = null, createdText: TextObject | null = null;
+
+      if (isHighlight) {
+        const color = req.color || '#facc15';
+        createdShape = {
+          id, type: 'shape', shapeType: 'rectangle', x, y, width, height: Math.max(12, req.height ?? 28),
+          color, strokeWidth: 1, fill: color, rotation: 0, opacity: 0.35, createdAt, layerId: activeLayerId,
+          metadata: { pdfAnnotationKind: 'highlight', ...(req.text ? { noteText: req.text } : {}) },
+        };
+      } else {
+        const content = { type: 'doc', content: isCallout ? [{ type: 'callout', attrs: { icon: 'ℹ', tone: 'note' }, content: paragraphs }] : paragraphs };
+        const base = isCallout
+          ? { id, type: 'text' as const, x, y, width, height: req.height ?? 120, createdAt, metadata: { richTextSchemaVersion: 3, pdfAnnotationKind: 'callout' } }
+          : (() => { const n = createStickyNote({ id, x, y, color: req.color || DEFAULT_STICKY_NOTE_COLOR }); return { ...n, width, height: req.height ?? n.height, metadata: { ...n.metadata, pdfAnnotationKind: 'note' } }; })();
+        createdText = { ...base, layerId: activeLayerId, content };
+      }
+
+      const finishMutation = (isUndo: boolean) => {
+        if (notebookEngine.getDrawingOwnership().pageId !== pdfPageId) return;
+        if (createdShape) {
+          if (isUndo) notebookEngine.shapes.removeShape(createdShape.id);
+          else if (!notebookEngine.shapes.getShape(createdShape.id)) notebookEngine.shapes.addShape(structuredClone(createdShape));
+        } else if (createdText) {
+          if (isUndo) notebookEngine.texts.removeText(createdText.id);
+          else if (!notebookEngine.texts.getTexts().some(t => t.id === createdText!.id)) notebookEngine.texts.addText(structuredClone(createdText));
+          setTextObjects([...notebookEngine.texts.getTexts()]);
+        }
+        if (isUndo) notebookEngine.selection.clearSelection();
+        notebookEngine.drawing.redraw();
+        if (meta.workspaceId && meta.notebookId && meta.pageId) void savePdfPageDrawing(meta.workspaceId, meta.notebookId, meta.pageId, mountedPage, notebookEngine.getDrawingData());
+      };
+
+      const command: HistoryCommand = {
+        description: `${isHighlight ? 'Highlight on PDF' : `Add PDF ${req.kind} on`} page ${mountedPage}`,
+        execute: () => finishMutation(false),
+        undo: () => finishMutation(true),
+      };
+      notebookEngine.history.push(command);
+      let undone = false;
+      return {
+        ok: true,
+        summary: `Added ${req.kind} on ${meta.title || 'PDF'} p.${mountedPage}`,
+        undo: () => {
+          if (undone || liveRef.current.currentPage !== mountedPage || notebookEngine.getDrawingOwnership().pageId !== pdfPageId) return false;
+          undone = true;
+          if (notebookEngine.history.nextCommand('undo') === command) notebookEngine.history.undo(); else command.undo();
+          return true;
+        },
+      };
+    },
+  }), [notebookEngine]);
   const [noteSpace, setNoteSpace] = useState<PageNoteSpace>(() => resolvePageNoteSpace({}));
   const [sourcePaperDimensions, setSourcePaperDimensions] = useState({ width: 794, height: 1123 });
   const [dimensionsSourceId, setDimensionsSourceId] = useState<string | undefined>();
   const [pageDescriptors, setPageDescriptors] = useState<Record<number, PdfPageDescriptor>>({});
-  const descriptorsRef = useRef(pageDescriptors);
-  descriptorsRef.current = pageDescriptors;
   const [isExporting, setIsExporting] = useState(false);
   const userId = useAuthStore(state => state.user?.id ?? null);
   const pdfPageState = useMemo(() => normalizePdfPageState(page?.pdfPageState, numPages), [numPages, page?.pdfPageState]);
@@ -112,33 +376,31 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
   const currentOrderIndex = Math.max(0, pdfPageState.pageOrder.indexOf(visiblePage));
   const residentOrderIndex = Math.max(0, pdfPageState.pageOrder.indexOf(residentCenter));
   const retainNearbyPages = useCallback((sourcePage: number) => {
-    // Keep two pages of slack before sliding the window. Boundary oscillation
-    // must not repeatedly evict/rebuild its outer raster and image previews.
-    if (Math.abs(pdfPageState.pageOrder.indexOf(sourcePage) - pdfPageState.pageOrder.indexOf(residentCenterRef.current)) <= 2) return;
+    // Slide residency early enough (radius - 1) so the next pages mount and
+    // begin background bitmap rendering before the reader reaches them.
+    const slack = Math.max(0, pdfResidentRadius - 1);
+    if (Math.abs(pdfPageState.pageOrder.indexOf(sourcePage) - pdfPageState.pageOrder.indexOf(residentCenterRef.current)) <= slack) return;
     residentCenterRef.current = sourcePage;
     setResidentCenter(sourcePage);
-  }, [pdfPageState.pageOrder]);
+  }, [pdfPageState.pageOrder, pdfResidentRadius]);
   const currentSource = pageDescriptors[currentPage]?.source ?? sourcePaperDimensions;
   const currentNoteSpace = activeSceneReady ? noteSpace : pageDescriptors[currentPage]?.noteSpace ?? noteSpace;
   const primaryGeometry = useMemo(() => pdfSurroundingGeometry(currentSource, currentRotation, currentNoteSpace), [currentSource, currentRotation, currentNoteSpace]);
   const paperDimensions = primaryGeometry.visual;
+  const patchDescriptor = (p: number, patch: Partial<PdfPageDescriptor>) =>
+    setPageDescriptors(cur => cur[p] ? { ...cur, [p]: { ...cur[p], ...patch } } : cur);
   useEffect(() => notebookEngine.onPropertiesChange(props => {
     if (hydratingScene.current) return;
     const nextNoteSpace = resolvePageNoteSpace(props);
     setNoteSpace(nextNoteSpace);
-    setPageDescriptors(current => current[currentPage]
-      ? { ...current, [currentPage]: { ...current[currentPage], noteSpace: nextNoteSpace, drawing: notebookEngine.getDrawingData() } }
-      : current);
+    patchDescriptor(currentPage, { noteSpace: nextNoteSpace, drawing: notebookEngine.getDrawingData() });
   }), [currentPage, notebookEngine]);
   useEffect(() => {
     notebookEngine.viewport.setPageCoordinateTransform(currentRotation, primaryGeometry.sheet.width, primaryGeometry.sheet.height, primaryGeometry.offset.x, primaryGeometry.offset.y);
     notebookEngine.drawing.redraw();
   }, [notebookEngine, currentRotation, primaryGeometry]);
 
-
-  const handlePrimaryEditorFocus = useCallback((editor: Editor) => {
-    setActiveEditor(editor);
-  }, []);
+  const handlePrimaryEditorFocus = (editor: Editor) => setActiveEditor(editor);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const documentScrollRef = useRef<HTMLDivElement>(null);
@@ -146,19 +408,85 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
   const { setZoom: setZoomStable, getScale: getZoomScale, isZooming, captureTouchAnchor } = usePdfViewportZoom(notebookEngine.viewport, documentScrollRef, pageElementRefs, currentPage);
   const commandedPageRef = useRef<number | null>(null);
   const scrollFrameRef = useRef<number | null>(null);
+  const chromeLayerRef = useRef<HTMLDivElement>(null);
   const sidebarRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [containerSize, setContainerSize] = useState({ width: 0, height: 0 });
-  const [sidebarWidth, setSidebarWidth] = useState(0);
+  const [scrollViewportSize, setScrollViewportSize] = useState({ width: 0, height: 0 });
+  const [pdfSidebarWidth, setPdfSidebarWidth] = useState(DEFAULT_PDF_SIDEBAR_WIDTH);
+  const [sidebarWidth, setSidebarWidth] = useState(() => (!useOverlaySidebar ? DEFAULT_PDF_SIDEBAR_WIDTH : 0));
+  const [isSidebarResizing, setIsSidebarResizing] = useState(false);
+  const isResizingSidebarRef = useRef(false);
+  const scrollDirectionRef = useRef<1 | -1>(1);
+  const prevScrollTopRef = useRef(0);
+  const pdfFitsHorizontallyRef = useRef(true);
   const positionedDocumentRef = useRef<string | null>(null);
+  const pendingResumeRef = useRef<{
+    sessionId: string;
+    page: number;
+    scrollTop: number;
+    zoom: number | null;
+    fromSessionJump: boolean;
+  } | null>(null);
   const [isBottomNavCollapsed, setIsBottomNavCollapsed] = useState(false);
-  const geometryReady = numPages > 0 && Object.keys(pageDescriptors).length === numPages;
+  const loadedDrawingPagesRef = useRef<Set<number>>(new Set());
+  const geometryReady = numPages > 0 && Boolean(pageDescriptors[currentPage] || Object.keys(pageDescriptors).length > 0);
   
 
   
   // Sidebar toggle
-  const [isSidebarOpen, setIsSidebarOpen] = useState(() => !useToolDock);
-  useEffect(() => { if (useToolDock) setIsSidebarOpen(false); }, [useToolDock]);
+  const [isSidebarOpen, setIsSidebarOpen] = useState(() => !useOverlaySidebar);
+  const computedSessionId = page?.id ?? page?.pdfDataId ?? null;
+  liveRef.current = {
+    workspaceId: workspace?.id ?? null, notebookId: notebook?.id ?? null, sectionId: page?.sectionId ?? null,
+    pageId: page?.id ?? null, pdfDataId: page?.pdfDataId ?? null, documentSessionId: computedSessionId,
+    title: page?.title ?? null, editor: activeEditor,
+    totalPages: numPages > 0 ? numPages : null, currentPage, visiblePage, pdfDoc: pdfDocument,
+    descriptors: pageDescriptors, rotation: currentRotation, geometry: primaryGeometry, isSidebarOpen,
+  };
+  useEffect(() => { if (useOverlaySidebar) setIsSidebarOpen(false); }, [useOverlaySidebar]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void settingsRepository.get(PDF_SIDEBAR_WIDTH_SETTING_KEY).then(saved => {
+      if (cancelled) return;
+      const parsed = typeof saved === 'number' ? saved : Number(saved);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        const clamped = clampPdfSidebarWidth(parsed);
+        setPdfSidebarWidth(clamped);
+        if (!useOverlaySidebar && isSidebarOpen && workspaceViewMode !== 'present') {
+          setSidebarWidth(clamped);
+        }
+      }
+    });
+    return () => { cancelled = true; };
+  }, []);
+
+  const handleSidebarResizeWidth = useCallback((nextWidth: number, commit: boolean) => {
+    const clamped = clampPdfSidebarWidth(nextWidth);
+    if (!commit) {
+      isResizingSidebarRef.current = true;
+      setIsSidebarResizing(prev => (prev ? prev : true));
+      if (sidebarRef.current) sidebarRef.current.style.width = `${clamped}px`;
+      if (chromeLayerRef.current && !useOverlaySidebar && isSidebarOpen && workspaceViewMode !== 'present') {
+        chromeLayerRef.current.style.left = `${clamped}px`;
+      }
+      return;
+    }
+    isResizingSidebarRef.current = false;
+    setIsSidebarResizing(false);
+    setPdfSidebarWidth(clamped);
+    setSidebarWidth(!useOverlaySidebar && isSidebarOpen && workspaceViewMode !== 'present' ? clamped : 0);
+    if (sidebarRef.current) sidebarRef.current.style.width = `${clamped}px`;
+    if (chromeLayerRef.current) {
+      chromeLayerRef.current.style.left = !useOverlaySidebar && isSidebarOpen && workspaceViewMode !== 'present' ? `${clamped}px` : '0px';
+    }
+    void settingsRepository.set(PDF_SIDEBAR_WIDTH_SETTING_KEY, clamped);
+  }, [isSidebarOpen, useOverlaySidebar, workspaceViewMode]);
+
+  const handleResetSidebarWidth = useCallback(() => {
+    handleSidebarResizeWidth(DEFAULT_PDF_SIDEBAR_WIDTH, true);
+  }, [handleSidebarResizeWidth]);
   const previousPdfSidebar = useRef<boolean | null>(null);
   useEffect(() => {
     if (notebookModeLevel === 2) {
@@ -196,40 +524,169 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
 
   // PdfWorkspace is reused when moving directly between PDF pages. A page number
   // from the previous document is not meaningful for the newly selected document.
+  const fittedDocumentRef = useRef<string | null>(null);
+  const documentSessionId = page?.id ?? page?.pdfDataId ?? null;
+  const pdfDocCacheKey = useMemo(
+    () => resolvePdfDocCacheKey(pdfDocument, documentSessionId ?? undefined),
+    [pdfDocument, documentSessionId],
+  );
+  const readingPositionFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const flushReadingPosition = useCallback((override?: { pageId: string | null; pdfDataId: string | null; sessionId: string | null }) => {
+    if (readingPositionFlushTimerRef.current !== null) {
+      clearTimeout(readingPositionFlushTimerRef.current);
+      readingPositionFlushTimerRef.current = null;
+    }
+    const session = override ? override.sessionId : liveRef.current.documentSessionId;
+    if (!session || positionedDocumentRef.current !== session || commandedPageRef.current) return;
+    const targetPageId = override ? override.pageId : liveRef.current.pageId;
+    const targetPdfDataId = override ? override.pdfDataId : liveRef.current.pdfDataId;
+    if (!targetPageId && !targetPdfDataId) return;
+    const scroller = documentScrollRef.current;
+    const activePageNum = Math.max(1, liveRef.current.visiblePage || liveRef.current.currentPage || 1);
+    const scrollTop = scroller?.scrollTop ?? 0;
+    const zoomScale = notebookEngine.viewport.getState().scale;
+    const maxPages = liveRef.current.totalPages ?? undefined;
+    savePdfReadingPosition({
+      pageId: targetPageId,
+      pdfDataId: targetPdfDataId,
+      page: activePageNum,
+      scrollTop,
+      zoom: zoomScale,
+      maxPages,
+    });
+    if (targetPageId && scroller) {
+      savePdfPosition(targetPageId, { pdfPage: activePageNum, scrollX: scroller.scrollLeft, scrollY: scrollTop });
+    }
+  }, [notebookEngine]);
+
+  const scheduleReadingPositionSave = useCallback(() => {
+    if (readingPositionFlushTimerRef.current !== null) {
+      clearTimeout(readingPositionFlushTimerRef.current);
+    }
+    readingPositionFlushTimerRef.current = setTimeout(() => {
+      readingPositionFlushTimerRef.current = null;
+      flushReadingPosition();
+    }, 250);
+  }, [flushReadingPosition]);
+
   useEffect(() => {
-    setCurrentPage(1);
-    setVisiblePage(1);
-    residentCenterRef.current = 1;
-    setResidentCenter(1);
-    commandedPageRef.current = null;
-    setDimensionsSourceId(undefined);
-    setPageDescriptors({});
+    const onPageHide = () => flushReadingPosition();
+    const onBeforeUnload = () => flushReadingPosition();
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') flushReadingPosition();
+    };
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('beforeunload', onBeforeUnload);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    const snapPageId = page?.id ?? null;
+    const snapPdfDataId = page?.pdfDataId ?? null;
+    const snapSessionId = documentSessionId;
+    return () => {
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      flushReadingPosition({ pageId: snapPageId, pdfDataId: snapPdfDataId, sessionId: snapSessionId });
+    };
+  }, [documentSessionId, page?.id, page?.pdfDataId, flushReadingPosition]);
+
+  useEffect(() => {
+    if (!documentSessionId || positionedDocumentRef.current !== documentSessionId || commandedPageRef.current) return;
+    scheduleReadingPositionSave();
+  }, [viewport.scale, documentSessionId, scheduleReadingPositionSave]);
+
+  useEffect(() => {
+    if (resumedBannerPage === null) return;
+    const timer = window.setTimeout(() => setResumedBannerPage(null), 2500);
+    return () => window.clearTimeout(timer);
+  }, [resumedBannerPage]);
+
+  useEffect(() => {
+    setCurrentPage(1); setVisiblePage(1); residentCenterRef.current = 1; setResidentCenter(1);
+    commandedPageRef.current = null; fittedDocumentRef.current = null; positionedDocumentRef.current = null;
+    pendingResumeRef.current = null; setResumedBannerPage(null);
+    prevScrollTopRef.current = 0; scrollDirectionRef.current = 1;
+    setDimensionsSourceId(undefined); loadedDrawingPagesRef.current.clear(); setPageDescriptors({});
+    setUndoSnapshot(null); setConvertModalOpen(false);
+    setContentEditorModal({ open: false, bytes: null }); setPdfStudioModal({ open: false, bytes: null });
   }, [page?.id, page?.pdfDataId]);
 
-  // Resolve every source frame before laying out the document. Page switching
-  // then moves only the active editor; it never swaps or resizes the document.
+  useEffect(() => () => {
+    clearPdfRenderCache(pdfDocCacheKey);
+  }, [pdfDocCacheKey, pdfRevision]);
+
+  // Clear bounded session PDF edit undo snapshot on unmount
+  useEffect(() => () => { setUndoSnapshot(null); }, []);
+
+  // Open conversion modal if triggered via context menu while viewing this PDF
+  useEffect(() => {
+    const onConvertEvent = (e: Event) => {
+      const detail = (e as CustomEvent<{ pageId?: string; pdfDataId?: string }>).detail;
+      if (!detail || !page) return;
+      if (detail.pageId === page.id || (detail.pdfDataId && detail.pdfDataId === page.pdfDataId)) {
+        setConvertModalOpen(true);
+      }
+    };
+    window.addEventListener('panvas:convert-pdf-to-notebook', onConvertEvent);
+    return () => window.removeEventListener('panvas:convert-pdf-to-notebook', onConvertEvent);
+  }, [page?.id, page?.pdfDataId]);
+
+  // Lazy/batched page loading: prioritize the resident window immediately so
+  // large PDFs (100+ pages) render without stalling mount or loading all pages upfront.
   useEffect(() => {
     if (!pdfDocument || !page || !workspace || !notebook || numPages < 1) return;
     let cancelled = false;
-    void Promise.all(Array.from({ length: numPages }, async (_, index) => {
-      const sourcePage = index + 1;
-      const [pdfPage, drawing] = await Promise.all([
-        pdfDocument.getPage(sourcePage),
-        notebookRepository.loadDrawingData(workspace.id, notebook.id, pdfAnnotationStorageId(page.id, sourcePage)),
-      ]);
-      const sourceViewport = pdfPage.getViewport({ scale: 1, rotation: 0 });
-      return [sourcePage, {
-        source: { width: sourceViewport.width, height: sourceViewport.height },
-        noteSpace: resolvePageNoteSpace(drawing?.properties ?? {}),
-        drawing: drawing ?? createEmptyDrawingData(),
-      }] as const;
-    })).then(entries => {
-      if (!cancelled) setPageDescriptors(Object.fromEntries(entries));
-    }).catch(loadError => {
-      if (!cancelled) console.error('[PdfWorkspace] PDF page geometry load failed:', loadError);
-    });
-    return () => { cancelled = true; };
-  }, [notebook?.id, numPages, page?.id, pdfDocument, workspace?.id]);
+    let batchTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const loadPages = async (pages: number[], includeDrawing: boolean) => {
+      if (!pages.length) return;
+      const entries = await Promise.all(pages.map(async sourcePage => {
+        const pdfPage = await pdfDocument.getPage(sourcePage);
+        const vp = pdfPage.getViewport({ scale: 1 });
+        try { pdfPage.cleanup(); } catch {}
+        let drawing: DrawingData | null = null;
+        if (includeDrawing) {
+          drawing = await notebookRepository.loadDrawingData(workspace.id, notebook.id, pdfAnnotationStorageId(page.id, sourcePage));
+          loadedDrawingPagesRef.current.add(sourcePage);
+        }
+        const base = liveRef.current.descriptors[sourcePage] ?? FALLBACK_DESC;
+        return [sourcePage, {
+          source: { width: vp.width, height: vp.height },
+          noteSpace: drawing ? resolvePageNoteSpace(drawing.properties ?? {}) : base.noteSpace,
+          drawing: drawing ?? base.drawing,
+        }] as const;
+      }));
+      if (!cancelled && entries.length) setPageDescriptors(prev => ({ ...prev, ...Object.fromEntries(entries) }));
+    };
+
+    const run = async () => {
+      try {
+        const order = pdfPageState.pageOrder, centerIdx = Math.max(0, order.indexOf(residentCenter)), r = Math.max(pdfResidentRadius + 1, 2);
+        const needs = (p: number) => !liveRef.current.descriptors[p] || !loadedDrawingPagesRef.current.has(p);
+        const win: number[] = [];
+        for (let i = Math.max(0, centerIdx - r); i <= Math.min(order.length - 1, centerIdx + r); i += 1) {
+          const p = order[i];
+          if (p !== undefined && needs(p)) win.push(p);
+        }
+        if (needs(currentPage) && !win.includes(currentPage)) win.unshift(currentPage);
+        await loadPages(win, true);
+
+        const remaining = order.filter(p => !liveRef.current.descriptors[p]);
+        for (let i = 0; i < remaining.length && !cancelled; i += 4) {
+          await loadPages(remaining.slice(i, i + 4).filter(p => !liveRef.current.descriptors[p]), false);
+          if (i + 4 < remaining.length && !cancelled) await new Promise<void>(res => { batchTimer = setTimeout(res, 16); });
+        }
+      } catch (e) {
+        if (!cancelled && !isPdfCancel(e)) console.error('[PdfWorkspace] PDF page geometry load failed:', e);
+      }
+    };
+
+    void run();
+    return () => {
+      cancelled = true;
+      if (batchTimer !== null) clearTimeout(batchTimer);
+    };
+  }, [notebook?.id, numPages, page?.id, pdfDocument, workspace?.id, residentCenter, pdfResidentRadius, currentPage, pdfPageState.pageOrder]);
 
   useEffect(() => {
     const descriptor = pageDescriptors[currentPage];
@@ -242,7 +699,7 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
   const activatePage = useCallback((sourcePage: number) => {
     const target = Math.max(1, Math.min(numPages || 1, sourcePage));
     const images = staticPageImages.current.get(target);
-    const fileIds = (descriptorsRef.current[target]?.drawing.objects ?? []).flatMap(object => object.type === 'image' ? [object.fileId] : []);
+    const fileIds = (liveRef.current.descriptors[target]?.drawing.objects ?? []).flatMap(object => object.type === 'image' ? [object.fileId] : []);
     if (images) notebookEngine.images.adoptDecodedImages(images, fileIds);
     retainNearbyPages(target);
     setVisiblePage(target);
@@ -254,410 +711,461 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
     commandedPageRef.current = target;
     activatePage(target);
     requestAnimationFrame(() => {
-      const scroller = documentScrollRef.current;
-      const element = pageElementRefs.current.get(target);
-      if (scroller && element) {
-        const scrollerBounds = scroller.getBoundingClientRect();
-        const elementBounds = element.getBoundingClientRect();
-        const top = scroller.scrollTop + elementBounds.top - scrollerBounds.top;
-        scroller.scrollTo({ top: Math.max(0, top - 28), behavior: 'auto' });
-      }
+      const scroller = documentScrollRef.current, element = pageElementRefs.current.get(target);
+      if (scroller && element) scroller.scrollTo({ top: Math.max(0, offsetTopInScroller(scroller, element) - 28), behavior: 'auto' });
       requestAnimationFrame(() => { commandedPageRef.current = null; });
     });
   }, [numPages, activatePage]);
 
 
   useEffect(() => {
-    if (!page?.id || numPages < 1) return;
-    const key = `panvas.pdfTargetPage.${page.id}`;
-    const requested = Number(sessionStorage.getItem(key));
-    sessionStorage.removeItem(key);
-    if (Number.isInteger(requested) && requested >= 1) {
-      const target = Math.min(numPages, requested);
-      commandedPageRef.current = target;
-      setCurrentPage(target);
-      setVisiblePage(target);
-    } else {
-      const saved = getPdfPosition(page.id);
-      if (saved && typeof saved.pdfPage === 'number' && Number.isFinite(saved.pdfPage)) {
-        const target = Math.max(1, Math.min(numPages, Math.floor(saved.pdfPage)));
-        commandedPageRef.current = target;
-        setCurrentPage(target);
-        setVisiblePage(target);
+    if (!documentSessionId || numPages < 1) return;
+    const key = page?.id ? `panvas.pdfTargetPage.${page.id}` : null;
+    const rawRequested = key ? sessionStorage.getItem(key) : null;
+    if (key) sessionStorage.removeItem(key);
+    const requested = rawRequested !== null ? Number(rawRequested) : NaN;
+    const hasSessionJump = Number.isInteger(requested) && requested >= 1;
+
+    if (positionedDocumentRef.current === documentSessionId) {
+      if (hasSessionJump) {
+        const target = Math.max(1, Math.min(numPages, Math.floor(requested)));
+        navigateToPage(target);
       }
+      return;
     }
-  }, [numPages, page?.id]);
 
-  useEffect(() => {
-    if (geometryReady && commandedPageRef.current) navigateToPage(commandedPageRef.current);
-  }, [geometryReady, navigateToPage]);
+    if (pendingResumeRef.current?.sessionId === documentSessionId && !hasSessionJump) return;
 
-  useEffect(() => {
-    notebookEngine.viewport.setRenderTransform({ pan: false, scale: false });
-    return () => notebookEngine.viewport.setRenderTransform({ pan: true, scale: false });
-  }, [notebookEngine]);
+    const stored = !hasSessionJump
+      ? getPdfReadingPosition({ pageId: page?.id, pdfDataId: page?.pdfDataId, maxPages: numPages })
+      : null;
+    const legacy = !hasSessionJump && !stored && page?.id ? getPdfPosition(page.id) : null;
 
-  // Determine PDF Page Dimensions
-  useEffect(() => {
-    if (!pdfDocument || numPages === 0) return;
-    let isMounted = true;
-    pdfDocument.getPage(currentPage).then(pdfPage => {
-      if (!isMounted) return;
-      const sourceViewport = pdfPage.getViewport({ scale: 1.0, rotation: 0 });
-      const sourceDimensions = { width: sourceViewport.width, height: sourceViewport.height };
-      setSourcePaperDimensions(sourceDimensions);
+    let targetPage = 1;
+    let targetScrollTop = 0;
+    let targetZoom: number | null = null;
 
-      setDimensionsSourceId(page?.pdfDataId);
-    });
-    return () => { isMounted = false; };
-  }, [currentRotation, pdfDocument, currentPage, numPages, notebookEngine]);
+    if (hasSessionJump) {
+      targetPage = Math.max(1, Math.min(numPages, Math.floor(requested)));
+    } else if (stored) {
+      targetPage = stored.page;
+      targetScrollTop = stored.scrollTop;
+      targetZoom = stored.zoom;
+    } else if (legacy && typeof legacy.pdfPage === 'number' && Number.isFinite(legacy.pdfPage)) {
+      targetPage = Math.max(1, Math.min(numPages, Math.floor(legacy.pdfPage)));
+      targetScrollTop = typeof legacy.scrollY === 'number' && Number.isFinite(legacy.scrollY) ? Math.max(0, legacy.scrollY) : 0;
+    }
 
-
-  // Sync Engine state to React
-  useEffect(() => {
-    const unsubViewport = notebookEngine.viewport.subscribe(setViewport);
-    const unsubDrawing = notebookEngine.input.onDrawingChange(() => {
-      if (hydratingScene.current) return;
-      setTextObjects([...notebookEngine.texts.getTexts()]);
-      setPageDescriptors(current => current[currentPage]
-        ? { ...current, [currentPage]: { ...current[currentPage], drawing: notebookEngine.getDrawingData() } }
-        : current);
-    });
-    const unsubHistory = notebookEngine.history.subscribe(() => {
-      if (hydratingScene.current) return;
-      setTextObjects([...notebookEngine.texts.getTexts()]);
-      setPageDescriptors(current => current[currentPage]
-        ? { ...current, [currentPage]: { ...current[currentPage], drawing: notebookEngine.getDrawingData() } }
-        : current);
-    });
-    return () => {
-      unsubViewport();
-      unsubDrawing();
-      unsubHistory();
+    pendingResumeRef.current = {
+      sessionId: documentSessionId,
+      page: targetPage,
+      scrollTop: targetScrollTop,
+      zoom: targetZoom,
+      fromSessionJump: hasSessionJump,
     };
+
+    if (targetPage > 1 || hasSessionJump) {
+      commandedPageRef.current = targetPage;
+      setCurrentPage(targetPage);
+      setVisiblePage(targetPage);
+      residentCenterRef.current = targetPage;
+      setResidentCenter(targetPage);
+    }
+  }, [documentSessionId, navigateToPage, numPages, page?.id, page?.pdfDataId]);
+
+  useEffect(() => {
+    if (geometryReady && commandedPageRef.current && positionedDocumentRef.current === documentSessionId) {
+      navigateToPage(commandedPageRef.current);
+    }
+  }, [documentSessionId, geometryReady, navigateToPage]);
+
+  useEffect(() => {
+    const syncDrawing = () => {
+      if (hydratingScene.current) return;
+      setTextObjects([...notebookEngine.texts.getTexts()]);
+      patchDescriptor(currentPage, { drawing: notebookEngine.getDrawingData() });
+    };
+    const uV = notebookEngine.viewport.subscribe(setViewport), uD = notebookEngine.input.onDrawingChange(syncDrawing), uH = notebookEngine.history.subscribe(syncDrawing);
+    return () => { uV(); uD(); uH(); };
   }, [currentPage, notebookEngine]);
 
-  // Container and Sidebar ResizeObservers
+  // Container, Scroller, and Sidebar ResizeObservers
   useEffect(() => {
-    const container = containerRef.current;
-    const sidebar = sidebarRef.current;
-    
-    const observer = new ResizeObserver(entries => {
-      for (const entry of entries) {
-        if (entry.target === container) {
-          setContainerSize({
-            width: entry.contentRect.width,
-            height: entry.contentRect.height
-          });
-        } else if (entry.target === sidebar) {
-          setSidebarWidth(entry.contentRect.width);
-        }
+    const container = containerRef.current, scroller = documentScrollRef.current, sidebar = sidebarRef.current;
+    if (!isSidebarOpen || useOverlaySidebar || workspaceViewMode === 'present') setSidebarWidth(p => (p === 0 ? p : 0));
+    let rafId: number | null = null, pendC: { width: number; height: number } | null = null, pendV: { width: number; height: number } | null = null, pendS: number | null = null;
+    const approx = (a: number, b: number) => Math.abs(a - b) < 0.5;
+    const flush = () => {
+      rafId = null;
+      if (pendC) { const n = pendC; pendC = null; setContainerSize(p => (approx(p.width, n.width) && approx(p.height, n.height) ? p : n)); }
+      if (pendV) { const n = pendV; pendV = null; setScrollViewportSize(p => (approx(p.width, n.width) && approx(p.height, n.height) ? p : n)); }
+      if (pendS !== null) { const nw = liveRef.current.isSidebarOpen && !useOverlaySidebar && workspaceViewMode !== 'present' ? pendS : 0; pendS = null; setSidebarWidth(p => (approx(p, nw) ? p : nw)); }
+    };
+    const obs = new ResizeObserver(entries => {
+      if (isResizingSidebarRef.current) return;
+      for (const e of entries) {
+        if (e.target === container) pendC = { width: e.contentRect.width, height: e.contentRect.height };
+        else if (e.target === scroller) pendV = { width: e.contentRect.width, height: e.contentRect.height };
+        else if (e.target === sidebar) pendS = e.contentRect.width;
       }
+      if (rafId === null) rafId = requestAnimationFrame(flush);
     });
-
-    if (container) observer.observe(container);
-    if (sidebar) observer.observe(sidebar);
-
-    return () => observer.disconnect();
-  }, [isLoading, error]);
-
-  // Each PDF viewer session owns one stable zoom level. Page changes within the
-  // same document must not re-run fit-to-width and overwrite it.
-  const fittedDocumentRef = useRef<string | null>(null);
-  const documentSessionId = page?.id ?? page?.pdfDataId ?? null;
-
-  useEffect(() => {
-    fittedDocumentRef.current = null;
-    positionedDocumentRef.current = null;
-  }, [documentSessionId]);
+    if (container) obs.observe(container);
+    if (scroller) obs.observe(scroller);
+    if (sidebar) obs.observe(sidebar);
+    return () => { if (rafId !== null) cancelAnimationFrame(rafId); obs.disconnect(); };
+  }, [isLoading, error, isSidebarOpen, useOverlaySidebar, workspaceViewMode]);
 
   const handleToggleBookmark = useCallback(async () => {
     if (!documentSessionId || !currentPage) return;
-    if (notebookEngine?.history) {
-      await toggleBookmarkWithHistory(notebookEngine.history, {
-        documentId: documentSessionId,
-        pageIdOrNumber: currentPage,
-        documentType: 'pdf',
-        pageNumber: currentPage,
-        title: `Page ${currentPage}`,
-        workspaceId: workspace?.id,
-      });
-    } else {
-      await useBookmarkStore.getState().toggleBookmark(
-        documentSessionId,
-        currentPage,
-        'pdf',
-        currentPage,
-        `Page ${currentPage}`,
-        workspace?.id
-      );
-    }
+    await togglePdfPageBookmark(notebookEngine, documentSessionId, currentPage, workspace?.id);
   }, [documentSessionId, currentPage, notebookEngine, workspace?.id]);
 
   useLayoutEffect(() => {
     const scroller = documentScrollRef.current;
     const first = pageElementRefs.current.get(pdfPageState.pageOrder[0]);
     if (!scroller || !first || !geometryReady || !containerSize.width || !fittedDocumentRef.current || positionedDocumentRef.current === documentSessionId) return;
-    // Writable scroll room around a fitted page keeps an off-center zoom anchor
-    // attainable, rather than clamping it away until horizontal overflow starts.
-    const bounds = scroller.getBoundingClientRect();
-    const pageBounds = first.getBoundingClientRect();
-    scroller.scrollLeft += pageBounds.left + pageBounds.width / 2 - bounds.left - bounds.width / 2;
-    const saved = page?.id ? getPdfPosition(page.id) : null;
-    if (saved && !commandedPageRef.current && typeof saved.scrollY === 'number' && saved.scrollY > 0) {
-      scroller.scrollTop = Math.min(saved.scrollY, Math.max(0, scroller.scrollHeight - scroller.clientHeight));
-    } else {
-      scroller.scrollTop = containerSize.height / 2;
+    if (pdfFitsHorizontallyRef.current) scroller.scrollLeft = 0;
+    else centerElementHorizontally(scroller, first);
+
+    const pending = pendingResumeRef.current?.sessionId === documentSessionId ? pendingResumeRef.current : null;
+    const targetPage = Math.max(1, Math.min(numPages || 1, commandedPageRef.current ?? pending?.page ?? 1));
+    const targetEl = pageElementRefs.current.get(targetPage) ?? first;
+    const pageTop = Math.max(0, offsetTopInScroller(scroller, targetEl) - 28);
+    const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+
+    let nextScrollTop = 0;
+    if (pending && !pending.fromSessionJump && pending.scrollTop > 0 && maxScroll > 0) {
+      const elHeight = targetEl.getBoundingClientRect().height;
+      const withinTargetWindow = targetPage === 1
+        || (pending.scrollTop >= Math.max(0, pageTop - 240) && pending.scrollTop <= pageTop + Math.max(elHeight, 400) + 240);
+      nextScrollTop = withinTargetWindow ? Math.min(pending.scrollTop, maxScroll) : Math.min(pageTop, maxScroll);
+    } else if (targetPage > 1) {
+      nextScrollTop = Math.min(pageTop, maxScroll);
     }
+
+    scroller.scrollTop = nextScrollTop;
     positionedDocumentRef.current = documentSessionId;
-  }, [containerSize, documentSessionId, geometryReady, page?.id, pdfPageState.pageOrder, viewport.scale]);
+    commandedPageRef.current = targetPage;
+    if (targetPage > 1) {
+      retainNearbyPages(targetPage);
+      setVisiblePage(targetPage);
+      setCurrentPage(targetPage);
+    }
+    if (pending && !pending.fromSessionJump && targetPage > 1) {
+      setResumedBannerPage(targetPage);
+    }
+    requestAnimationFrame(() => {
+      const s = documentScrollRef.current;
+      const el = pageElementRefs.current.get(targetPage) ?? pageElementRefs.current.get(pdfPageState.pageOrder[0]);
+      if (s && el) {
+        const refreshedMax = Math.max(0, s.scrollHeight - s.clientHeight);
+        if (pending && !pending.fromSessionJump && pending.scrollTop > 0 && refreshedMax > 0) {
+          const refreshedPageTop = Math.max(0, offsetTopInScroller(s, el) - 28);
+          const elHeight = el.getBoundingClientRect().height;
+          const ok = targetPage === 1 || (pending.scrollTop >= Math.max(0, refreshedPageTop - 240) && pending.scrollTop <= refreshedPageTop + Math.max(elHeight, 400) + 240);
+          s.scrollTop = ok ? Math.min(pending.scrollTop, refreshedMax) : Math.min(refreshedPageTop, refreshedMax);
+        } else if (targetPage > 1) {
+          s.scrollTop = Math.min(Math.max(0, offsetTopInScroller(s, el) - 28), refreshedMax);
+        }
+      }
+      requestAnimationFrame(() => { commandedPageRef.current = null; });
+    });
+  }, [containerSize, documentSessionId, geometryReady, numPages, pdfPageState.pageOrder, retainNearbyPages, viewport.scale]);
+
+  const getVisibleReadingBox = useCallback(() => {
+    const scroller = documentScrollRef.current;
+    const inspectorReserve = !useToolDock && isPropertiesPanelOpen && workspaceViewMode !== 'present' ? 288 : 0;
+    if (scroller) {
+      const st = getComputedStyle(scroller);
+      const padH = parseFloat(st.paddingLeft || '0') + parseFloat(st.paddingRight || '0');
+      const padV = parseFloat(st.paddingTop || '0') + parseFloat(st.paddingBottom || '0');
+      const baseWidth = scroller.clientWidth > 0
+        ? scroller.clientWidth
+        : Math.max(100, containerSize.width - (!useOverlaySidebar && isSidebarOpen && workspaceViewMode !== 'present' ? (sidebarWidth || pdfSidebarWidth) : 0));
+      const baseHeight = scroller.clientHeight > 0 ? scroller.clientHeight : containerSize.height;
+      return {
+        width: Math.max(100, baseWidth - padH - inspectorReserve),
+        height: Math.max(100, baseHeight - padV),
+      };
+    }
+    const baseWidth = Math.max(100, containerSize.width - (!useOverlaySidebar && isSidebarOpen && workspaceViewMode !== 'present' ? (sidebarWidth || pdfSidebarWidth) : 0));
+    const horizontalMargin = useToolDock ? 16 : 64;
+    const verticalMargin = useToolDock ? 96 : 140;
+    return {
+      width: Math.max(100, baseWidth - horizontalMargin - inspectorReserve),
+      height: Math.max(100, containerSize.height - verticalMargin),
+    };
+  }, [containerSize.height, containerSize.width, isPropertiesPanelOpen, isSidebarOpen, pdfSidebarWidth, sidebarWidth, useOverlaySidebar, useToolDock, workspaceViewMode]);
+
+  const getFitWidthZoom = () => getVisibleReadingBox().width / paperDimensions.width;
 
   useEffect(() => {
     const fitKey = useToolDock ? `${documentSessionId}:${containerSize.width}` : documentSessionId;
     if (!documentSessionId || fittedDocumentRef.current === fitKey) return;
-    if (!useToolDock && isSidebarOpen && sidebarWidth === 0) return; // Wait for the sidebar ResizeObserver to finish
+    if (!useOverlaySidebar && isSidebarOpen && sidebarWidth === 0) return; // Wait for the docked sidebar ResizeObserver to finish
     if (containerSize.width === 0 || paperDimensions.width === 0 || dimensionsSourceId !== page?.pdfDataId) return;
 
     // Docked sessions refit whenever the layout width changes: rotating a
     // phone must re-fit to the new width instead of keeping the portrait
     // scale that leaves the page tiny in the middle of the screen. Desktop
     // keeps one stable zoom level per document session.
-    const wasFitted = fittedDocumentRef.current !== null;
-    const isRotationRefit = useToolDock && wasFitted;
+    const isRotationRefit = useToolDock && fittedDocumentRef.current !== null;
     const scroller = documentScrollRef.current;
-    const scrollFraction = isRotationRefit && scroller && scroller.scrollHeight > 0
-      ? scroller.scrollTop / scroller.scrollHeight
+    const scrollFraction = isRotationRefit && scroller && scroller.scrollHeight > 0 ? scroller.scrollTop / scroller.scrollHeight : null;
+
+    const pendingZoom = !isRotationRefit
+      ? (pendingResumeRef.current?.sessionId === documentSessionId ? pendingResumeRef.current.zoom : null)
+        ?? getPdfReadingPosition({ pageId: page?.id, pdfDataId: page?.pdfDataId })?.zoom
+        ?? null
       : null;
 
-    const availableWidth = Math.max(100, containerSize.width - (!useToolDock && isSidebarOpen ? sidebarWidth : 0));
-    const fitZoom = (availableWidth - (useToolDock ? 16 : 40)) / paperDimensions.width;
-
-    notebookEngine.viewport.setZoom(fitZoom);
+    notebookEngine.viewport.setZoom(pendingZoom !== null && pendingZoom > 0 ? pendingZoom : getFitWidthZoom());
     notebookEngine.viewport.setPan(0, 0);
     fittedDocumentRef.current = fitKey;
 
     // Return the reader to the same relative document position after the
-    // refit, and re-center the visible page horizontally (the grown layout
-    // padding would otherwise leave it half off-screen). The second frame
-    // waits for the new scale's layout to commit.
+    // refit, and re-center the visible page horizontally when wider than the viewport.
     if (isRotationRefit && scroller) {
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          const pageElement = pageElementRefs.current.get(visiblePageRef.current) ?? pageElementRefs.current.get(1);
-          if (pageElement) {
-            const bounds = scroller.getBoundingClientRect();
-            const pageBounds = pageElement.getBoundingClientRect();
-            scroller.scrollLeft += pageBounds.left + pageBounds.width / 2 - bounds.left - bounds.width / 2;
-          }
-          if (scrollFraction !== null) scroller.scrollTop = scrollFraction * scroller.scrollHeight;
-        });
-      });
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        const el = pageElementRefs.current.get(liveRef.current.visiblePage) ?? pageElementRefs.current.get(1);
+        if (!pdfFitsHorizontallyRef.current && el) centerElementHorizontally(scroller, el);
+        else scroller.scrollLeft = 0;
+        if (scrollFraction !== null) scroller.scrollTop = scrollFraction * scroller.scrollHeight;
+      }));
     }
-  }, [documentSessionId, dimensionsSourceId, page?.pdfDataId, isSidebarOpen, sidebarWidth, containerSize.width, paperDimensions.width, notebookEngine, useToolDock]);
+  }, [documentSessionId, dimensionsSourceId, page?.pdfDataId, isSidebarOpen, sidebarWidth, containerSize.width, paperDimensions.width, notebookEngine, useOverlaySidebar, useToolDock]);
 
   // Cache document geometry on layout changes, not on each native scroll rAF.
   const pageFrames = useRef<Array<{ page: number; top: number; bottom: number }>>([]);
   const refreshVisiblePage = useRef<(() => void) | null>(null);
-  const frameGeometry = pdfPageState.pageOrder.map(sourcePage => {
-    const descriptor = pageDescriptors[sourcePage];
-    if (!descriptor) return '';
-    const geometry = pdfSurroundingGeometry(descriptor.source, pdfPageState.rotations[sourcePage] ?? 0, descriptor.noteSpace);
-    return `${sourcePage}:${geometry.visual.width}:${geometry.visual.height}`;
-  }).join('|');
   useLayoutEffect(() => {
     const scroller = documentScrollRef.current;
     if (!scroller) return;
-    const bounds = scroller.getBoundingClientRect();
     pageFrames.current = pdfPageState.pageOrder.flatMap(sourcePage => {
       const element = pageElementRefs.current.get(sourcePage);
       if (!element) return [];
-      const rect = element.getBoundingClientRect();
-      const top = scroller.scrollTop + rect.top - bounds.top;
-      return [{ page: sourcePage, top, bottom: top + rect.height }];
+      const top = offsetTopInScroller(scroller, element);
+      return [{ page: sourcePage, top, bottom: top + element.getBoundingClientRect().height }];
     });
     refreshVisiblePage.current?.();
-  }, [frameGeometry, viewport.scale, containerSize.width, containerSize.height, paneLayout, geometryReady, isPhone, useToolDock]);
+  }, [pageDescriptors, pdfPageState, viewport.scale, containerSize.width, containerSize.height, paneLayout, geometryReady, isPhone, useToolDock]);
 
   // Page indication is cheap. Retain editing ownership until scrolling and
   // pointer gestures settle, then load exactly the latest visible page.
   useEffect(() => {
     const scroller = documentScrollRef.current;
     if (!scroller) return;
-    let scrollTimer: ReturnType<typeof setTimeout> | null = null;
-    const promoteVisiblePage = () => {
-      scrollTimer = null;
-      if (notebookEngine.input.navigationGestures.active || annotationGestureActive.current || isZooming()) {
-        scrollTimer = setTimeout(promoteVisiblePage, 180);
-        return;
-      }
-      if (visiblePageRef.current !== currentPageRef.current) {
-        activatePage(visiblePageRef.current);
-      }
-      if (page?.id) {
-        savePdfPosition(page.id, {
-          pdfPage: visiblePageRef.current,
-          scrollX: scroller.scrollLeft,
-          scrollY: scroller.scrollTop,
-        });
-      }
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const promote = () => {
+      timer = null;
+      if (notebookEngine.input.navigationGestures.active || annotationGestureActive.current || isZooming()) { timer = setTimeout(promote, 180); return; }
+      const { visiblePage: vp, currentPage: cp } = liveRef.current;
+      if (vp !== cp) activatePage(vp);
+      flushReadingPosition();
     };
-    const resolveVisiblePage = () => {
+    const resolveVis = () => {
       scrollFrameRef.current = null;
       if (commandedPageRef.current) return;
-      const top = scroller.scrollTop;
-      const bottom = top + scroller.clientHeight;
-      const resolved = resolveActivePdfPage(pageFrames.current, top, bottom, visiblePageRef.current);
+      const top = scroller.scrollTop, resolved = resolveActivePdfPage(pageFrames.current, top, top + scroller.clientHeight, liveRef.current.visiblePage);
       if (resolved) retainNearbyPages(resolved);
-      if (resolved && resolved !== visiblePageRef.current) { visiblePageRef.current = resolved; setVisiblePage(resolved); }
+      if (resolved && resolved !== liveRef.current.visiblePage) { liveRef.current.visiblePage = resolved; setVisiblePage(resolved); }
     };
-    const handleScroll = () => {
-      if (scrollTimer !== null) clearTimeout(scrollTimer);
-      if (isZooming()) {
-        scrollTimer = setTimeout(handleScroll, 180);
+    const onScroll = () => {
+      const nextTop = scroller.scrollTop;
+      if (Math.abs(nextTop - prevScrollTopRef.current) > 2) {
+        scrollDirectionRef.current = nextTop >= prevScrollTopRef.current ? 1 : -1;
+        prevScrollTopRef.current = nextTop;
+      }
+      if (timer !== null) clearTimeout(timer);
+      if (isZooming()) { timer = setTimeout(onScroll, 180); return; }
+      if (scrollFrameRef.current === null) scrollFrameRef.current = requestAnimationFrame(resolveVis);
+      timer = setTimeout(promote, 180);
+      scheduleReadingPositionSave();
+    };
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        setZoomStable(getZoomScale() * Math.exp(-e.deltaY * 0.0015), { x: e.clientX, y: e.clientY });
         return;
       }
-      if (scrollFrameRef.current === null) scrollFrameRef.current = requestAnimationFrame(resolveVisiblePage);
-      scrollTimer = setTimeout(promoteVisiblePage, 180);
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('pre, .panvas-table-scroll, .tableWrapper, [data-panvas-horizontal-scroll]')) return;
+      if (e.deltaX !== 0) {
+        const fitsHorizontally = pdfFitsHorizontallyRef.current
+          || doesContentFitHorizontally(scroller.scrollWidth, scroller.clientWidth, 2);
+        const locked = lockScrollDelta(e.deltaX, e.deltaY, fitsHorizontally);
+        if (locked.dx === 0) {
+          e.preventDefault();
+          const deltaScale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? scroller.clientHeight : 1;
+          scroller.scrollTop += locked.dy * deltaScale;
+        }
+      }
     };
-    const handleWheel = (event: WheelEvent) => {
-      if (!event.ctrlKey && !event.metaKey) return;
-      event.preventDefault();
-      const nextScale = getZoomScale() * Math.exp(-event.deltaY * 0.0015);
-      setZoomStable(nextScale, { x: event.clientX, y: event.clientY });
-    };
-    scroller.addEventListener('scroll', handleScroll, { passive: true });
-    scroller.addEventListener('wheel', handleWheel, { passive: false });
-    refreshVisiblePage.current = handleScroll;
-    const unsubscribeIdle = notebookEngine.input.navigationGestures.onIdle(handleScroll);
-    handleScroll();
+    scroller.addEventListener('scroll', onScroll, { passive: true });
+    scroller.addEventListener('wheel', onWheel, { passive: false });
+    refreshVisiblePage.current = onScroll;
+    const unIdle = notebookEngine.input.navigationGestures.onIdle(onScroll);
+    onScroll();
     return () => {
-      scroller.removeEventListener('scroll', handleScroll);
-      scroller.removeEventListener('wheel', handleWheel);
-      refreshVisiblePage.current = null;
-      unsubscribeIdle();
-      if (scrollTimer !== null) clearTimeout(scrollTimer);
+      scroller.removeEventListener('scroll', onScroll); scroller.removeEventListener('wheel', onWheel);
+      refreshVisiblePage.current = null; unIdle();
+      if (timer !== null) clearTimeout(timer);
       if (scrollFrameRef.current !== null) cancelAnimationFrame(scrollFrameRef.current);
       scrollFrameRef.current = null;
     };
   }, [notebookEngine, activatePage, retainNearbyPages, pdfPageState.pageOrder, getZoomScale, setZoomStable, isZooming, geometryReady]);
 
+  // Direction-aware idle lookahead pre-render into bounded PdfRenderCache.
+  // Yields whenever active drawing, navigation gestures, or pinch-zoom is in flight.
+  useEffect(() => {
+    if (!pdfDocument || !geometryReady || isLoading || numPages <= 0) return;
+    const order = pdfPageState.pageOrder;
+    const visIdx = order.indexOf(visiblePage);
+    if (visIdx < 0) return;
+
+    const lowRam = isLowRamDevice();
+    const isCompactOrTouch = useToolDock || hasTouchInput || lowRam;
+    const aheadCount = lowRam || useToolDock ? 1 : 2;
+    const dir = scrollDirectionRef.current;
+    const targets: number[] = [];
+    for (let step = 1; step <= aheadCount; step += 1) {
+      const forwardPage = order[visIdx + dir * step];
+      if (forwardPage !== undefined) targets.push(forwardPage);
+    }
+    const oppositePage = order[visIdx - dir];
+    if (oppositePage !== undefined && !targets.includes(oppositePage)) {
+      targets.push(oppositePage);
+    }
+    if (targets.length === 0) return;
+
+    const controller = new AbortController();
+    let timerId: number | null = null;
+    let idleId: number | null = null;
+
+    const runPrefetch = async () => {
+      if (controller.signal.aborted) return;
+      if (
+        isDrawingRecentlyActive(500) ||
+        annotationGestureActive.current ||
+        notebookEngine.input.navigationGestures.active ||
+        isZooming()
+      ) {
+        timerId = window.setTimeout(() => { void runPrefetch(); }, 180);
+        return;
+      }
+      for (const pageNumber of targets) {
+        if (controller.signal.aborted) break;
+        if (
+          isDrawingRecentlyActive(500) ||
+          annotationGestureActive.current ||
+          notebookEngine.input.navigationGestures.active ||
+          isZooming()
+        ) {
+          break;
+        }
+        try {
+          await renderPdfPageToCache({
+            pdfDocument,
+            docKey: pdfDocCacheKey,
+            pageNumber,
+            scale: rasterScale,
+            rotation: pdfPageState.rotations[pageNumber] ?? 0,
+            isCompactOrTouch,
+            lowRam,
+            signal: controller.signal,
+          });
+        } catch (err) {
+          if (!isPdfCancel(err) && !controller.signal.aborted) {
+            console.warn('[PdfWorkspace] Lookahead pre-render skipped:', err);
+          }
+        }
+      }
+    };
+
+    const schedulePrefetch = () => {
+      const ric = (window as Window & {
+        requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      }).requestIdleCallback;
+      if (typeof ric === 'function') {
+        idleId = ric(() => { void runPrefetch(); }, { timeout: 220 });
+      } else {
+        timerId = window.setTimeout(() => { void runPrefetch(); }, 45);
+      }
+    };
+
+    schedulePrefetch();
+    return () => {
+      controller.abort();
+      if (timerId !== null) window.clearTimeout(timerId);
+      const cic = (window as Window & { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback;
+      if (idleId !== null && typeof cic === 'function') cic(idleId);
+    };
+  }, [
+    geometryReady,
+    hasTouchInput,
+    isLoading,
+    isZooming,
+    notebookEngine,
+    numPages,
+    pdfDocCacheKey,
+    pdfDocument,
+    pdfPageState.pageOrder,
+    pdfPageState.rotations,
+    rasterScale,
+    useToolDock,
+    visiblePage,
+  ]);
+
 
 
   // Global Keyboard Shortcuts
   useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (
-        e.target instanceof HTMLInputElement || 
-        e.target instanceof HTMLTextAreaElement ||
-        (e.target as HTMLElement).isContentEditable
-      ) {
-        return;
-      }
-
+    const onKey = (e: KeyboardEvent) => {
+      if (isEventOrSelectionInsideAi(e.target)) return;
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || (e.target as HTMLElement).isContentEditable) return;
       if (e.key === 'F11') {
         e.preventDefault();
-        setNotebookModeLevel(notebookModeLevel === 2 ? 0 : 2);
+        if (isFullscreenActive) exitFullscreenSession(setLocation);
+        else enterPrimaryWorkspaceFullscreen(location);
         return;
       }
-      
-      if (e.key === 'Escape' && notebookModeLevel > 0) {
-        setNotebookModeLevel(0);
+      if (e.key === 'Escape') {
+        if (useToolDock && (isSidebarOpen || mobileControlsOpen)) { e.preventDefault(); isSidebarOpen ? setIsSidebarOpen(false) : setMobileControlsOpen(false); return; }
+        if (isFullscreenActive) { e.preventDefault(); exitFullscreenSession(setLocation); return; }
       }
-
+      const mod = e.ctrlKey || e.metaKey, key = e.key.toLowerCase();
+      const zoomDelta = (e.key === '=' || e.key === '+' || e.code === 'Equal' || e.code === 'NumpadAdd') ? 0.25 : (e.key === '-' || e.code === 'Minus' || e.code === 'NumpadSubtract') ? -0.25 : 0;
+      const v = notebookEngine.viewport, h = notebookEngine.history, s = notebookEngine.selection, t = notebookEngine.tools;
       if (workspaceViewMode !== 'edit') {
         if (e.key === 'Escape' && workspaceViewMode === 'present') setWorkspaceViewMode('edit');
-        const isZoom = (e.ctrlKey || e.metaKey) && (e.key === '=' || e.key === '+' || e.key === '-' || e.code === 'Equal' || e.code === 'Minus' || e.code === 'NumpadAdd' || e.code === 'NumpadSubtract');
-        const isNavigation = e.key === 'ArrowLeft' || e.key === 'ArrowRight';
-        if (!isZoom && !isNavigation) return;
+        if (!(mod && zoomDelta) && e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
       }
-
-      if (e.ctrlKey || e.metaKey || e.altKey) {
-        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
-          e.preventDefault();
-          if (e.shiftKey) {
-            notebookEngine.history.redo();
-          } else {
-            notebookEngine.history.undo();
-          }
-        }
-        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
-          e.preventDefault();
-          notebookEngine.history.redo();
-        }
-        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
-          e.preventDefault();
-          notebookEngine.selection.copySelection();
-        }
-        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'x') {
-          e.preventDefault();
-          notebookEngine.selection.cutSelection();
-        }
-        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
-          e.preventDefault();
-          notebookEngine.selection.pasteSelection();
-        }
-        if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'b' || e.code === 'KeyB')) {
-          if (documentSessionId && currentPage) {
-            e.preventDefault();
-            void handleToggleBookmark();
-          }
-        }
-        
-        // Bug 4: Robust zoom shortcuts
-        const isZoomIn = e.key === '=' || e.key === '+' || e.code === 'Equal' || e.code === 'NumpadAdd';
-        const isZoomOut = e.key === '-' || e.code === 'Minus' || e.code === 'NumpadSubtract';
-        const isZoomFit = e.key === '0' || e.code === 'Digit0' || e.code === 'Numpad0';
-
-        if ((e.ctrlKey || e.metaKey) && isZoomIn) {
-          e.preventDefault();
-          setZoomStable(notebookEngine.viewport.getState().scale + 0.25);
-        }
-        if ((e.ctrlKey || e.metaKey) && isZoomOut) {
-          e.preventDefault();
-          setZoomStable(notebookEngine.viewport.getState().scale - 0.25);
-        }
-        if ((e.ctrlKey || e.metaKey) && isZoomFit) {
-          e.preventDefault();
-          notebookEngine.viewport.setPan(0, 0);
-          const availableWidth = Math.max(100, containerSize.width - (isSidebarOpen ? sidebarWidth : 0));
-          notebookEngine.viewport.setZoom((availableWidth - 40) / paperDimensions.width);
-        }
+      if (mod || e.altKey) {
+        if (!mod) return;
+        const act: (() => void) | null =
+          key === 'z' ? () => (e.shiftKey ? h.redo() : h.undo())
+          : key === 'y' ? () => h.redo()
+          : key === 'c' ? () => s.copySelection()
+          : key === 'x' ? () => s.cutSelection()
+          : key === 'v' ? () => s.pasteSelection()
+          : (key === 'b' || e.code === 'KeyB') && documentSessionId && currentPage ? () => void handleToggleBookmark()
+          : zoomDelta ? () => setZoomStable(v.getState().scale + zoomDelta)
+          : e.key === '0' || e.code === 'Digit0' || e.code === 'Numpad0' ? () => { v.setPan(0, 0); if (paperDimensions.width > 0) v.setZoom(getFitWidthZoom()); }
+          : null;
+        if (act) { e.preventDefault(); act(); }
         return;
       }
-
-      const key = e.key.toLowerCase();
-      
-      switch (key) {
-        case 'arrowleft':
-          navigateToPage(pdfPageState.pageOrder[Math.max(0, currentOrderIndex - 1)] ?? currentPage);
-          break;
-        case 'arrowright':
-          navigateToPage(pdfPageState.pageOrder[Math.min(pdfPageState.pageOrder.length - 1, currentOrderIndex + 1)] ?? currentPage);
-          break;
-        case 'v': notebookEngine.tools.setMode('select'); break;
-        case 't': notebookEngine.tools.setMode('text'); break;
-        case 'p': notebookEngine.tools.setDrawingTool('pen'); break;
-        case 'n': notebookEngine.tools.setDrawingTool('pencil'); break;
-        case 'h': notebookEngine.tools.setDrawingTool('highlighter'); break;
-        case 'm': notebookEngine.tools.setDrawingTool('marker'); break;
-        case 'e': notebookEngine.tools.setMode('erase'); break;
-        case 'r': notebookEngine.tools.setShapeTool('rectangle'); break;
-        case 'o': notebookEngine.tools.setShapeTool('ellipse'); break;
-        case 'a': notebookEngine.tools.setShapeTool('arrow'); break;
-        case 'l': notebookEngine.tools.setShapeTool('line'); break;
-        case 'delete':
-        case 'backspace':
-          notebookEngine.selection.deleteSelection();
-          break;
-        case 'escape':
-          notebookEngine.selection.clearSelection();
-          break;
-      }
+      const tk = KEY_TOOLS[key];
+      if (key === 'arrowleft') navigateToPage(pdfPageState.pageOrder[Math.max(0, currentOrderIndex - 1)] ?? currentPage);
+      else if (key === 'arrowright') navigateToPage(pdfPageState.pageOrder[Math.min(pdfPageState.pageOrder.length - 1, currentOrderIndex + 1)] ?? currentPage);
+      else if (tk) ([t.setMode, t.setDrawingTool, t.setShapeTool][tk[0]] as (x: any) => void)(tk[1]);
+      else if (key === 'delete' || key === 'backspace') s.deleteSelection();
+      else if (key === 'escape') s.clearSelection();
     };
-    
-    document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [currentOrderIndex, currentPage, navigateToPage, notebookEngine, notebookModeLevel, pdfPageState.pageOrder, setNotebookModeLevel, setWorkspaceViewMode, setZoomStable, workspaceViewMode]);
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [currentOrderIndex, currentPage, isFullscreenActive, isSidebarOpen, location, mobileControlsOpen, navigateToPage, notebookEngine, pdfPageState.pageOrder, setLocation, setZoomStable, useToolDock, workspaceViewMode]);
 
   // Load and Save PDF Page Data
   useLayoutEffect(() => {
@@ -665,7 +1173,7 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
     async function loadPageData() {
       if (!workspace || !notebook || !page) return;
       const pdfPageId = pdfAnnotationStorageId(page.id, currentPage);
-      const drawingData = descriptorsRef.current[currentPage]?.drawing
+      const drawingData = liveRef.current.descriptors[currentPage]?.drawing
         ?? await notebookRepository.loadDrawingData(workspace.id, notebook.id, pdfPageId);
       if (cancelled) return;
       hydratingScene.current = true;
@@ -680,22 +1188,14 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
 
   // Input stays attached while the document's DOM frame zooms. Raster detail
   // catches up after navigation settles, without losing pointer capture.
+  const commitRasterScale = () => { setRasterScale(c => settledPdfScale(c, notebookEngine.viewport.getState().scale)); rasterPending.current = false; };
   useEffect(() => {
-    const timer = setTimeout(() => {
-      rasterPending.current = true;
-      if (!annotationGestureActive.current) {
-        setRasterScale(current => settledPdfScale(current, viewport.scale));
-        rasterPending.current = false;
-      }
-    }, 180);
-    return () => clearTimeout(timer);
+    const t = setTimeout(() => { rasterPending.current = true; if (!annotationGestureActive.current) commitRasterScale(); }, 180);
+    return () => clearTimeout(t);
   }, [viewport.scale]);
   useEffect(() => notebookEngine.onDrawingGestureLifecycle(active => {
     annotationGestureActive.current = active;
-    if (!active && rasterPending.current) {
-      setRasterScale(current => settledPdfScale(current, notebookEngine.viewport.getState().scale));
-      rasterPending.current = false;
-    }
+    if (!active && rasterPending.current) commitRasterScale();
   }), [notebookEngine]);
 
   const annotationConfiguration = useRef('');
@@ -719,429 +1219,706 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
     annotationConfiguration.current = next;
   }, [notebookEngine, paperDimensions.width, paperDimensions.height, rasterScale]);
 
+  const toast = (msg: string, type: 'info' | 'success' | 'error' = 'error', err?: unknown) => {
+    if (err) console.error('[PdfWorkspace]', msg, err);
+    useUIStore.getState().showToast(msg, type);
+  };
+
   useEffect(() => {
     if (!workspace || !notebook || !page) return;
-
-    let drawingSaveTimeout: NodeJS.Timeout | null = null;
-    let hasPendingSave = false;
+    let drawingSaveTimeout: ReturnType<typeof setTimeout> | null = null;
     let pendingData: DrawingData | null = null;
 
     const flushSave = () => {
-      if (hasPendingSave && pendingData) {
-        const pdfPageId = pdfAnnotationStorageId(page.id, currentPage);
-        useCanvasStore.getState().setSaveStatus('saving');
-        void pageAudioPersistence.saveDrawing({ workspaceId: workspace.id, notebookId: notebook.id, pageId: pdfPageId }, pendingData, {
-          pdfOwnerPageId: page.id,
-          pdfSourcePage: currentPage,
-        })
-          .then(() => useCanvasStore.getState().setSaveStatus('saved'))
-          .catch(error => {
-            console.error('[PdfWorkspace] annotation save failed:', error);
-            useCanvasStore.getState().setSaveStatus('error');
-            useUIStore.getState().showToast('PDF annotations could not be saved.', 'error');
-          });
-        hasPendingSave = false;
-        pendingData = null;
-        if (drawingSaveTimeout) {
-          clearTimeout(drawingSaveTimeout);
-          drawingSaveTimeout = null;
-        }
-      }
+      if (!pendingData) return;
+      useCanvasStore.getState().setSaveStatus('saving');
+      void savePdfPageDrawing(workspace.id, notebook.id, page.id, currentPage, pendingData)
+        .then(() => useCanvasStore.getState().setSaveStatus('saved'))
+        .catch(err => { useCanvasStore.getState().setSaveStatus('error'); toast('PDF annotations could not be saved.', 'error', err); });
+      pendingData = null;
+      if (drawingSaveTimeout) { clearTimeout(drawingSaveTimeout); drawingSaveTimeout = null; }
     };
 
     const scheduleSave = () => {
       if (hydratingScene.current || notebookEngine.getDrawingOwnership().pageId !== pdfAnnotationStorageId(page.id, currentPage)) return;
-      hasPendingSave = true;
       pendingData = notebookEngine.getDrawingData();
       if (drawingSaveTimeout) clearTimeout(drawingSaveTimeout);
-      
-      drawingSaveTimeout = setTimeout(() => {
-        flushSave();
-      }, 1000);
+      drawingSaveTimeout = setTimeout(flushSave, 1000);
     };
     const unsubHistory = notebookEngine.history.subscribe((_canUndo, _canRedo, source) => { if (source === 'user') scheduleSave(); });
     const unsubDrawing = notebookEngine.input.onDrawingChange(scheduleSave);
-
-    return () => {
-      unsubHistory();
-      unsubDrawing();
-      flushSave(); // Ensure pending saves are written to disk before unmounting/changing pages
-    };
+    return () => { unsubHistory(); unsubDrawing(); flushSave(); };
   }, [notebookEngine, workspace, notebook, page, currentPage]);
+
+  const handleFitWidth = () => {
+    if (!documentScrollRef.current || paperDimensions.width === 0) return;
+    setZoomStable(getFitWidthZoom());
+    notebookEngine.viewport.setPan(0, 0);
+  };
 
   // Fit the whole page inside the visible document area (clearing the tool
   // dock and safe-area padding), unlike Fit width which fills horizontally.
-  const handleFitPage = useCallback(() => {
-    const scroller = documentScrollRef.current;
-    if (!scroller || paperDimensions.width === 0 || paperDimensions.height === 0) return;
-    const styles = window.getComputedStyle(scroller);
-    const availableWidth = scroller.clientWidth - parseFloat(styles.paddingLeft || '0') - parseFloat(styles.paddingRight || '0');
-    const availableHeight = scroller.clientHeight - parseFloat(styles.paddingTop || '0') - parseFloat(styles.paddingBottom || '0');
-    if (availableWidth <= 0 || availableHeight <= 0) return;
-    const fitZoom = Math.min(availableWidth / paperDimensions.width, availableHeight / paperDimensions.height);
-    setZoomStable(fitZoom);
+  const handleFitPage = () => {
+    if (!documentScrollRef.current || paperDimensions.width === 0 || paperDimensions.height === 0) return;
+    const box = getVisibleReadingBox();
+    if (box.width <= 0 || box.height <= 0) return;
+    setZoomStable(Math.min(box.width / paperDimensions.width, box.height / paperDimensions.height));
     notebookEngine.viewport.setPan(0, 0);
-  }, [notebookEngine, paperDimensions.height, paperDimensions.width, setZoomStable]);
+  };
 
   // A quick tap (not a scroll or pinch) on the document in reading mode asks
   // the mobile tool dock to reveal itself.
   const dockTapRef = useRef<{ pointerId: number; x: number; y: number; time: number } | null>(null);
-  const handleDockTapStart = useCallback((event: React.PointerEvent) => {
-    if (event.pointerType !== 'touch') return;
-    dockTapRef.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, time: performance.now() };
-  }, []);
-  const handleDockTapEnd = useCallback((event: React.PointerEvent) => {
-    if (event.pointerType !== 'touch') return;
-    const tap = dockTapRef.current;
-    dockTapRef.current = null;
-    if (!tap || tap.pointerId !== event.pointerId) return;
-    const moved = Math.hypot(event.clientX - tap.x, event.clientY - tap.y);
-    if (moved > 12 || performance.now() - tap.time > 350) return;
-    window.dispatchEvent(new CustomEvent('panvas:dock-reveal'));
-  }, []);
+  const handLinkTapRef = useRef<{ pointerId: number; x: number; y: number; time: number } | null>(null);
+  const handleDockTapStart = (e: React.PointerEvent) => {
+    if (e.pointerType === 'touch') dockTapRef.current = { pointerId: e.pointerId, x: e.clientX, y: e.clientY, time: performance.now() };
+  };
+  const handleDockTapEnd = (e: React.PointerEvent) => {
+    if (e.pointerType !== 'touch') return;
+    const tap = dockTapRef.current; dockTapRef.current = null;
+    if (!tap || tap.pointerId !== e.pointerId) return;
+    if (Math.hypot(e.clientX - tap.x, e.clientY - tap.y) <= 12 && performance.now() - tap.time <= 350) window.dispatchEvent(new CustomEvent('panvas:dock-reveal'));
+  };
+  const interactiveLinks = workspaceViewMode !== 'edit' || toolState.mode === 'hand';
+  const handleAnnoWrapPointerDown = (e: React.PointerEvent) => {
+    if (workspaceViewMode !== 'edit' || toolState.mode !== 'hand' || e.button > 0) {
+      handLinkTapRef.current = null;
+      return;
+    }
+    handLinkTapRef.current = { pointerId: e.pointerId, x: e.clientX, y: e.clientY, time: performance.now() };
+  };
+  const handleAnnoWrapPointerUp = (e: React.PointerEvent) => {
+    const tap = handLinkTapRef.current;
+    handLinkTapRef.current = null;
+    if (!tap || tap.pointerId !== e.pointerId || !interactiveLinks || workspaceViewMode !== 'edit' || toolState.mode !== 'hand') return;
+    if (Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 6 || performance.now() - tap.time > 350) return;
+    const stack = typeof document.elementsFromPoint === 'function' ? document.elementsFromPoint(e.clientX, e.clientY) : [];
+    const anchor = stack.find((el): el is HTMLElement => el instanceof HTMLElement && el.classList.contains('panvas-pdf-link-anchor'));
+    anchor?.click();
+  };
 
-  const handleExport = useCallback(async () => {
+  const handleExport = async () => {
     if (!workspace || !notebook || !page?.pdfDataId) return;
     try {
       setIsExporting(true);
-      await pageAudioPersistence.saveDrawing(
-        { workspaceId: workspace.id, notebookId: notebook.id, pageId: pdfAnnotationStorageId(page.id, currentPage) },
-        notebookEngine.getDrawingData(),
-        { pdfOwnerPageId: page.id, pdfSourcePage: currentPage },
-      );
-      const result = await exportAnnotatedPdf({
+      await savePdfPageDrawing(workspace.id, notebook.id, page.id, currentPage, notebookEngine.getDrawingData());
+      const res = await exportAnnotatedPdf({ userId, workspaceId: workspace.id, notebookId: notebook.id, pageId: page.id, pdfDataId: page.pdfDataId, fileName: page.title, pageState: pdfPageState });
+      const url = URL.createObjectURL(new Blob([new Uint8Array(res.bytes)], { type: 'application/pdf' }));
+      const a = document.createElement('a'); a.href = url; a.download = res.fileName; a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1_000);
+      toast(res.warnings.length ? `Exported with warning: ${res.warnings.join(' ')}` : `Exported ${res.exportedObjects} annotation object(s).`, res.warnings.length ? 'info' : 'success');
+    } catch (error) { toast(error instanceof Error ? error.message : 'PDF export failed.', 'error', error); }
+    finally { setIsExporting(false); }
+  };
+
+  const handleEditPdfPage = async (operation: PdfPageEditOperation) => {
+    if (!workspace || !notebook || !page?.pdfDataId || isEditingPages || numPages < 1) return;
+    try {
+      setIsEditingPages(true);
+      const activeDrawing =
+        notebookEngine.getDrawingOwnership().pageId === pdfAnnotationStorageId(page.id, currentPage)
+          ? notebookEngine.getDrawingData()
+          : null;
+      if (activeDrawing) {
+        await savePdfPageDrawing(workspace.id, notebook.id, page.id, currentPage, activeDrawing);
+      }
+      const { executePdfPageEdit } = await import('@/services/pdf/pdfPageEditor');
+      const res = await executePdfPageEdit({
         userId,
         workspaceId: workspace.id,
         notebookId: notebook.id,
-        pageId: page.id,
+        ownerPageId: page.id,
         pdfDataId: page.pdfDataId,
         fileName: page.title,
-        pageState: pdfPageState,
+        currentPage,
+        currentPageCount: numPages,
+        operation,
+        currentPageState: pdfPageState,
+        currentActiveDrawing: activeDrawing,
       });
-      const bytes = new Uint8Array(result.bytes.byteLength);
-      bytes.set(result.bytes);
-      const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
-      const anchor = document.createElement('a');
-      anchor.href = url;
-      anchor.download = result.fileName;
-      anchor.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1_000);
-      const message = result.warnings.length > 0
-        ? `Exported with warning: ${result.warnings.join(' ')}`
-        : `Exported ${result.exportedObjects} annotation object(s).`;
-      useUIStore.getState().showToast(message, result.warnings.length > 0 ? 'info' : 'success');
-    } catch (error) {
-      console.error('[PdfWorkspace] Export failed:', error);
-      useUIStore.getState().showToast(error instanceof Error ? error.message : 'PDF export failed.', 'error');
+      setUndoSnapshot(res.undoSnapshot);
+      loadedDrawingPagesRef.current.clear();
+      setPageDescriptors({});
+      setLoadedAnnotationId(null);
+      fittedDocumentRef.current = null;
+      commandedPageRef.current = res.plan.nextActivePage;
+      setCurrentPage(res.plan.nextActivePage);
+      setVisiblePage(res.plan.nextActivePage);
+      residentCenterRef.current = res.plan.nextActivePage;
+      setResidentCenter(res.plan.nextActivePage);
+      setPdfRevision(v => v + 1);
+      await loadWorkspaceContents(workspace.id);
+      toast(res.undoSnapshot.description, 'success');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'PDF page edit failed.', 'error', err);
     } finally {
-      setIsExporting(false);
+      setIsEditingPages(false);
     }
-  }, [currentPage, notebook, notebookEngine, page, pdfPageState, userId, workspace]);
+  };
 
-  const savePdfPageState = useCallback(async (nextState: PdfPageState) => {
-    if (!workspace || !page) return;
-    await notebookRepository.setPdfPageState(workspace.id, page.id, nextState);
-    await loadWorkspaceContents(workspace.id);
-  }, [loadWorkspaceContents, page, workspace]);
+  const handleUndoPdfPageEdit = async () => {
+    if (!undoSnapshot || !workspace || !notebook || !page?.pdfDataId || isEditingPages) return;
+    const snap = undoSnapshot;
+    try {
+      setIsEditingPages(true);
+      const { restorePdfPageEditSnapshot } = await import('@/services/pdf/pdfPageEditor');
+      await restorePdfPageEditSnapshot({
+        userId,
+        workspaceId: workspace.id,
+        notebookId: notebook.id,
+        ownerPageId: page.id,
+        pdfDataId: page.pdfDataId,
+        fileName: page.title,
+        currentPageCount: numPages,
+        snapshot: snap,
+      });
+      setUndoSnapshot(null);
+      loadedDrawingPagesRef.current.clear();
+      setPageDescriptors({});
+      setLoadedAnnotationId(null);
+      fittedDocumentRef.current = null;
+      const restorePage = Math.max(1, Math.min(snap.previousPageCount, snap.previousPageNumber));
+      commandedPageRef.current = restorePage;
+      setCurrentPage(restorePage);
+      setVisiblePage(restorePage);
+      residentCenterRef.current = restorePage;
+      setResidentCenter(restorePage);
+      setPdfRevision(v => v + 1);
+      await loadWorkspaceContents(workspace.id);
+      toast('Undid PDF page edit.', 'info');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not undo PDF page edit.', 'error', err);
+    } finally {
+      setIsEditingPages(false);
+    }
+  };
 
-  const handleRotatePage = useCallback((sourcePage: number, direction: 1 | -1) => {
-    void savePdfPageState(rotatePdfPage(pdfPageState, sourcePage, direction)).catch(() => useUIStore.getState().showToast('Page rotation could not be saved.', 'error'));
-  }, [pdfPageState, savePdfPageState]);
+  const handleRotatePage = (p: number, d: 1 | -1) =>
+    void handleEditPdfPage({ type: 'rotate', pageNumber: p, deltaDegrees: d === 1 ? 90 : -90 });
+  const handleMovePage = (a: number, b: number) =>
+    void handleEditPdfPage({ type: 'reorder', fromIndex: a, toIndex: b });
+  const handleInsertBlankPage = (pageNumber: number, position: 'before' | 'after') =>
+    void handleEditPdfPage({ type: 'insert-blank', pageNumber, position });
+  const handleInsertPdfFile = async (pageNumber: number, position: 'before' | 'after', file: File) => {
+    try {
+      const buf = await file.arrayBuffer();
+      if (!buf.byteLength) {
+        toast('Selected PDF file is empty.', 'error');
+        return;
+      }
+      await handleEditPdfPage({ type: 'insert-pdf', pageNumber, position, externalBytes: new Uint8Array(buf) });
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not read selected PDF.', 'error', err);
+    }
+  };
+  const handleDuplicatePage = (pageNumber: number) =>
+    void handleEditPdfPage({ type: 'duplicate', pageNumber });
+  const handleDeletePage = (pageNumber: number) =>
+    void handleEditPdfPage({ type: 'delete', pageNumber });
 
-  const handleMovePage = useCallback((from: number, to: number) => {
-    void savePdfPageState(movePdfPage(pdfPageState, from, to)).catch(() => useUIStore.getState().showToast('Page order could not be saved.', 'error'));
-  }, [pdfPageState, savePdfPageState]);
+  const handleOpenConvertedNotebook = async (res: {
+    notebookId: string;
+    notebookName?: string;
+    sectionId: string;
+    firstPageId: string;
+    pageCount: number;
+  }) => {
+    if (workspace) await loadWorkspaceContents(workspace.id);
+    await setActiveNotebook(res.notebookId);
+    await setActiveNotebookSection(res.sectionId);
+    if (res.firstPageId) await setActivePage(res.firstPageId);
+    toast(res.notebookName ? `Opened "${res.notebookName}".` : 'Opened converted notebook.', 'success');
+  };
 
-  const handleExtractPage = useCallback(async (sourcePage: number) => {
+  const handleExtractPage = async (sourcePage: number) => {
     if (!workspace || !notebook || !page || !pdfDocument) return;
     try {
-      const extracted = await extractPdfSourcePage(await pdfDocument.getData(), sourcePage);
-      const buffer = extracted.buffer.slice(extracted.byteOffset, extracted.byteOffset + extracted.byteLength) as ArrayBuffer;
+      const ext = await extractPdfSourcePage(await pdfDocument.getData(), sourcePage);
       const title = `${page.title.replace(/\.pdf$/i, '')}-page-${sourcePage}.pdf`;
-      const stored = await canvasRepository.storePdf(userId, 'temp', title, buffer);
+      const stored = await canvasRepository.storePdf(userId, 'temp', title, new Uint8Array(ext).buffer);
       const created = await notebookRepository.createPage(userId, workspace.id, notebook.id, page.sectionId, title, 'pdf', stored.id);
       await loadWorkspaceContents(workspace.id);
       setActivePage(created.id);
-      useUIStore.getState().showToast(`Extracted page ${sourcePage} as a new PDF.`, 'success');
-    } catch (extractError) {
-      console.error('[PdfWorkspace] page extraction failed:', extractError);
-      useUIStore.getState().showToast('PDF page extraction failed.', 'error');
-    }
-  }, [loadWorkspaceContents, notebook, page, pdfDocument, setActivePage, userId, workspace]);
+      toast(`Extracted page ${sourcePage} as a new PDF.`, 'success');
+    } catch (err) { toast('PDF page extraction failed.', 'error', err); }
+  };
 
   const handleLayersChange = useCallback(() => {
     if (hydratingScene.current) return;
     setTextObjects([...notebookEngine.texts.getTexts()]);
     if (!workspace || !notebook || !page) return;
-    void pageAudioPersistence.saveDrawing(
-      { workspaceId: workspace.id, notebookId: notebook.id, pageId: pdfAnnotationStorageId(page.id, currentPage) },
-      notebookEngine.getDrawingData(),
-      { pdfOwnerPageId: page.id, pdfSourcePage: currentPage },
-    ).catch(error => {
-      console.error('[PdfWorkspace] layer save failed:', error);
-      useUIStore.getState().showToast('PDF layers could not be saved.', 'error');
-    });
+    void savePdfPageDrawing(workspace.id, notebook.id, page.id, currentPage, notebookEngine.getDrawingData()).catch(err => toast('PDF layers could not be saved.', 'error', err));
   }, [currentPage, notebook, notebookEngine, page, workspace]);
 
-  const handlePageAudioPersisted = useCallback((storagePageId: string, data: DrawingData) => {
-    if (!page || storagePageId !== pdfAnnotationStorageId(page.id, currentPage)) return;
-    notebookEngine.audio.setAll(data.audioNotes);
-  }, [currentPage, notebookEngine, page]);
+  const handlePageAudioPersisted = (storagePageId: string, data: DrawingData) => {
+    if (page && storagePageId === pdfAnnotationStorageId(page.id, currentPage)) notebookEngine.audio.setAll(data.audioNotes);
+  };
 
-  // Keep the PDF chrome out of the way while the page is actively edited.
-  // Navigation remains available in hand/select mode and is omitted in Present.
-  const isPdfInteractionActive = workspaceViewMode === 'present'
-    || activeEditor !== null
-    || !['hand', 'select'].includes(toolState.mode);
-  const showBottomNavigation = workspaceViewMode !== 'present' && !isPdfInteractionActive && !isBottomNavCollapsed;
+  const handleToggleFullscreen = useCallback(() => {
+    if (isFullscreenActive) exitFullscreenSession(setLocation);
+    else enterPrimaryWorkspaceFullscreen(location);
+  }, [isFullscreenActive, location, setLocation]);
 
-  if (isLoading) {
+  const notPresent = workspaceViewMode !== 'present';
+  const desktopInspectorDocked = !useToolDock && isPropertiesPanelOpen && notPresent;
+  const maxScaledRowWidth = useMemo(() => {
+    if (!geometryReady) return paperDimensions.width * viewport.scale;
+    const twoPage = !isPhone && paneLayout === 'two-page';
+    const order = pdfPageState.pageOrder;
+    let max = 0;
+    for (let i = 0; i < order.length; i += twoPage ? 2 : 1) {
+      const sp1 = order[i];
+      const d1 = pageDescriptors[sp1] ?? FALLBACK_DESC;
+      const g1 = pdfSurroundingGeometry(
+        d1.source,
+        pdfPageState.rotations[sp1] ?? 0,
+        sp1 === currentPage && activeSceneReady ? noteSpace : d1.noteSpace,
+      );
+      let rowW = g1.visual.width * viewport.scale;
+      if (twoPage && i + 1 < order.length) {
+        const sp2 = order[i + 1];
+        const d2 = pageDescriptors[sp2] ?? FALLBACK_DESC;
+        const g2 = pdfSurroundingGeometry(
+          d2.source,
+          pdfPageState.rotations[sp2] ?? 0,
+          sp2 === currentPage && activeSceneReady ? noteSpace : d2.noteSpace,
+        );
+        rowW += 24 + g2.visual.width * viewport.scale;
+      }
+      if (rowW > max) max = rowW;
+    }
+    return max || paperDimensions.width * viewport.scale;
+  }, [
+    activeSceneReady,
+    currentPage,
+    geometryReady,
+    isPhone,
+    noteSpace,
+    pageDescriptors,
+    paneLayout,
+    paperDimensions.width,
+    pdfPageState.pageOrder,
+    pdfPageState.rotations,
+    viewport.scale,
+  ]);
+  const scrollerHorizPadding = useToolDock ? 16 : 64;
+  const rawScrollerWidth = scrollViewportSize.width > 0
+    ? scrollViewportSize.width
+    : Math.max(100, containerSize.width - (!useOverlaySidebar && isSidebarOpen && notPresent ? (sidebarWidth || pdfSidebarWidth) : 0));
+  const availableReadingWidth = Math.max(100, rawScrollerWidth - scrollerHorizPadding - (desktopInspectorDocked ? 288 : 0));
+  const pdfFitsHorizontally = containerSize.width <= 0 || doesContentFitHorizontally(maxScaledRowWidth, availableReadingWidth, 2);
+  pdfFitsHorizontallyRef.current = pdfFitsHorizontally;
+  useLayoutEffect(() => {
+    if (pdfFitsHorizontally && documentScrollRef.current && documentScrollRef.current.scrollLeft !== 0) {
+      documentScrollRef.current.scrollLeft = 0;
+    }
+  }, [pdfFitsHorizontally]);
+
+  const loadActivePdfBytesForStudio = useCallback(async (): Promise<Uint8Array | null> => {
+    if (pdfDocument) {
+      try {
+        const raw = await pdfDocument.getData();
+        if (raw?.byteLength) return new Uint8Array(raw.slice(0));
+      } catch {
+        // Fallback to repository bytes below
+      }
+    }
+    if (!page?.pdfDataId) return null;
+    const stored = await canvasRepository.getPdf(useAuthStore.getState().user?.id ?? null, page.pdfDataId);
+    return stored?.data?.byteLength ? new Uint8Array(stored.data.slice(0)) : null;
+  }, [page?.pdfDataId, pdfDocument]);
+
+  const handleOpenContentEditor = useCallback(async () => {
+    const bytes = await loadActivePdfBytesForStudio();
+    if (!bytes) {
+      toast('PDF bytes could not be loaded.', 'error');
+      return;
+    }
+    setContentEditorModal({ open: true, bytes });
+  }, [loadActivePdfBytesForStudio]);
+
+  const handleOpenPdfStudio = useCallback(async () => {
+    const bytes = await loadActivePdfBytesForStudio();
+    setPdfStudioModal({ open: true, bytes });
+  }, [loadActivePdfBytesForStudio]);
+
+  const handleStudioPdfUpdated = useCallback((res: { mode: 'replace' | 'new-page'; nextBytes: Uint8Array }) => {
+    if (res.mode === 'replace') {
+      clearPdfRenderCache(pdfDocCacheKey);
+      setPdfRevision((r) => r + 1);
+    }
+  }, [pdfDocCacheKey]);
+
+  if (isLoading || error || !pdfDocument) {
     return (
-      <main className="h-full bg-panvas-bg-secondary/40 flex items-center justify-center">
-        <div className="flex flex-col items-center justify-center text-panvas-text-tertiary">
-          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-panvas-text-primary mb-4"></div>
-          Loading PDF...
+      <main className="panvas-pdf-status-screen">
+        <div className={`panvas-pdf-spinner-wrap ${!isLoading ? 'panvas-pdf-spinner-wrap--error' : ''}`}>
+          {isLoading && <div className="panvas-pdf-spinner" />}
+          {isLoading ? 'Loading PDF...' : error ? 'Failed to load PDF.' : 'No PDF document attached.'}
         </div>
       </main>
     );
   }
 
-  if (error || !pdfDocument) {
-    return (
-      <main className="h-full bg-panvas-bg-secondary/40 flex items-center justify-center">
-        <div className="flex flex-col items-center justify-center text-panvas-text-error">
-          {error ? 'Failed to load PDF.' : 'No PDF document attached.'}
-        </div>
-      </main>
-    );
-  }
+  const showDesktopFooter = !useToolDock && workspaceViewMode !== 'present' && notebookModeLevel !== 2;
+  const isFocus = notebookModeLevel === 2;
+  const pageBg = fullDarkView ? fullDarkSurfaceColor('#ffffff') : '#ffffff';
+  const ownerId = page ? pdfAnnotationStorageId(page.id, currentPage) : undefined;
+  const toggleSidebar = () => setIsSidebarOpen(v => !v);
+  const goToOrderPage = (orderPage: number) => navigateToPage(pdfPageState.pageOrder[orderPage - 1] ?? currentPage);
+  const renderPageUtils = (compact: boolean, editable = workspaceViewMode === 'edit') => (
+    <NotebookPageUtilities engine={notebookEngine} workspaceId={workspace?.id} notebookId={notebook?.id} ownerId={ownerId} editable={editable} onPageDataPersisted={handlePageAudioPersisted} onChange={handleLayersChange} compact={compact} />
+  );
+  const effectiveFooterWidth = containerSize.width > 0
+    ? Math.max(240, containerSize.width - (desktopInspectorDocked ? 288 : 0))
+    : 0;
+
+  const renderBottomNav = (isSheet?: boolean) => (
+    <BottomNavigation page={currentOrderIndex + 1} totalPages={numPages} onPageChange={goToOrderPage} engine={notebookEngine} zoom={viewport.scale} onZoom={setZoomStable} onFitWidth={handleFitWidth} onFitPage={handleFitPage} onExport={handleExport} isExporting={isExporting} onConvertToNotebook={page?.pdfDataId && canConvertToNotebook ? () => setConvertModalOpen(true) : undefined} onEditContent={page?.pdfDataId ? () => void handleOpenContentEditor() : undefined} onOpenPdfTools={page?.pdfDataId ? () => void handleOpenPdfStudio() : undefined} documentId={documentSessionId ?? undefined} currentPage={currentPage} workspaceId={workspace?.id} onToggleBookmark={handleToggleBookmark} onCollapse={isSheet ? undefined : () => setIsBottomNavCollapsed(true)} onToggleFullscreen={isSheet ? undefined : handleToggleFullscreen} isFullscreen={isFullscreenActive} variant={isSheet ? 'sheet' : 'footer'} containerWidth={effectiveFooterWidth} />
+  );
 
   return (
-    <main
-      className={`relative flex h-full w-full flex-col overflow-hidden bg-panvas-bg-secondary select-none ${useToolDock ? 'panvas-mobile-docked' : ''}`}
-      ref={containerRef}
-    >
-      {/* Floating Full Page exit control: with the dock auto-hidden in reading
-          mode this pill is the always-visible way out of Full Page. */}
-      {useToolDock && workspaceViewMode !== 'present' && notebookModeLevel === 2 && (
-        <div className="panvas-layer-toolbar absolute right-2 top-2 z-40 pointer-events-auto">
-          <NotebookWorkspaceControls focusOnly />
+    <main className={`panvas-pdf-workspace ${useToolDock ? 'panvas-mobile-docked' : ''}`} ref={containerRef}>
+      {!useToolDock && notPresent && isFocus && (
+        <div
+          className="panvas-pdf-fullpage-controls panvas-layer-toolbar panvas-floating-surface"
+          style={{ left: 'max(12px, env(safe-area-inset-left))', right: 'auto' }}
+        >
+          <button type="button" aria-label="PDF pages" className="panvas-icon-control" onClick={toggleSidebar}><PanelLeftOpen size={18} /></button>
+          <span className="panvas-pdf-header-fit-btn">{currentOrderIndex + 1} / {numPages}</span>
+          <button type="button" aria-label="Open page and view inspector" className="panvas-icon-control" onClick={togglePropertiesPanel}><PanelRight size={18} /></button>
         </div>
       )}
-      {!useToolDock && workspaceViewMode !== 'present' && notebookModeLevel === 2 && <div className="panvas-pdf-fullpage-controls panvas-layer-toolbar panvas-floating-surface absolute z-40 flex items-center gap-1 p-1">
-        <button type="button" aria-label="PDF pages" className="panvas-icon-control" onClick={() => setIsSidebarOpen(value => !value)}><PanelLeftOpen size={18} /></button>
-        <button type="button" className="min-w-0 whitespace-nowrap px-2 text-xs" onClick={() => setMobileControlsOpen(value => !value)} aria-label="PDF page controls">{currentOrderIndex + 1} / {numPages}</button>
-        <button type="button" aria-label="Open page and view inspector" className="panvas-icon-control" onClick={togglePropertiesPanel}><PanelRight size={18} /></button>
-        <NotebookWorkspaceControls focusOnly embedded />
-      </div>}
-      {useToolDock && mobileControlsOpen && <div className="panvas-pdf-controls-sheet panvas-mobile-sheet panvas-overlay">
-        <button type="button" className="panvas-sheet-close" onClick={() => setMobileControlsOpen(false)}>Done</button>
-        <BottomNavigation
-          page={currentOrderIndex + 1}
-          totalPages={numPages}
-          onPageChange={orderPage => navigateToPage(pdfPageState.pageOrder[orderPage - 1] ?? currentPage)}
-          engine={notebookEngine}
-          zoom={viewport.scale}
-          onZoom={setZoomStable}
-          onExport={handleExport}
-          isExporting={isExporting}
-          documentId={documentSessionId ?? undefined}
-          currentPage={currentPage}
-          workspaceId={workspace?.id}
-          onToggleBookmark={handleToggleBookmark}
-        />
-      </div>}
-      {/* UI Overlays */}
-      <div className="panvas-layer-toolbar pointer-events-none absolute inset-0 flex p-4 justify-between pointer-events-none">
-        
-        {/* Left: Sidebar */}
-        {workspaceViewMode !== 'present' && <div
-          ref={sidebarRef}
-          className={`panvas-pdf-sidebar panvas-floating-surface pointer-events-auto h-full max-h-[calc(100vh-2rem)] w-48 overflow-y-auto xl:w-64 ${isPhone ? 'panvas-mobile-sheet panvas-overlay' : ''} ${!isSidebarOpen ? 'hidden' : ''}`}
-        >
-          <PdfThumbnailSidebar 
-            pdfDocument={pdfDocument} 
-            numPages={numPages} 
-            currentPage={visiblePage}
-            onPageChange={sourcePage => { navigateToPage(sourcePage); if (isPhone) setIsSidebarOpen(false); }}
-            isSidebarOpen={isSidebarOpen}
-            setIsSidebarOpen={setIsSidebarOpen}
-            engine={notebookEngine}
-            documentId={documentSessionId ?? undefined}
-            pageOrder={pdfPageState.pageOrder}
-            rotations={pdfPageState.rotations}
-            onRotatePage={handleRotatePage}
-            onExtractPage={handleExtractPage}
-            onMovePage={handleMovePage}
-          />
-        </div>}
-
-        {/* Bug 1: Persistent Reopen Button when sidebar is closed */}
-        {!useToolDock && !isSidebarOpen && workspaceViewMode !== 'present' && (
-          <div className="absolute left-4 top-4 pointer-events-auto">
-            <button 
-              type="button"
-              onClick={() => setIsSidebarOpen(true)}
-              className="panvas-floating-surface panvas-icon-control h-10 w-10 rounded-lg focus-ring"
-              title="Open Sidebar"
-              aria-label="Open Sidebar"
-            >
-              <PanelLeftOpen size={18} />
-            </button>
-          </div>
-        )}
-        
-        {/* Center: Top Toolbar */}
-        {!useToolDock && <div className="flex-1 flex flex-col justify-between items-center min-w-0 px-4 h-full">
-          {/* Top: Notebook Floating Toolbar */}
-          <div className="pointer-events-auto mt-2 w-full flex justify-center">
-            {workspaceViewMode === 'edit' && <NotebookFloatingToolbar
-              engine={notebookEngine}
-              editor={activeEditor} 
-              saveKey={page ? pdfAnnotationStorageId(page.id, currentPage) : undefined}
-              workspaceId={workspace?.id}
-            />}
-          </div>
-          
+      {useToolDock && mobileControlsOpen && (
+        <div className="panvas-pdf-controls-sheet panvas-mobile-sheet panvas-overlay">
+          <button type="button" className="panvas-sheet-close" onClick={() => setMobileControlsOpen(false)}>Done</button>
+          {renderBottomNav(true)}
         </div>
+      )}
 
-        }
-        {/* Dock controls in the reserved bottom chrome band. */}
-        {!useToolDock && workspaceViewMode !== 'present' && !isPdfInteractionActive && (
-          <div className="pointer-events-auto absolute bottom-3 left-1/2 z-30 flex -translate-x-1/2 items-end gap-1">
-            {showBottomNavigation && <BottomNavigation
-              page={currentOrderIndex + 1}
-              totalPages={numPages}
-              onPageChange={orderPage => navigateToPage(pdfPageState.pageOrder[orderPage - 1] ?? currentPage)}
-              engine={notebookEngine}
-              zoom={viewport.scale}
-              onZoom={setZoomStable}
-              onExport={handleExport}
-              isExporting={isExporting}
-              documentId={documentSessionId ?? undefined}
-              currentPage={currentPage}
-              workspaceId={workspace?.id}
-              onToggleBookmark={handleToggleBookmark}
-            />}
-            <button
-              type="button"
-              onClick={() => setIsBottomNavCollapsed(value => !value)}
-              className="panvas-floating-surface flex h-8 w-8 items-center justify-center text-panvas-text-secondary transition-colors hover:bg-panvas-bg-hover hover:text-panvas-text-primary focus-ring"
-              aria-expanded={showBottomNavigation}
-              aria-label={showBottomNavigation ? 'Collapse PDF controls' : 'Expand PDF controls'}
-              title={showBottomNavigation ? 'Collapse PDF controls' : 'Expand PDF controls'}
-            >
-              {showBottomNavigation ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
-            </button>
+      {useToolDock && notPresent && !isFocus && (
+        <div className="panvas-mobile-document-header">
+          <button type="button" className="panvas-icon-control shrink-0" onClick={toggleSidebar} aria-label="PDF pages" aria-pressed={isSidebarOpen}><PanelLeftOpen size={17} /></button>
+          <button type="button" className="panvas-pdf-header-page-btn" onClick={() => setMobileControlsOpen(v => !v)} aria-label="PDF page controls">{currentOrderIndex + 1} / {numPages}</button>
+          <div className="panvas-mode-segmented panvas-pdf-segment-group" role="group" aria-label="Document mode">
+            <button type="button" aria-label="Read mode" aria-pressed={workspaceViewMode === 'read'} onClick={() => setWorkspaceViewMode('read')} className={`panvas-pdf-segment-btn focus-ring ${workspaceViewMode === 'read' ? 'panvas-pdf-segment-btn--read' : ''}`}><BookOpen size={13} aria-hidden="true" /><span>Read</span></button>
+            <button type="button" aria-label="Edit mode" aria-pressed={workspaceViewMode === 'edit'} onClick={() => setWorkspaceViewMode('edit')} className={`panvas-pdf-segment-btn focus-ring ${workspaceViewMode === 'edit' ? 'panvas-pdf-segment-btn--edit' : ''}`}><Pencil size={13} aria-hidden="true" /><span>Edit</span></button>
           </div>
-        )}
+          <button type="button" onClick={handleFitWidth} className="panvas-pdf-header-fit-btn" aria-label="Fit PDF width"><span className="max-[419px]:hidden">Fit width</span><span className="hidden max-[419px]:inline">Fit</span></button>
+          <button type="button" className="panvas-icon-control" onClick={togglePropertiesPanel} aria-label="Open page and view inspector" aria-expanded={isPropertiesPanelOpen}><PanelRight size={18} /></button>
+          {renderPageUtils(true)}
+          <NotebookWorkspaceControls focusOnly embedded />
+        </div>
+      )}
 
-        {!useToolDock && workspaceViewMode !== 'present' && <div className="pointer-events-auto mt-2 flex self-start items-start gap-1.5">
-          <NotebookPageUtilities engine={notebookEngine} workspaceId={workspace?.id} notebookId={notebook?.id} ownerId={page ? pdfAnnotationStorageId(page.id, currentPage) : undefined} editable={workspaceViewMode === 'edit'} onPageDataPersisted={handlePageAudioPersisted} onChange={handleLayersChange} compact={containerSize.width < 900} />
-          <button
-            type="button"
-            onClick={togglePropertiesPanel}
-            aria-pressed={isPropertiesPanelOpen}
-            className={`${iconButtonClass} panvas-floating-surface ${isPropertiesPanelOpen ? 'bg-panvas-bg-active text-panvas-text-primary' : ''}`}
-            title="Toggle Page Properties"
-            aria-label="Open page and view inspector"
+      <div className="panvas-pdf-stage">
+        {!useOverlaySidebar && notPresent && (
+          <div
+            ref={sidebarRef}
+            data-open={isSidebarOpen ? 'true' : 'false'}
+            aria-hidden={!isSidebarOpen}
+            style={{ width: isSidebarOpen ? pdfSidebarWidth : 0 }}
+            className={`panvas-pdf-sidebar panvas-pdf-sidebar--docked ${isSidebarResizing ? 'panvas-pdf-sidebar--resizing' : ''}`}
           >
-            <PanelRight size={16} />
-          </button>
-          {notebookModeLevel !== 2 && <NotebookWorkspaceControls focusOnly embedded />}
-        </div>}
-      </div>
+            <PdfThumbnailSidebar
+              pdfDocument={pdfDocument}
+              numPages={numPages}
+              currentPage={visiblePage}
+              onPageChange={sp => { navigateToPage(sp); }}
+              isSidebarOpen={isSidebarOpen}
+              setIsSidebarOpen={setIsSidebarOpen}
+              engine={notebookEngine}
+              documentId={documentSessionId ?? undefined}
+              pageOrder={pdfPageState.pageOrder}
+              rotations={pdfPageState.rotations}
+              docked
+              sidebarWidth={pdfSidebarWidth}
+              onResizeWidth={handleSidebarResizeWidth}
+              onResetWidth={handleResetSidebarWidth}
+              onRotatePage={handleRotatePage}
+              onExtractPage={handleExtractPage}
+              onMovePage={handleMovePage}
+              onReorderPage={handleMovePage}
+              onInsertBlankPage={handleInsertBlankPage}
+              onInsertPdfFile={handleInsertPdfFile}
+              onDuplicatePage={handleDuplicatePage}
+              onDeletePage={handleDeletePage}
+              isEditingPages={isEditingPages}
+            />
+          </div>
+        )}
+        <div
+          ref={documentScrollRef}
+          data-panvas-scroll-viewport
+          onPointerDownCapture={handleDockTapStart}
+          onPointerUp={handleDockTapEnd}
+          style={{
+            overscrollBehaviorX: 'none',
+            overflowX: pdfFitsHorizontally ? 'hidden' : 'auto',
+            ...(hasTouchInput ? { touchAction: pdfFitsHorizontally ? 'pan-y' : 'pan-x pan-y' } : {}),
+          }}
+          className={useToolDock ? 'panvas-pdf-docked-viewport panvas-pdf-docked-scroll' : 'panvas-pdf-scroll-viewport'}
+          aria-label="PDF document pages"
+        >
+          <div
+            className="panvas-pdf-pages-col"
+            style={{
+              boxSizing: 'border-box',
+              paddingBlock: 0,
+              paddingBottom: '2rem',
+              paddingRight: desktopInspectorDocked ? 288 : undefined,
+            }}
+          >
+            {!geometryReady && <div className="panvas-pdf-preparing">Preparing stable page layout…</div>}
+            {geometryReady && pdfPageState.pageOrder.reduce<number[][]>((rows, sp, i) => (!isPhone && paneLayout === 'two-page' && i % 2 ? rows[rows.length - 1].push(sp) : rows.push([sp]), rows), []).map(row => (
+              <div key={row.join('-')} className="panvas-pdf-pages-row">
+                {row.map(sourcePage => {
+                  const descriptor = pageDescriptors[sourcePage] ?? FALLBACK_DESC;
+                  const rotation = pdfPageState.rotations[sourcePage] ?? 0, active = sourcePage === currentPage;
+                  const geometry = pdfSurroundingGeometry(descriptor.source, rotation, active && activeSceneReady ? noteSpace : descriptor.noteSpace);
+                  const s = viewport.scale, pdfBox = { left: geometry.pdf.x * s, top: geometry.pdf.y * s, width: geometry.pdf.width * s, height: geometry.pdf.height * s };
+                  return <div
+                    key={sourcePage}
+                    ref={el => { if (el) pageElementRefs.current.set(sourcePage, el); else pageElementRefs.current.delete(sourcePage); }}
+                    data-pdf-source-page={sourcePage}
+                    onPointerDownCapture={e => {
+                      if (active || annotationGestureActive.current || notebookEngine.input.navigationGestures.active || isZooming()) return;
+                      if (e.pointerType === 'touch' && toolState.mode === 'hand') return;
+                      flushSync(() => activatePage(sourcePage));
+                      notebookEngine.input.routeOverlayPointerDown(e.nativeEvent);
+                    }}
+                    className={`panvas-pdf-page-card ${active ? 'panvas-pdf-page-card--active' : ''}`}
+                    style={{ width: geometry.visual.width * s, height: geometry.visual.height * s, backgroundColor: pageBg }}
+                  >
+                    <LazyPdfPageContent resident={active || Math.abs(pdfPageState.pageOrder.indexOf(sourcePage) - residentOrderIndex) <= pdfResidentRadius}>
+                      <div className="panvas-pdf-raster-wrap" style={pdfBox}>
+                        <div className="panvas-pdf-raster-scale" style={{ width: geometry.pdf.width * rasterScale, height: geometry.pdf.height * rasterScale, transform: `scale(${s / rasterScale})` }}>
+                          <PdfPageRenderer
+                            pdfDocument={pdfDocument}
+                            pageNumber={sourcePage}
+                            scale={rasterScale}
+                            rotation={rotation}
+                            cacheKey={documentSessionId ?? undefined}
+                            onNavigatePage={navigateToPage}
+                            interactiveLinks={interactiveLinks}
+                          />
+                        </div>
+                      </div>
+                      {active && <>
+                        <div
+                          className="panvas-pdf-anno-wrap"
+                          onPointerDown={handleAnnoWrapPointerDown}
+                          onPointerUp={handleAnnoWrapPointerUp}
+                          style={{
+                            width: geometry.visual.width,
+                            height: geometry.visual.height,
+                            transform: `scale(${s})`,
+                            pointerEvents: workspaceViewMode !== 'edit' ? 'none' : undefined,
+                          }}
+                        >
+                          <canvas
+                            ref={canvasRef}
+                            data-mode={toolState.mode}
+                            className="panvas-colored-content panvas-layer-canvas-decoration panvas-pdf-anno-canvas"
+                            style={{
+                              cursor: resolveDocumentToolCursor(toolState),
+                              visibility: activeSceneReady ? 'visible' : 'hidden',
+                              pointerEvents: workspaceViewMode !== 'edit' ? 'none' : undefined,
+                            }}
+                          />
+                        </div>
+                        {activeSceneReady && textObjects.filter(o => notebookEngine.layers.isVisible(o.layerId)).map(obj => (
+                          <FloatingTextEditor key={obj.id} object={obj} engine={notebookEngine} scale={s} pdfPlacement={{ rotation, sourceDimensions: geometry.sheet, sourceOffset: geometry.offset }} toolMode={notebookEngine.layers.isEditable(obj.layerId) ? toolState.mode : 'hand'} onFocus={handlePrimaryEditorFocus} onBlur={() => setActiveEditor(null)} />
+                        ))}
+                      </>}
+                      <PdfStaticAnnotationLayer drawing={descriptor.drawing} geometry={geometry} rotation={rotation} scale={s} rasterScale={rasterScale} sourcePage={sourcePage} decodedSource={notebookEngine.images} onImagesReady={registerStaticImages} hidden={active && activeSceneReady} />
+                    </LazyPdfPageContent>
+                    {geometry.noteSpace.top + geometry.noteSpace.right + geometry.noteSpace.bottom + geometry.noteSpace.left > 0 && <div className="panvas-pdf-note-frame" style={pdfBox} />}
+                  </div>;
+                })}
+              </div>
+            ))}
+          </div>
+        </div>
 
-      <div
-        ref={documentScrollRef}
-        data-panvas-scroll-viewport
-        style={{ overflowAnchor: 'none' }}
-        onPointerDownCapture={handleDockTapStart}
-        onPointerUp={handleDockTapEnd}
-        className={useToolDock ? 'panvas-pdf-docked-viewport relative min-h-0 flex-1 overflow-auto p-2' : 'absolute inset-0 overflow-auto px-8 pb-28 pt-28'} aria-label="PDF document pages">
-        <div className="mx-auto flex min-w-max flex-col items-center gap-8" style={{ width: 'max-content', paddingInline: containerSize.width / 2, paddingBlock: containerSize.height / 2 }}>
-          {!geometryReady && <div className="flex min-h-[40vh] items-center justify-center text-sm text-panvas-text-tertiary">Preparing stable page layout…</div>}
-          {geometryReady && (!isPhone && paneLayout === 'two-page'
-            ? pdfPageState.pageOrder.reduce<number[][]>((rows, sourcePage, index) => {
-                if (index % 2 === 0) rows.push([sourcePage]); else rows[rows.length - 1].push(sourcePage);
-                return rows;
-              }, [])
-            : pdfPageState.pageOrder.map(sourcePage => [sourcePage])
-          ).map(row => (
-            <div key={row.join('-')} className="flex items-start justify-center gap-6">
-              {row.map(sourcePage => {
-                const descriptor = pageDescriptors[sourcePage] ?? { source: { width: 794, height: 1123 }, noteSpace: resolvePageNoteSpace({}), drawing: createEmptyDrawingData() };
-                const rotation = pdfPageState.rotations[sourcePage] ?? 0;
-                const active = sourcePage === currentPage;
-                const geometry = pdfSurroundingGeometry(descriptor.source, rotation, active && activeSceneReady ? noteSpace : descriptor.noteSpace);
-                return <div
-                  key={sourcePage}
-                  ref={element => { if (element) pageElementRefs.current.set(sourcePage, element); else pageElementRefs.current.delete(sourcePage); }}
-                  data-pdf-source-page={sourcePage}
-                  onPointerDownCapture={event => {
-                    if (active || annotationGestureActive.current || notebookEngine.input.navigationGestures.active || isZooming()) return;
-                    // A native Hand flick must not snap the page to its top or
-                    // transfer an editing runtime while the finger is scrolling.
-                    if (event.pointerType === 'touch' && toolState.mode === 'hand') return;
-                    flushSync(() => activatePage(sourcePage));
-                    // The original target was the static surface. Route this
-                    // first event to the newly mounted owner so no stroke is lost.
-                    notebookEngine.input.routeOverlayPointerDown(event.nativeEvent);
-                  }}
-                  className={`relative shrink-0 bg-white shadow-2xl ${active ? 'ring-2 ring-panvas-accent-blue/35' : ''}`}
-                  style={{ width: geometry.visual.width * viewport.scale, height: geometry.visual.height * viewport.scale, backgroundColor: fullDarkView ? fullDarkSurfaceColor('#ffffff') : '#ffffff' }}
-                >
-                  <LazyPdfPageContent resident={active || Math.abs(pdfPageState.pageOrder.indexOf(sourcePage) - residentOrderIndex) <= PDF_RESIDENT_PAGE_RADIUS}>
-                    <div className="absolute" style={{ left: geometry.pdf.x * viewport.scale, top: geometry.pdf.y * viewport.scale, width: geometry.pdf.width * viewport.scale, height: geometry.pdf.height * viewport.scale }}>
-                      <div style={{ width: geometry.pdf.width * rasterScale, height: geometry.pdf.height * rasterScale, transform: `scale(${viewport.scale / rasterScale})`, transformOrigin: 'top left' }}>
-                        <PdfPageRenderer pdfDocument={pdfDocument} pageNumber={sourcePage} scale={rasterScale} rotation={rotation} />
-                      </div>
-                    </div>
-                    {active && <>
-                      <div className="absolute left-0 top-0" style={{ width: geometry.visual.width, height: geometry.visual.height, transform: `scale(${viewport.scale})`, transformOrigin: 'top left' }}>
-                      <canvas
-                        ref={canvasRef}
-                        className={`panvas-colored-content panvas-layer-canvas-decoration absolute inset-0 h-full w-full touch-none ${toolState.mode === 'hand' ? 'cursor-grab active:cursor-grabbing' : toolState.mode === 'text' ? 'cursor-text' : toolState.mode === 'select' ? 'cursor-default' : ''}`}
-                        style={{ cursor: resolveDocumentToolCursor(toolState), visibility: activeSceneReady ? 'visible' : 'hidden' }}
-                      />
-                      </div>
-                      {activeSceneReady && textObjects.filter(object => notebookEngine.layers.isVisible(object.layerId)).map(obj => (
-                        <FloatingTextEditor
-                          key={obj.id}
-                          object={obj}
-                          engine={notebookEngine}
-                          scale={viewport.scale}
-                          pdfPlacement={{ rotation, sourceDimensions: geometry.sheet, sourceOffset: geometry.offset }}
-                          toolMode={notebookEngine.layers.isEditable(obj.layerId) ? toolState.mode : 'hand'}
-                          onFocus={handlePrimaryEditorFocus}
-                          onBlur={() => setActiveEditor(null)}
-                        />
-                      ))}
-                    </>}
-                    <PdfStaticAnnotationLayer drawing={descriptor.drawing} geometry={geometry} rotation={rotation} scale={viewport.scale} rasterScale={rasterScale} sourcePage={sourcePage} decodedSource={notebookEngine.images} onImagesReady={registerStaticImages} hidden={active && activeSceneReady} />
-                  </LazyPdfPageContent>
-                  {geometry.noteSpace.top + geometry.noteSpace.right + geometry.noteSpace.bottom + geometry.noteSpace.left > 0 && <div className="pointer-events-none absolute border border-panvas-border-subtle" style={{ left: geometry.pdf.x * viewport.scale, top: geometry.pdf.y * viewport.scale, width: geometry.pdf.width * viewport.scale, height: geometry.pdf.height * viewport.scale }} />}
-                </div>;
-              })}
+        {((useToolDock && isSidebarOpen) || (useOverlaySidebar && isSidebarOpen)) && notPresent && (
+          <button type="button" className="panvas-pdf-sidebar-backdrop" data-open="true" aria-label="Close PDF thumbnails" onClick={() => setIsSidebarOpen(false)} />
+        )}
+
+        <div
+          ref={chromeLayerRef}
+          className="panvas-layer-toolbar panvas-pdf-chrome-layer"
+          style={{
+            left: !useOverlaySidebar && isSidebarOpen && notPresent ? pdfSidebarWidth : 0,
+            right: desktopInspectorDocked ? 288 : 0,
+          }}
+        >
+          {useOverlaySidebar && notPresent && (
+            <div ref={sidebarRef} data-open={isSidebarOpen ? 'true' : 'false'} aria-hidden={!isSidebarOpen} className={`panvas-pdf-sidebar panvas-floating-surface ${isPhone ? 'panvas-mobile-sheet panvas-overlay' : ''}`}>
+              <PdfThumbnailSidebar
+                pdfDocument={pdfDocument}
+                numPages={numPages}
+                currentPage={visiblePage}
+                onPageChange={sp => { navigateToPage(sp); setIsSidebarOpen(false); }}
+                isSidebarOpen={isSidebarOpen}
+                setIsSidebarOpen={setIsSidebarOpen}
+                engine={notebookEngine}
+                documentId={documentSessionId ?? undefined}
+                pageOrder={pdfPageState.pageOrder}
+                rotations={pdfPageState.rotations}
+                onRotatePage={handleRotatePage}
+                onExtractPage={handleExtractPage}
+                onMovePage={handleMovePage}
+                onReorderPage={handleMovePage}
+                onInsertBlankPage={handleInsertBlankPage}
+                onInsertPdfFile={handleInsertPdfFile}
+                onDuplicatePage={handleDuplicatePage}
+                onDeletePage={handleDeletePage}
+                isEditingPages={isEditingPages}
+              />
             </div>
-          ))}
+          )}
+
+          {!useToolDock && !isSidebarOpen && notPresent && (
+            <div className="panvas-pdf-reopen-host">
+              <button type="button" onClick={() => setIsSidebarOpen(true)} className="panvas-floating-surface panvas-pdf-reopen-btn" aria-label="Open Sidebar"><PanelLeftOpen size={18} /></button>
+            </div>
+          )}
+
+          {!useToolDock && (
+            <div className="panvas-pdf-top-center">
+              <div className="panvas-pdf-top-toolbar-host">
+                {workspaceViewMode === 'edit' && <NotebookFloatingToolbar engine={notebookEngine} editor={activeEditor} saveKey={ownerId} workspaceId={workspace?.id} />}
+              </div>
+              {undoSnapshot && (
+                <div className="mt-2" role="status" aria-live="polite">
+                  <div className="panvas-pdf-undo-banner">
+                    <span className="truncate max-w-[240px]">{undoSnapshot.description}</span>
+                    <button
+                      type="button"
+                      disabled={isEditingPages}
+                      onClick={() => void handleUndoPdfPageEdit()}
+                      className="panvas-pdf-undo-action"
+                      aria-label="Undo PDF page edit"
+                    >
+                      <RotateCcw size={12} />
+                      <span>Undo</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setUndoSnapshot(null)}
+                      className="panvas-pdf-mini-btn"
+                      aria-label="Dismiss undo notice"
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                </div>
+              )}
+              {resumedBannerPage !== null && !undoSnapshot && (
+                <div className="mt-2" role="status" aria-live="polite" data-testid="pdf-resumed-page-banner">
+                  <div className="panvas-pdf-undo-banner">
+                    <span>Resumed · Page {resumedBannerPage}</span>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {!useToolDock && notPresent && (
+            <div className="panvas-pdf-top-right">
+              {renderPageUtils(containerSize.width < 900)}
+              <button type="button" onClick={togglePropertiesPanel} aria-pressed={isPropertiesPanelOpen} className={`${iconButtonClass} panvas-floating-surface ${isPropertiesPanelOpen ? 'panvas-pdf-btn--active' : ''}`} aria-label="Open page and view inspector"><PanelRight size={16} /></button>
+              {!isFocus && <NotebookWorkspaceControls focusOnly embedded />}
+            </div>
+          )}
         </div>
       </div>
-      {useToolDock && workspaceViewMode === 'edit' && <div className="panvas-mobile-tool-dock"><NotebookFloatingToolbar
-        engine={notebookEngine} editor={activeEditor} saveKey={page ? pdfAnnotationStorageId(page.id, currentPage) : undefined} workspaceId={workspace?.id}
-        holdDockVisible={mobileControlsOpen || isPropertiesPanelOpen}
-        overflowActions={<>
-          <NotebookWorkspaceControls focusOnly embedded showLabel />
-          <button type="button" className="flex min-h-11 w-full items-center gap-3 rounded-lg px-3 text-left text-sm hover:bg-panvas-bg-hover focus-ring" aria-label="PDF pages" onClick={() => setIsSidebarOpen(value => !value)}><PanelLeftOpen size={18} />PDF pages</button>
-          <button type="button" className="flex min-h-11 w-full items-center gap-3 rounded-lg px-3 text-left text-sm hover:bg-panvas-bg-hover focus-ring" aria-label="PDF page controls" onClick={() => setMobileControlsOpen(true)}><BookOpen size={18} />Page {currentOrderIndex + 1} of {numPages} · Zoom and export</button>
-          <button type="button" className="flex min-h-11 w-full items-center gap-3 rounded-lg px-3 text-left text-sm hover:bg-panvas-bg-hover focus-ring" aria-label="Fit PDF width" onClick={() => setZoomStable((containerSize.width - 16) / paperDimensions.width)}><Maximize2 size={18} />Fit width</button>
-          <button type="button" className="flex min-h-11 w-full items-center gap-3 rounded-lg px-3 text-left text-sm hover:bg-panvas-bg-hover focus-ring" aria-label="Fit PDF page" onClick={handleFitPage}><Scan size={18} />Fit page</button>
-          <button type="button" className="flex min-h-11 w-full items-center gap-3 rounded-lg px-3 text-left text-sm hover:bg-panvas-bg-hover focus-ring" aria-label="Open page and view inspector" onClick={togglePropertiesPanel}><PanelRight size={18} />Page and view</button>
-        </>}
-        pageUtilities={<NotebookPageUtilities engine={notebookEngine} workspaceId={workspace?.id} notebookId={notebook?.id} ownerId={page ? pdfAnnotationStorageId(page.id, currentPage) : undefined} editable onPageDataPersisted={handlePageAudioPersisted} onChange={handleLayersChange} compact />}
-      /></div>}
-      {isPropertiesPanelOpen && workspaceViewMode !== 'present' && <WorkspaceViewInspectorPanel onClose={togglePropertiesPanel}><PdfNoteSpaceControl engine={notebookEngine} /></WorkspaceViewInspectorPanel>}
-      {workspaceViewMode === 'present' && <PresentationOverlay />}
+
+      {showDesktopFooter && (
+        <footer className={`panvas-pdf-footer ${isBottomNavCollapsed ? 'panvas-pdf-footer--collapsed' : ''} ${desktopInspectorDocked ? 'panvas-pdf-footer--inspector-open' : ''}`} aria-label="PDF reader status and controls">
+          {isBottomNavCollapsed ? (
+            <div className="panvas-pdf-footer-collapsed-row">
+              <span className="text-panvas-text-tertiary">Page {currentOrderIndex + 1} / {numPages} · {Math.round(viewport.scale * 100)}%</span>
+              <button type="button" onClick={() => setIsBottomNavCollapsed(false)} className="panvas-pdf-pill-btn" aria-expanded={false} aria-label="Expand PDF controls"><ChevronUp size={14} /><span>Controls</span></button>
+            </div>
+          ) : (
+            renderBottomNav()
+          )}
+        </footer>
+      )}
+
+      {useToolDock && workspaceViewMode === 'edit' && (
+        <div className="panvas-mobile-tool-dock">
+          <NotebookFloatingToolbar
+            engine={notebookEngine} editor={activeEditor} saveKey={ownerId} workspaceId={workspace?.id}
+            holdDockVisible={mobileControlsOpen || isPropertiesPanelOpen}
+            overflowActions={<>
+              <NotebookWorkspaceControls focusOnly embedded showLabel />
+              <button type="button" className="panvas-pdf-sheet-action" aria-label="PDF pages" onClick={toggleSidebar}><PanelLeftOpen size={18} />PDF pages</button>
+              <button type="button" className="panvas-pdf-sheet-action" aria-label="PDF page controls" onClick={() => setMobileControlsOpen(true)}><BookOpen size={18} />Page {currentOrderIndex + 1} of {numPages} · Zoom and export</button>
+              {page?.pdfDataId && <button type="button" className="panvas-pdf-sheet-action" aria-label="Edit PDF Content" onClick={() => void handleOpenContentEditor()}><Pencil size={18} />Edit PDF</button>}
+              {page?.pdfDataId && <button type="button" className="panvas-pdf-sheet-action" aria-label="Open PDF Tools" onClick={() => void handleOpenPdfStudio()}><Wrench size={18} />PDF Tools</button>}
+              {page?.pdfDataId && canConvertToNotebook && <button type="button" className="panvas-pdf-sheet-action" aria-label="Convert to Editable Notebook" onClick={() => setConvertModalOpen(true)}><FileEdit size={18} />Convert to Notebook</button>}
+              <button type="button" className="panvas-pdf-sheet-action" aria-label="Fit PDF width" onClick={handleFitWidth}><Maximize2 size={18} />Fit width</button>
+              <button type="button" className="panvas-pdf-sheet-action" aria-label="Fit PDF page" onClick={handleFitPage}><Scan size={18} />Fit page</button>
+              <button type="button" className="panvas-pdf-sheet-action" aria-label="Open page and view inspector" onClick={togglePropertiesPanel}><PanelRight size={18} />Page and view</button>
+            </>}
+            pageUtilities={renderPageUtils(true, true)}
+          />
+        </div>
+      )}
+      {isPropertiesPanelOpen && notPresent && <WorkspaceViewInspectorPanel onClose={togglePropertiesPanel}><PdfNoteSpaceControl engine={notebookEngine} /></WorkspaceViewInspectorPanel>}
+      {!notPresent && <PresentationOverlay />}
+      {convertModalOpen && page?.pdfDataId && proFeatures?.ConvertPdfToNotebookModalComponent && (
+        <proFeatures.ConvertPdfToNotebookModalComponent
+          open={convertModalOpen}
+          onClose={() => setConvertModalOpen(false)}
+          pdfDataId={page.pdfDataId}
+          pdfTitle={page.title}
+          totalPages={numPages}
+          sourcePageId={page.id}
+          sourceNotebookId={notebook?.id}
+          sourceWorkspaceId={workspace?.id}
+          onOpenConvertedNotebook={res => void handleOpenConvertedNotebook(res)}
+        />
+      )}
+      {contentEditorModal.open && (
+        <Suspense fallback={null}>
+          <LazyPdfContentEditorModal
+            open={contentEditorModal.open}
+            onClose={() => setContentEditorModal({ open: false, bytes: null })}
+            pdfBytes={contentEditorModal.bytes}
+            fileName={page?.title ?? 'document.pdf'}
+            initialPage={currentPage}
+            workspaceId={workspace?.id}
+            notebookId={notebook?.id}
+            sectionId={page?.sectionId}
+            ownerPageId={page?.id}
+            pdfDataId={page?.pdfDataId}
+            onPdfBytesSaved={handleStudioPdfUpdated}
+          />
+        </Suspense>
+      )}
+      {pdfStudioModal.open && (
+        <Suspense fallback={null}>
+          <LazyPdfStudioModal
+            open={pdfStudioModal.open}
+            onClose={() => setPdfStudioModal({ open: false, bytes: null })}
+            initialTool="merge"
+            initialPage={currentPage}
+            pdfBytes={pdfStudioModal.bytes}
+            fileName={page?.title ?? 'document.pdf'}
+            workspaceId={workspace?.id}
+            notebookId={notebook?.id}
+            sectionId={page?.sectionId}
+            ownerPageId={page?.id}
+            pdfDataId={page?.pdfDataId}
+            pageState={pdfPageState}
+            onActivePdfUpdated={handleStudioPdfUpdated}
+          />
+        </Suspense>
+      )}
     </main>
   );
 }
@@ -1157,23 +1934,60 @@ export interface BottomNavigationProps {
   engine: NotebookEngine;
   zoom: number;
   onZoom: (zoom: number) => void;
+  onFitWidth?: () => void;
+  onFitPage?: () => void;
   onExport: () => void;
   isExporting: boolean;
+  onConvertToNotebook?: () => void;
+  onEditContent?: () => void;
+  onOpenPdfTools?: () => void;
   documentId?: string | null;
   currentPage?: number;
   workspaceId?: string | null;
   onToggleBookmark?: () => void;
+  onCollapse?: () => void;
+  onToggleFullscreen?: () => void;
+  isFullscreen?: boolean;
+  variant?: 'footer' | 'sheet';
+  containerWidth?: number;
 }
 
-export function BottomNavigation({ 
-  page, totalPages, onPageChange, engine, zoom, onZoom, onExport, isExporting,
-  documentId, currentPage, workspaceId, onToggleBookmark
-}: BottomNavigationProps) { 
+export function BottomNavigation({
+  page, totalPages, onPageChange, engine, zoom, onZoom, onFitWidth, onFitPage, onExport, isExporting,
+  onConvertToNotebook, onEditContent, onOpenPdfTools, documentId, currentPage, workspaceId, onToggleBookmark, onCollapse, onToggleFullscreen, isFullscreen = false, variant = 'footer',
+  containerWidth,
+}: BottomNavigationProps) {
   const total = totalPages > 0 ? totalPages : 1;
   const zoomPercent = Math.round(zoom * 100);
+  const [pageDraft, setPageDraft] = useState(String(page));
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreRef = useRef<HTMLDivElement>(null);
 
-  const handleZoomOut = () => onZoom(zoom - 0.25);
-  const handleZoomIn = () => onZoom(zoom + 0.25);
+  useEffect(() => {
+    setPageDraft(String(page));
+  }, [page]);
+
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (moreRef.current && !moreRef.current.contains(e.target as Node)) setMoreOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMoreOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [moreOpen]);
+
+  const commitPageDraft = () => {
+    const p = Number.parseInt(pageDraft.trim(), 10), clamped = Number.isFinite(p) ? Math.max(1, Math.min(total, p)) : page;
+    setPageDraft(String(clamped));
+    if (clamped !== page) onPageChange(clamped);
+  };
 
   // Subscribed, not a bare render-time read. `engine.tools.getState()` on its own gives the
   // value at first paint and never updates: this button showed a stale highlight, and its
@@ -1182,61 +1996,98 @@ export function BottomNavigation({
 
   // Active page to check for bookmark: prefer explicit currentPage prop, fallback to page (1-based order)
   const activeBookmarkPage = currentPage ?? page;
-  const isBookmarked = useBookmarkStore((s) =>
-    documentId && activeBookmarkPage ? s.isBookmarked(documentId, activeBookmarkPage) : false
-  );
+  const isBookmarked = useBookmarkStore(s => (documentId ? s.isBookmarked(documentId, activeBookmarkPage) : false));
 
   const handleToggle = onToggleBookmark ?? (() => {
-    if (!documentId || !activeBookmarkPage) return;
-    if (engine?.history) {
-      void toggleBookmarkWithHistory(engine.history, {
-        documentId,
-        pageIdOrNumber: activeBookmarkPage,
-        documentType: 'pdf',
-        pageNumber: activeBookmarkPage,
-        title: `Page ${activeBookmarkPage}`,
-        workspaceId,
-      });
-    } else {
-      void useBookmarkStore.getState().toggleBookmark(
-        documentId,
-        activeBookmarkPage,
-        'pdf',
-        activeBookmarkPage,
-        `Page ${activeBookmarkPage}`,
-        workspaceId
-      );
-    }
+    if (documentId) void togglePdfPageBookmark(engine, documentId, activeBookmarkPage, workspaceId);
   });
 
+  // Strictly container-width driven tiers so opening Sidebar + Page & view never clips controls.
+  const effectiveWidth = variant === 'sheet'
+    ? 1024
+    : (containerWidth && containerWidth > 0 ? containerWidth : 1024);
+  const isNarrow = variant === 'footer' && effectiveWidth < 560;
+  const isCompactLabels = variant === 'footer' && effectiveWidth < 860;
+  const showLongConvertLabel = variant === 'sheet' || effectiveWidth >= 960;
+
   return (
-    <div className="panvas-floating-surface flex max-w-[calc(100vw-2rem)] flex-wrap items-center justify-center gap-1.5 p-1.5" role="toolbar" aria-label="PDF page controls">
-      <div className="panvas-control-group" role="group" aria-label="Page navigation">
-        <button type="button" onClick={() => onPageChange(Math.max(1, page - 1))} className={iconButtonClass} aria-label="Previous page"><ChevronLeft size={16} /></button>
-        <span className="min-w-[60px] text-center text-xs text-panvas-text-secondary">{page} / {total}</span>
-        <button type="button" onClick={() => onPageChange(Math.min(total, page + 1))} className={iconButtonClass} aria-label="Next page"><ChevronRight size={16} /></button>
+    <div
+      className={`panvas-pdf-footer-nav ${variant === 'sheet' ? 'panvas-pdf-footer-nav--sheet' : ''}`}
+      role="toolbar"
+      aria-label="PDF page controls"
+      data-footer-tier={isNarrow ? 'narrow' : isCompactLabels ? 'medium' : 'wide'}
+    >
+      <div className="panvas-pdf-footer-cluster" role="group" aria-label="Page navigation">
+        <button type="button" onClick={() => onPageChange(Math.max(1, page - 1))} disabled={page <= 1} className={iconButtonClass} aria-label="Previous page" title="Previous page"><ChevronLeft size={15} /></button>
+        <div className="panvas-pdf-page-jump">
+          <input
+            type="text"
+            inputMode="numeric"
+            value={pageDraft}
+            onChange={e => setPageDraft(e.target.value)}
+            onBlur={commitPageDraft}
+            onKeyDown={e => {
+              if (e.key === 'Enter') e.currentTarget.blur();
+              else if (e.key === 'Escape') { setPageDraft(String(page)); e.currentTarget.blur(); }
+            }}
+            className="panvas-pdf-page-input"
+            aria-label="Jump to page"
+          />
+          <span className="whitespace-nowrap">/ {total}</span>
+        </div>
+        <button type="button" onClick={() => onPageChange(Math.min(total, page + 1))} disabled={page >= total} className={iconButtonClass} aria-label="Next page" title="Next page"><ChevronRight size={15} /></button>
       </div>
-      <div className="panvas-control-group" role="group" aria-label="Zoom">
-        <button type="button" onClick={handleZoomOut} className={iconButtonClass} aria-label="Zoom out"><Minus size={16} /></button>
-        <span className="min-w-[48px] text-center text-xs text-panvas-text-secondary">{zoomPercent}%</span>
-        <button type="button" onClick={handleZoomIn} className={iconButtonClass} aria-label="Zoom in"><Plus size={16} /></button>
+
+      <div className="panvas-pdf-footer-cluster" role="group" aria-label="Zoom">
+        <button type="button" onClick={() => onZoom(zoom - 0.25)} className={iconButtonClass} aria-label="Zoom out" title="Zoom out"><Minus size={15} /></button>
+        <button type="button" onClick={() => onZoom(1)} className="panvas-pdf-pill-btn" aria-label="Reset zoom to 100%" title="Reset zoom to 100%">{zoomPercent}%</button>
+        <button type="button" onClick={() => onZoom(zoom + 0.25)} className={iconButtonClass} aria-label="Zoom in" title="Zoom in"><Plus size={15} /></button>
+        {!isNarrow && onFitWidth && (
+          <>
+            <span className="panvas-pdf-divider" aria-hidden="true" />
+            <button
+              type="button"
+              onClick={onFitWidth}
+              className={isCompactLabels ? iconButtonClass : 'panvas-pdf-pill-btn'}
+              aria-label="Fit PDF width"
+              title="Fit PDF width"
+            >
+              <Maximize2 size={13} />
+              {!isCompactLabels && <span>Fit width</span>}
+            </button>
+          </>
+        )}
+        {!isNarrow && onFitPage && (
+          <button
+            type="button"
+            onClick={onFitPage}
+            className={isCompactLabels ? iconButtonClass : 'panvas-pdf-pill-btn'}
+            aria-label="Fit PDF page"
+            title="Fit PDF page"
+          >
+            <Scan size={13} />
+            {!isCompactLabels && <span>Fit page</span>}
+          </button>
+        )}
       </div>
-      <div className="panvas-control-group" role="group" aria-label="PDF utilities">
-        <button
-          type="button"
-          onClick={() => {
-            engine.tools.setMode(isHandTool ? 'select' : 'hand');
-          }}
-          className={`${iconButtonClass} ${isHandTool ? 'bg-panvas-bg-active text-panvas-text-primary' : ''}`}
-          title="Pan Tool"
-          aria-label="Pan Tool"
-        >
-          <Hand size={15} />
-        </button>
+
+      <div className="panvas-pdf-footer-cluster" role="group" aria-label="PDF utilities">
+        {!isNarrow && (
+          <button
+            type="button"
+            onClick={() => engine.tools.setMode(isHandTool ? 'select' : 'hand')}
+            aria-pressed={isHandTool}
+            className={`${iconButtonClass} ${isHandTool ? 'panvas-pdf-btn--active' : ''}`}
+            aria-label="Pan Tool"
+            title="Pan Tool"
+          >
+            <Hand size={15} />
+          </button>
+        )}
         <button
           type="button"
           onClick={handleToggle}
-          className={`${iconButtonClass} ${isBookmarked ? 'text-panvas-accent-blue bg-panvas-bg-active' : ''}`}
+          className={`${iconButtonClass} ${isBookmarked ? 'text-panvas-accent-blue panvas-pdf-btn--active' : ''}`}
           title={isBookmarked ? 'Remove bookmark' : 'Bookmark this page'}
           aria-label={isBookmarked ? 'Remove bookmark' : 'Bookmark this page'}
           aria-pressed={isBookmarked}
@@ -1244,22 +2095,148 @@ export function BottomNavigation({
         >
           <Bookmark size={15} className={isBookmarked ? 'text-panvas-accent-blue fill-current' : ''} />
         </button>
-        <button type="button" onClick={onExport} disabled={isExporting} className={iconButtonClass} title="Export annotated PDF" aria-label="Export annotated PDF">
-          <Download size={15} />
-        </button>
+
+        {!isNarrow ? (
+          <>
+            {onEditContent && (
+              <button
+                type="button"
+                onClick={onEditContent}
+                className={isCompactLabels ? iconButtonClass : 'panvas-pdf-pill-btn'}
+                aria-label="Edit PDF Content"
+                title="Edit PDF text, images, signatures & forms"
+              >
+                <Pencil size={13} />
+                {!isCompactLabels && <span>Edit PDF</span>}
+              </button>
+            )}
+            {onOpenPdfTools && (
+              <button
+                type="button"
+                onClick={onOpenPdfTools}
+                className={isCompactLabels ? iconButtonClass : 'panvas-pdf-pill-btn'}
+                aria-label="Open PDF Tools"
+                title="Merge, split, compress, watermark & export PDF tools"
+              >
+                <Wrench size={13} />
+                {!isCompactLabels && <span>PDF Tools</span>}
+              </button>
+            )}
+            {onConvertToNotebook && (
+              <button
+                type="button"
+                onClick={onConvertToNotebook}
+                className={isCompactLabels ? iconButtonClass : 'panvas-pdf-pill-btn'}
+                aria-label="Convert to Editable Notebook"
+                title="Convert PDF to editable Panvas notebook"
+              >
+                <FileEdit size={14} />
+                {!isCompactLabels && <span>{showLongConvertLabel ? 'Convert to Notebook' : 'Convert'}</span>}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onExport}
+              disabled={isExporting}
+              className={isCompactLabels ? iconButtonClass : 'panvas-pdf-pill-btn'}
+              aria-label="Export annotated PDF"
+              title="Export annotated PDF"
+            >
+              <Download size={14} />
+              {!isCompactLabels && <span>Export</span>}
+            </button>
+            {onToggleFullscreen && !isFullscreen && (
+              <button
+                type="button"
+                onClick={onToggleFullscreen}
+                aria-pressed={false}
+                data-testid="pdf-footer-fullscreen-button"
+                className={iconButtonClass}
+                aria-label="Enter Fullscreen"
+                title="Enter Fullscreen"
+              >
+                <Maximize2 size={14} />
+              </button>
+            )}
+            {onCollapse && (
+              <>
+                <span className="panvas-pdf-divider" aria-hidden="true" />
+                <button type="button" onClick={onCollapse} aria-expanded className={iconButtonClass} aria-label="Collapse PDF controls" title="Collapse PDF controls"><ChevronDown size={14} /></button>
+              </>
+            )}
+          </>
+        ) : (
+          <div ref={moreRef} className="panvas-pdf-more-wrap">
+            <button
+              type="button"
+              onClick={() => setMoreOpen(v => !v)}
+              aria-expanded={moreOpen}
+              aria-haspopup="menu"
+              aria-label="More PDF controls"
+              title="More PDF controls"
+              className={`${iconButtonClass} ${moreOpen ? 'panvas-pdf-btn--active' : ''}`}
+            >
+              <MoreHorizontal size={15} />
+            </button>
+            {moreOpen && (
+              <div role="menu" aria-label="More PDF controls" className="panvas-pdf-more-menu">
+                {onFitWidth && (
+                  <button type="button" role="menuitem" onClick={() => { setMoreOpen(false); onFitWidth(); }} className="panvas-pdf-more-item">
+                    <Maximize2 size={14} /><span>Fit width</span>
+                  </button>
+                )}
+                {onFitPage && (
+                  <button type="button" role="menuitem" onClick={() => { setMoreOpen(false); onFitPage(); }} className="panvas-pdf-more-item">
+                    <Scan size={14} /><span>Fit page</span>
+                  </button>
+                )}
+                <button type="button" role="menuitem" onClick={() => { setMoreOpen(false); engine.tools.setMode(isHandTool ? 'select' : 'hand'); }} className="panvas-pdf-more-item">
+                  <Hand size={14} /><span>{isHandTool ? 'Switch to Select tool' : 'Pan Tool'}</span>
+                </button>
+                {onEditContent && (
+                  <button type="button" role="menuitem" onClick={() => { setMoreOpen(false); onEditContent(); }} className="panvas-pdf-more-item">
+                    <Pencil size={14} /><span>Edit PDF Content</span>
+                  </button>
+                )}
+                {onOpenPdfTools && (
+                  <button type="button" role="menuitem" onClick={() => { setMoreOpen(false); onOpenPdfTools(); }} className="panvas-pdf-more-item">
+                    <Wrench size={14} /><span>PDF Tools</span>
+                  </button>
+                )}
+                {onConvertToNotebook && (
+                  <button type="button" role="menuitem" onClick={() => { setMoreOpen(false); onConvertToNotebook(); }} className="panvas-pdf-more-item">
+                    <FileEdit size={14} /><span>Convert to Notebook</span>
+                  </button>
+                )}
+                <button type="button" role="menuitem" disabled={isExporting} onClick={() => { setMoreOpen(false); onExport(); }} className="panvas-pdf-more-item">
+                  <Download size={14} /><span>Export annotated PDF</span>
+                </button>
+                {onToggleFullscreen && !isFullscreen && (
+                  <button type="button" role="menuitem" onClick={() => { setMoreOpen(false); onToggleFullscreen(); }} className="panvas-pdf-more-item">
+                    <Maximize2 size={14} /><span>Enter Fullscreen</span>
+                  </button>
+                )}
+                {onCollapse && (
+                  <button type="button" role="menuitem" onClick={() => { setMoreOpen(false); onCollapse(); }} className="panvas-pdf-more-item">
+                    <ChevronDown size={14} /><span>Collapse controls</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
-  ); 
+  );
 }
 
 /** A page-local command for the currently active source page. */
 function PdfNoteSpaceControl({ engine }: { engine: NotebookEngine }) {
   const [properties, setProperties] = useState(engine.getProperties());
   useEffect(() => { setProperties(engine.getProperties()); return engine.onPropertiesChange(setProperties); }, [engine]);
-  const update = (updates: Partial<typeof properties>) => {
-    const before = engine.getProperties();
-    const after = { ...before, ...updates };
-    engine.history.push({ description: 'Change PDF research space', execute: () => engine.setProperties(after), undo: () => engine.setProperties(before) });
+  const update = (u: Partial<typeof properties>) => {
+    const b = engine.getProperties();
+    engine.history.push({ description: 'Change PDF research space', execute: () => engine.setProperties({ ...b, ...u }), undo: () => engine.setProperties(b) });
   };
   return <NoteSpaceControl properties={properties} onChange={update} />;
 }

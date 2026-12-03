@@ -1,5 +1,5 @@
 import { sha256Bytes } from '../hash.ts';
-import { createSyncTimeSlicer, type SyncTimeSlicer } from '../drawingActivity.ts';
+import { BackgroundSyncPreemptedError, createSyncTimeSlicer, type SyncTimeSlicer } from '../drawingActivity.ts';
 import { contentIdentity } from './contentIdentity.ts';
 import { copyWorkspaceGraph } from './workspaceCopy.ts';
 import type { ScannedSyncEntity } from '../engine.ts';
@@ -12,7 +12,8 @@ import type { LegacyMigrationResult } from './legacyMigration.ts';
 import { ExactPayloadHashCache } from './exactPayloadHashCache.ts';
 import { anonymizeWorkspaceId, beginSyncTrace, endSyncTrace, traceSyncFailure, traceSyncStage } from './syncTrace.ts';
 
-const payloadHashes = new WeakMap<SyncV2LocalSource, { account: string; cache: ExactPayloadHashCache }>();
+const payloadHashes = new WeakMap<SyncV2LocalSource, { account: string; cache: ExactPayloadHashCache; trimTimer: ReturnType<typeof setTimeout> | null }>();
+const HASH_CACHE_IDLE_TRIM_MS = 15_000;
 
 const keyOf = (value: { kind?: SyncEntityKind; entityType?: SyncEntityKind; id?: string; entityId?: string }) => `${value.kind ?? value.entityType}:${value.id ?? value.entityId}`;
 const phase: Record<SyncEntityKind, number> = { workspace: 0, folder: 1, notebook: 2, notebookSection: 3, notebookPage: 4, canvasFile: 4, pageContent: 5, pageDrawing: 5, canvasScene: 5, customBlock: 6, asset: 7 };
@@ -24,17 +25,43 @@ const phase: Record<SyncEntityKind, number> = { workspace: 0, folder: 1, noteboo
 function providerForCycle(
   provider: SyncV2Provider,
   slicer?: SyncTimeSlicer,
+  signal?: AbortSignal,
+  canPreempt?: () => boolean,
 ): SyncV2Provider & { releaseObjects(): void; prepareObjects(hashes: readonly string[]): Promise<void> } {
   const metadata = new Map<string, Promise<{ size: number } | null>>();
   const objects = new Map<string, Promise<Uint8Array>>();
+  const shouldAbortNow = (): boolean => Boolean(
+    signal?.aborted && (!(signal.reason instanceof BackgroundSyncPreemptedError) || (canPreempt ? canPreempt() : true)),
+  );
+  const raceAbort = <T,>(work: Promise<T>): Promise<T> => {
+    if (!signal) return work;
+    if (shouldAbortNow()) {
+      void work.catch(() => {});
+      return Promise.reject(signal.reason ?? new BackgroundSyncPreemptedError());
+    }
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = () => {
+        if (!shouldAbortNow()) return;
+        cleanup();
+        reject(signal.reason ?? new BackgroundSyncPreemptedError());
+      };
+      const cleanup = () => signal.removeEventListener('abort', onAbort);
+      signal.addEventListener('abort', onAbort);
+      work.then(
+        value => { cleanup(); resolve(value); },
+        error => { cleanup(); reject(error); },
+      );
+    });
+  };
   const gate = async () => {
+    if (shouldAbortNow()) throw signal!.reason ?? new BackgroundSyncPreemptedError();
     if (slicer) await slicer.checkpoint();
   };
   const validatedMetadata = async (hash: string) => {
     let pending = metadata.get(hash);
     if (!pending) {
       await gate();
-      pending = provider.getObjectMetadata(hash).then(value => { if (!value) metadata.delete(hash); return value; }, error => { metadata.delete(hash); throw error; });
+      pending = raceAbort(provider.getObjectMetadata(hash)).then(value => { if (!value) metadata.delete(hash); return value; }, error => { metadata.delete(hash); throw error; });
       metadata.set(hash, pending);
     }
     return pending;
@@ -43,23 +70,23 @@ function providerForCycle(
     async prepareObjects(hashes) {
       if (!provider.getObjectMetadataBatch || !hashes.length) return;
       await gate();
-      for (const value of await provider.getObjectMetadataBatch([...new Set(hashes)])) {
+      for (const value of await raceAbort(provider.getObjectMetadataBatch([...new Set(hashes)]))) {
         metadata.set(value.hash, Promise.resolve({ size: value.size }));
       }
     },
     releaseObjects: () => objects.clear(),
-    readProfile: async () => { await gate(); return provider.readProfile(); },
-    writeProfile: async (value, etag) => { await gate(); return provider.writeProfile(value, etag); },
-    readCatalog: async () => { await gate(); return provider.readCatalog(); },
-    writeCatalog: async (value, etag) => { await gate(); return provider.writeCatalog(value, etag); },
-    readManifest: async id => { await gate(); return provider.readManifest(id); },
-    writeManifest: async (id, value, etag) => { await gate(); return provider.writeManifest(id, value, etag); },
+    readProfile: async () => { await gate(); return raceAbort(provider.readProfile()); },
+    writeProfile: async (value, etag) => { await gate(); return raceAbort(provider.writeProfile(value, etag)); },
+    readCatalog: async () => { await gate(); return raceAbort(provider.readCatalog()); },
+    writeCatalog: async (value, etag) => { await gate(); return raceAbort(provider.writeCatalog(value, etag)); },
+    readManifest: async id => { await gate(); return raceAbort(provider.readManifest(id)); },
+    writeManifest: async (id, value, etag) => { await gate(); return raceAbort(provider.writeManifest(id, value, etag)); },
     getObjectMetadata: validatedMetadata,
     async getObject(hash) {
       let pending = objects.get(hash);
       if (!pending) {
         await gate();
-        pending = provider.getObject(hash).then(async bytes => {
+        pending = raceAbort(provider.getObject(hash)).then(async bytes => {
           const proof = await validatedMetadata(hash);
           if (!proof || proof.size !== bytes.byteLength) throw v2Failure('object-download', 'object-size-mismatch', 'verify-download');
           return bytes;
@@ -71,7 +98,7 @@ function providerForCycle(
     async putObjectIfAbsent(hash, bytes) {
       metadata.delete(hash); objects.delete(hash);
       await gate();
-      try { return await provider.putObjectIfAbsent(hash, bytes); }
+      try { return await raceAbort(provider.putObjectIfAbsent(hash, bytes)); }
       finally { metadata.delete(hash); objects.delete(hash); }
     },
   };
@@ -164,8 +191,15 @@ async function localRecord(
   slicer?: SyncTimeSlicer,
 ): Promise<{ entity: ScannedSyncEntity; hash: string | null; bootstrapIdentityHash: string | null }> {
   if (slicer?.shouldYield()) await slicer.checkpoint();
-  if (!entity.tombstone && !entity.bytes && entity.precomputedHash) {
-    return { entity, hash: entity.precomputedHash, bootstrapIdentityHash: null };
+  if (!entity.tombstone && entity.precomputedHash) {
+    const bootstrapIdentity = entity.bytes
+      ? semanticSystemBootstrapBytes(entity.entityType, entity.entityId, entity.bytes)
+      : null;
+    return {
+      entity,
+      hash: entity.precomputedHash,
+      bootstrapIdentityHash: bootstrapIdentity ? await sha256Bytes(bootstrapIdentity) : null,
+    };
   }
   const bootstrapIdentity = !entity.tombstone && entity.bytes
     ? semanticSystemBootstrapBytes(entity.entityType, entity.entityId, entity.bytes)
@@ -295,10 +329,13 @@ async function readRemoteObjectWithExactReplica(
     return await readRemoteObject(provider, hash, context);
   } catch (error) {
     const missing = error instanceof CloudOperationError && error.diagnostic.reason === 'remote-object-missing';
-    if (!missing || !local || local.entity.tombstone || local.hash !== hash || !local.entity.bytes) throw error;
-    await provider.putObjectIfAbsent(hash, local.entity.bytes);
+    const localBytes = missing && local && !local.entity.tombstone && local.hash === hash
+      ? await resolveEntityBytes(local.entity)
+      : null;
+    if (!missing || !localBytes) throw error;
+    await provider.putObjectIfAbsent(hash, localBytes);
     const metadata = await provider.getObjectMetadata(hash);
-    if (!metadata || metadata.size !== local.entity.bytes.byteLength) throw error;
+    if (!metadata || metadata.size !== localBytes.byteLength) throw error;
     return readRemoteObject(provider, hash, context);
   }
 }
@@ -326,18 +363,31 @@ export async function runCloudSyncV2(input: {
   dirtyWorkspaceIds?: ReadonlySet<string>;
   cleanWorkspaceRevisions?: ReadonlyMap<string, number>;
   onWorkspaceCleanSynced?: (workspaceId: string, manifestRevision: number) => void;
+  onInteractionPauseChange?: (paused: boolean) => void;
+  preemptOnInteraction?: boolean;
+  signal?: AbortSignal;
 }): Promise<SyncV2Result> {
+  let inCommitPhase = false;
+  const canPreempt = () => Boolean(input.preemptOnInteraction && !inCommitPhase);
   const slicer = input.slicer ?? createSyncTimeSlicer({
     budgetMs: 3,
     pauseOnInteraction: input.manual !== true,
+    signal: input.signal,
+    onPauseChange: input.onInteractionPauseChange,
+    shouldPreempt: canPreempt,
   });
   const ioConcurrency = input.manual === false ? 1 : 2;
   const netConcurrency = input.manual === false ? 1 : 4;
-  const cycleProvider = providerForCycle(input.provider, slicer);
+  const cycleProvider = providerForCycle(input.provider, slicer, input.signal, canPreempt);
   let hashes = payloadHashes.get(input.source);
   if (!hashes || hashes.account !== input.accountIdentifier) {
-    hashes = { account: input.accountIdentifier, cache: new ExactPayloadHashCache() };
+    if (hashes?.trimTimer) clearTimeout(hashes.trimTimer);
+    hashes = { account: input.accountIdentifier, cache: new ExactPayloadHashCache(), trimTimer: null };
     payloadHashes.set(input.source, hashes);
+  }
+  if (hashes.trimTimer) {
+    clearTimeout(hashes.trimTimer);
+    hashes.trimTimer = null;
   }
   const hashCache = hashes.cache;
   input = { ...input, provider: cycleProvider };
@@ -950,6 +1000,10 @@ export async function runCloudSyncV2(input: {
       // Preserve dependency barriers (especially root-first recovery), while
       // overlapping immutable objects inside each phase. Drain every worker
       // on failure before returning; publication remains after all verification.
+      if (uploads.length > 0 || downloads.length > 0 || repairedMissingRecords > 0 || !manifest) {
+        await slicer.checkpoint();
+        inCommitPhase = true;
+      }
       for (const uploadPhase of [...new Set(uploads.map(upload => phase[upload.record.kind]))]) {
         await mapBounded(uploads.filter(upload => phase[upload.record.kind] === uploadPhase), async upload => {
           currentEntity = upload.record;
@@ -960,6 +1014,7 @@ export async function runCloudSyncV2(input: {
             if (put === 'uploaded') result.uploaded += 1;
             const metadata = await input.provider.getObjectMetadata(upload.record.hash!);
             if (!metadata || metadata.size !== upload.bytes!.byteLength) throw v2Failure('object-upload', 'uploaded-object-unavailable', 'verify-upload', upload.record.kind);
+            upload.bytes = null;
           }
         }, netConcurrency, slicer);
       }
@@ -1217,11 +1272,13 @@ export async function runCloudSyncV2(input: {
         recordWorkspaceOutcome(workspaceId, classification, classification === 'conflict' ? 'conflict' : 'error', diagnostic);
         continue;
       } finally {
+        inCommitPhase = false;
         // Large downloaded assets need not stay alive across all workspaces.
         cycleProvider.releaseObjects();
       }
     }
 
+    inCommitPhase = true;
     if (result.conflicts.length) {
       // A conflict is scoped to its workspace. Any other workspace that
       // completed the BASE/LOCAL/REMOTE proof may already have published a
@@ -1285,10 +1342,22 @@ export async function runCloudSyncV2(input: {
       diagnostic: firstIssue ?? result.diagnostic,
     });
   } catch (error) {
+    if (error instanceof BackgroundSyncPreemptedError) {
+      endSyncTrace(traceRunId, 'preempted', { stage: currentStage });
+      throw error;
+    }
     const shown = presentCloudError(error, currentStage);
     traceSyncFailure(traceRunId, { ...shown.diagnostic, workspaceId: shown.diagnostic.workspaceId ?? currentWorkspaceId, entityKind: shown.diagnostic.entityKind ?? currentEntity?.kind, entityId: shown.diagnostic.entityId ?? currentEntity?.id }, shown.code);
     return endTrace('error', { reason: shown.diagnostic.reason ?? shown.code }, { ...result, status: 'error', error: shown.message, errorCode: shown.code, diagnostic: sanitizeCloudDiagnostic({ ...shown.diagnostic, workspaceId: shown.diagnostic.workspaceId ?? currentWorkspaceId, entityKind: shown.diagnostic.entityKind ?? currentEntity?.kind, entityId: shown.diagnostic.entityId ?? currentEntity?.id }) });
   } finally {
     if (!cycleEnded) input.source.endCycle?.();
+    // Release copied ExactPayloadHashCache buffers once sync sits idle so 0 MB
+    // remains pinned between sessions, while preserving instant back-to-back reuse.
+    if (hashes.trimTimer) clearTimeout(hashes.trimTimer);
+    hashes.trimTimer = setTimeout(() => {
+      hashes.trimTimer = null;
+      hashes.cache.clear();
+    }, HASH_CACHE_IDLE_TRIM_MS);
+    (hashes.trimTimer as { unref?: () => void }).unref?.();
   }
 }

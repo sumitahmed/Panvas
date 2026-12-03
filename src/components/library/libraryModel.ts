@@ -1,10 +1,11 @@
 import type { Notebook, NotebookCover, NotebookPage, NotebookSection } from '@/types/notebook';
 import type { CanvasFile, Folder, Workspace } from '@/types/workspace';
 import type { TrashEntityKind } from '@/services/library/trashModel';
+import type { ProOfficeSummary } from '@/lib/proExtensionRegistry';
 import { trashCountdown } from '../../services/cloudsync/trash.ts';
 
 export type LibraryFileType = 'workspace' | 'folder' | 'notebook' | 'section' | 'page' | 'canvas' | 'pdf'
-  | 'image' | 'video' | 'audio' | 'markdown' | 'code' | 'sheet' | 'presentation' | 'archive';
+  | 'image' | 'video' | 'audio' | 'markdown' | 'code' | 'sheet' | 'presentation' | 'document' | 'archive';
 
 export type LibraryFile = {
   id: string;
@@ -21,14 +22,19 @@ export type LibraryFile = {
   lastOpenedAt?: number;
   isFavorite: boolean;
   cover?: NotebookCover;
+  pdfDataId?: string;
+  /** Optional parent notebook ID for nested hierarchy filtering. */
+  parentNotebookId?: string | null;
+  /** Total direct + nested descendant sub-notebook count for root notebooks. */
+  subNotebookCount?: number;
   /** Canonical persisted entity kind for Trash restore/context actions. */
   trashKind?: TrashEntityKind;
   /** Origin hierarchy path for Trash items: e.g. "Workspace / Folder / Notebook / Section" */
   originPath?: string;
 };
 
-export type LibraryView = 'library' | 'recent' | 'favorites' | 'trash' | 'cloud';
-export type LibraryFilter = 'all' | 'notebook' | 'canvas' | 'pdf';
+export type LibraryView = 'library' | 'study' | 'flashcards' | 'videos' | 'recent' | 'favorites' | 'trash' | 'cloud';
+export type LibraryFilter = 'all' | 'notebook' | 'document' | 'canvas' | 'pdf' | 'presentation';
 export type LibrarySort = 'name-asc' | 'modified-desc' | 'modified-asc' | 'type-asc';
 
 export interface LibraryQuery {
@@ -45,6 +51,8 @@ export interface ActiveLibraryProjection {
   notebooks: Notebook[];
   notebookPages: NotebookPage[];
   canvasFiles: CanvasFile[];
+  slideDecks?: ProOfficeSummary[];
+  wordDocs?: ProOfficeSummary[];
 }
 
 export interface TrashLibraryProjection {
@@ -72,31 +80,62 @@ function relativeTime(timestamp: number, now: number): string {
   return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(timestamp);
 }
 
+function countSubNotebookDescendants(rootId: string, notebooks: readonly Notebook[]): number {
+  const childrenByParent = new Map<string, string[]>();
+  for (const nb of notebooks) {
+    if (!nb.parentNotebookId) continue;
+    const list = childrenByParent.get(nb.parentNotebookId) ?? [];
+    list.push(nb.id);
+    childrenByParent.set(nb.parentNotebookId, list);
+  }
+  const visited = new Set<string>([rootId]);
+  const queue = [...(childrenByParent.get(rootId) ?? [])];
+  let count = 0;
+  while (queue.length > 0) {
+    const id = queue.shift()!;
+    if (visited.has(id)) continue;
+    visited.add(id);
+    count += 1;
+    for (const child of childrenByParent.get(id) ?? []) {
+      if (!visited.has(child)) queue.push(child);
+    }
+  }
+  return count;
+}
+
+function projectNotebookRecord(item: Notebook, data: ActiveLibraryProjection, activeNotebooks: readonly Notebook[], now: number): LibraryFile {
+  const pageCount = data.notebookPages.filter(page => page.notebookId === item.id && !page.deletedAt).length;
+  const subNotebookCount = countSubNotebookDescendants(item.id, activeNotebooks);
+  return {
+    id: item.id,
+    workspaceId: item.workspaceId,
+    folderId: item.folderId,
+    parentNotebookId: item.parentNotebookId ?? null,
+    subNotebookCount,
+    type: 'notebook' as const,
+    title: item.name,
+    modified: relativeTime(item.lastOpenedAt ?? item.updatedAt, now),
+    updatedAt: item.updatedAt,
+    lastOpenedAt: item.lastOpenedAt,
+    size: `${pageCount} pages`,
+    pageCount,
+    tags: item.isPinned ? ['Notebook', 'Favorite'] : ['Notebook'],
+    owner: 'Local',
+    isFavorite: Boolean(item.isPinned),
+    cover: item.cover,
+  };
+}
+
 /** Projects canonical active records into the Library's display model. */
 export function projectActiveLibraryFiles(data: ActiveLibraryProjection, now = Date.now()): LibraryFile[] {
   const workspaceId = data.activeWorkspaceId;
   if (!workspaceId) return [];
   const activeNotebooks = data.notebooks.filter(item => item.workspaceId === workspaceId && !item.deletedAt);
   const activeNotebookIds = new Set(activeNotebooks.map(item => item.id));
-  const notebooks = activeNotebooks.map(item => {
-    const pageCount = data.notebookPages.filter(page => page.notebookId === item.id && !page.deletedAt).length;
-    return {
-      id: item.id,
-      workspaceId: item.workspaceId,
-      folderId: item.folderId,
-      type: 'notebook' as const,
-      title: item.name,
-      modified: relativeTime(item.lastOpenedAt ?? item.updatedAt, now),
-      updatedAt: item.updatedAt,
-      lastOpenedAt: item.lastOpenedAt,
-      size: `${pageCount} pages`,
-      pageCount,
-      tags: item.isPinned ? ['Notebook', 'Favorite'] : ['Notebook'],
-      owner: 'Local',
-      isFavorite: Boolean(item.isPinned),
-      cover: item.cover,
-    };
-  });
+  const rootNotebooks = activeNotebooks.filter(
+    item => !item.parentNotebookId || !activeNotebookIds.has(item.parentNotebookId),
+  );
+  const notebooks = rootNotebooks.map(item => projectNotebookRecord(item, data, activeNotebooks, now));
   const canvases = data.canvasFiles
     .filter(item => item.workspaceId === workspaceId && !item.deletedAt)
     .map(item => ({
@@ -131,9 +170,59 @@ export function projectActiveLibraryFiles(data: ActiveLibraryProjection, now = D
         tags: ['PDF', notebook.name],
         owner: 'Local',
         isFavorite: false,
+        pdfDataId: item.pdfDataId,
       };
     });
-  return [...notebooks, ...canvases, ...pdfs];
+  const presentations = (data.slideDecks ?? [])
+    .filter(deck => deck.workspaceId === workspaceId && !deck.deletedAt)
+    .map(deck => {
+      const slideCount = deck.slideCount ?? 0;
+      return {
+        id: deck.id,
+        workspaceId: deck.workspaceId,
+        folderId: deck.folderId ?? null,
+        type: 'presentation' as const,
+        title: deck.title,
+        modified: relativeTime(deck.updatedAt, now),
+        updatedAt: deck.updatedAt,
+        size: `${slideCount} slide${slideCount === 1 ? '' : 's'}`,
+        pageCount: slideCount,
+        tags: deck.isPinned ? ['Slides', 'Favorite'] : ['Slides'],
+        owner: 'Local',
+        isFavorite: Boolean(deck.isPinned),
+      };
+    });
+  const documents = (data.wordDocs ?? [])
+    .filter(doc => doc.workspaceId === workspaceId && !doc.deletedAt)
+    .map(doc => ({
+      id: doc.id,
+      workspaceId: doc.workspaceId,
+      folderId: doc.folderId ?? null,
+      type: 'document' as const,
+      title: doc.title,
+      modified: relativeTime(doc.updatedAt, now),
+      updatedAt: doc.updatedAt,
+      size: 'Word document',
+      pageCount: 1,
+      tags: doc.isPinned ? ['Word Doc', 'Favorite'] : ['Word Doc'],
+      owner: 'Local',
+      isFavorite: Boolean(doc.isPinned),
+    }));
+  return [...notebooks, ...documents, ...canvases, ...pdfs, ...presentations];
+}
+
+/** Projects direct child sub-notebooks for drill-down inside LibraryWorkspace. */
+export function projectChildNotebookFiles(
+  parentNotebookId: string,
+  data: ActiveLibraryProjection,
+  now = Date.now(),
+): LibraryFile[] {
+  const workspaceId = data.activeWorkspaceId;
+  if (!workspaceId) return [];
+  const activeNotebooks = data.notebooks.filter(item => item.workspaceId === workspaceId && !item.deletedAt);
+  return activeNotebooks
+    .filter(item => item.parentNotebookId === parentNotebookId)
+    .map(item => projectNotebookRecord(item, data, activeNotebooks, now));
 }
 
 /**
