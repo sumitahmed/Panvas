@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
-import { Archive, ArrowLeft, BarChart3, BookMarked, BookOpen, BriefcaseBusiness, ChevronDown, Clock3, Cloud, Download, FileEdit, FileSpreadsheet, FileText, Folder, FolderOpen, FolderTree, Grid2X2, Layers, List, Palette, Plus, Presentation, RotateCcw, Search, Star, Trash2, Upload, Video, X, type LucideIcon } from 'lucide-react';
+import { Archive, ArrowLeft, BarChart3, BookMarked, BookOpen, BriefcaseBusiness, ChevronDown, Clock3, Cloud, Download, FileEdit, FileSpreadsheet, FileText, Folder, FolderOpen, FolderTree, Grid2X2, Layers, List, Palette, Plus, Presentation, RotateCcw, Search, Star, Trash2, Upload, Video, Wrench, X, type LucideIcon } from 'lucide-react';
 import { useLocation } from 'wouter';
 import { useWorkspaceStore } from '@/stores/workspaceStore';
 import { useUIStore } from '@/stores/uiStore';
@@ -28,6 +28,7 @@ const NotebookCoverPicker = lazy(() =>
   import('./NotebookCoverPicker').then(module => ({ default: module.NotebookCoverPicker })),
 );
 const StudyStatsDashboard = lazy(() => import('./StudyStatsDashboard'));
+const LazyPdfStudioModal = lazy(() => import('../pdf/studio/PdfStudioModal'));
 
 const VIEW_MODE_STORAGE_KEY = 'panvas.library.viewMode';
 type LibraryViewMode = 'shelf' | 'grid' | 'list';
@@ -102,6 +103,7 @@ export function LibraryWorkspace() {
     notebookId?: string;
     workspaceId?: string;
   } | null>(null);
+  const [pdfStudioOpen, setPdfStudioOpen] = useState(false);
   const [isCreateMenuOpen, setIsCreateMenuOpen] = useState(false);
   const [studyPendingCount, setStudyPendingCount] = useState(0);
   const [flashcardsDueCount, setFlashcardsDueCount] = useState(0);
@@ -595,6 +597,7 @@ export function LibraryWorkspace() {
           <div className="panvas-lw-acts">
             <input ref={importInputRef} type="file" accept=".panvas-backup.json,.json,.panvas-backup" onChange={handleImportBackup} className="hidden" />
             {view === 'trash' && <button type="button" disabled={trashBusy || !trashFiles.length} onClick={() => void handleDeleteAllTrash()} className={`${secBtn} text-panvas-accent-rose`}><Trash2 size={15} />Empty Trash</button>}
+            <button type="button" onClick={() => setPdfStudioOpen(true)} className={secBtn}><Wrench size={15} />PDF Tools</button>
             <button type="button" disabled={backupBusy || !store.activeWorkspaceId} onClick={() => void handleExportBackup()} className={secBtn}><Download size={15} />Export Workspace Backup</button>
             <button type="button" disabled={backupBusy} onClick={() => void handleImportClick()} className={secBtn}><Upload size={15} />Restore Workspace Backup</button>
             <div ref={createMenuRef} className="relative">
@@ -904,6 +907,15 @@ export function LibraryWorkspace() {
         onCancel={() => setConfirmDialog(null)}
         onConfirm={confirmDialog.onConfirm}
       />
+    )}
+    {pdfStudioOpen && (
+      <Suspense fallback={null}>
+        <LazyPdfStudioModal
+          open={pdfStudioOpen}
+          onClose={() => setPdfStudioOpen(false)}
+          workspaceId={store.activeWorkspaceId}
+        />
+      </Suspense>
     )}
   </div></main>;
 }

@@ -23,6 +23,8 @@ This list describes the current release scope. It is intentionally short; a beha
 
 - Rendering and exporting a large PDF with many pages or annotations can require substantial memory and time. Password-protected PDFs may need to be unlocked before import.
 - Interactive PDF hyperlinks are active in Read mode and Edit + Hand mode; only internal page destinations and external `https:`, `http:`, and `mailto:` links are permitted.
+- Direct inline PDF text edits cover original glyph regions with a paper-matched background fill and render replacements using standard WinAnsi PDF fonts (`Helvetica`, `Times`, `Courier`). Irreversible redactions rasterize only the targeted pages at 200 DPI JPEG to remove underlying text and vector streams beneath redacted rectangles.
+- Offline PDF-to-`.docx` and `.pptx` exports extract structured headings and text lines locally without OCR on image-only scans.
 
 ## Cloud Sync
 

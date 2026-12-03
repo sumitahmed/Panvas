@@ -9,6 +9,7 @@ build/
 !build/
 build/*
 !build/icon.ico
+!build/installer.nsh
 release/
 tsconfig.tsbuildinfo
 *.tsbuildinfo

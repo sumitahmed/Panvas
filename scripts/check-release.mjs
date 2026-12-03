@@ -7,9 +7,9 @@ const root = process.cwd();
 const dist = path.resolve(process.argv.find(arg => arg.startsWith('--dist='))?.slice(7) ?? 'dist');
 const electronDist = path.join(root, 'dist-electron');
 const webOnly = process.argv.includes('--web');
-// Wave 2–4B + Pass 6A linked Pro lazy chunks (OSS-only sits at ~1.86 MB;
-// linked mode stays cleanly under the <= 2.05 MB cap without altering vite.config.ts).
-const APPLICATION_SUPPORT_GZIP_BUDGET = 2_050_000;
+// Wave 2–4B + Pass 6A + v0.1.17 Free Offline PDF Editor & Studio lazy chunks
+// (OSS-only sits at ~1.91 MB; linked Pro stays cleanly under <= 2.10 MB).
+const APPLICATION_SUPPORT_GZIP_BUDGET = 2_100_000;
 const PANVAS_AI_GZIP_BUDGET = 380_000;
 
 async function filesBelow(directory) {

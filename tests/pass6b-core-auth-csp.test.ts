@@ -173,3 +173,22 @@ test('Pass 6B Core: Google profile avatar is allowed in img-src CSP, has no-refe
   assert.ok(topBarTsx.includes('panvas-layer-floating'));
   assert.ok(topBarTsx.includes('Account &amp; Plan'));
 });
+
+test('Stage 1 & 4 Core: auth-protocol preserves recovery callbacks, rejects control chars, and secureStore enforces requireTrustedSender', async () => {
+  const { isValidPanvasAuthCallbackUrl } = await import('../electron/ipc/auth-protocol.ts');
+  assert.equal(isValidPanvasAuthCallbackUrl('panvas://auth/callback?type=recovery&token_hash=abc123'), true);
+  assert.equal(isValidPanvasAuthCallbackUrl('panvas://auth/callback#access_token=t1&refresh_token=r1&type=recovery'), true);
+  assert.equal(isValidPanvasAuthCallbackUrl('panvas://auth/callback?code=pkce\nline'), false);
+  assert.equal(isValidPanvasAuthCallbackUrl('https://evil.example/callback'), false);
+
+  const authHandlerTs = readRepoFile('src/components/auth/AuthCallbackHandler.tsx');
+  assert.ok(authHandlerTs.includes("hashType === 'recovery'"));
+  assert.ok(authHandlerTs.includes('/app/settings/account?recovery=1'));
+  assert.ok(authHandlerTs.includes('/auth/reset-password'));
+
+  const secureStoreSrc = readRepoFile('electron/ipc/secure-store.ts');
+  assert.ok(secureStoreSrc.includes("import { requireTrustedSender } from './security.js';"));
+  const guardMatches = secureStoreSrc.match(/requireTrustedSender\(event\)/g) ?? [];
+  assert.equal(guardMatches.length, 3, 'all 3 secureStore handlers (get, set, delete) must guard sender');
+  assert.ok(secureStoreSrc.includes('mode: 0o600'));
+});

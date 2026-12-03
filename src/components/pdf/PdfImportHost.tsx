@@ -60,18 +60,63 @@ async function resolvePdfDestination(
   return resolveSectionTargetForNotebook(workspaceId, userId, createdNb.id);
 }
 
+function waitForActiveWorkspaceId(timeoutMs = 8000): Promise<string | null> {
+  const current = useWorkspaceStore.getState().activeWorkspaceId;
+  if (current) return Promise.resolve(current);
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = 0;
+    const unsubscribe = useWorkspaceStore.subscribe((state) => {
+      if (settled || !state.activeWorkspaceId) return;
+      settled = true;
+      window.clearTimeout(timer);
+      unsubscribe();
+      resolve(state.activeWorkspaceId);
+    });
+    timer = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      unsubscribe();
+      resolve(useWorkspaceStore.getState().activeWorkspaceId);
+    }, timeoutMs);
+  });
+}
+
+async function dispatchWithProHostRetry(createEvent: () => CustomEvent): Promise<boolean> {
+  const firstEvent = createEvent();
+  window.dispatchEvent(firstEvent);
+  if (firstEvent.defaultPrevented) return true;
+
+  if (import.meta.env.VITE_ENABLE_PANVAS_AI !== 'true') {
+    return false;
+  }
+
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    await new Promise((resolve) => window.setTimeout(resolve, 200));
+    const retryEvent = createEvent();
+    window.dispatchEvent(retryEvent);
+    if (retryEvent.defaultPrevented) return true;
+  }
+  return false;
+}
+
 /**
- * Core Free handler for `panvas:import-pdf-file` CustomEvents so PDF import stays
- * 100% functional in OSS-only builds without any dependency on Pro Office modules.
+ * Core Free handler for `panvas:import-pdf-file` CustomEvents and OS "Open with Panvas"
+ * launches so PDF import stays 100% functional in OSS-only builds without Pro modules.
  */
 export function PdfImportHost(): React.ReactElement {
   const [, navigate] = useLocation();
   const pdfInputRef = useRef<HTMLInputElement>(null);
   const pendingPdfScopeRef = useRef<{ notebookId?: string | null; sectionId?: string | null } | undefined>(undefined);
+  const consumedOpenPathsRef = useRef<Set<string>>(new Set());
 
   const importPdfFileDirect = async (file: File, scope?: { notebookId?: string | null; sectionId?: string | null }) => {
+    let workspaceId = useWorkspaceStore.getState().activeWorkspaceId;
+    if (!workspaceId) {
+      workspaceId = await waitForActiveWorkspaceId();
+    }
     const state = useWorkspaceStore.getState();
-    const workspaceId = state.activeWorkspaceId;
     const userId = useAuthStore.getState().user?.id ?? null;
     const { showToast } = useUIStore.getState();
 
@@ -116,11 +161,73 @@ export function PdfImportHost(): React.ReactElement {
     }
   };
 
+  const importPdfFileDirectRef = useRef(importPdfFileDirect);
+  importPdfFileDirectRef.current = importPdfFileDirect;
+
+  const processOpenedFilePaths = async (filePaths: readonly string[]) => {
+    const fileOpenApi = window.panvas?.fileOpen;
+    if (!fileOpenApi) return;
+
+    for (const filePath of filePaths) {
+      if (!filePath || consumedOpenPathsRef.current.has(filePath)) continue;
+      consumedOpenPathsRef.current.add(filePath);
+      window.setTimeout(() => consumedOpenPathsRef.current.delete(filePath), 4000);
+
+      try {
+        const payload = await fileOpenApi.readApprovedFile(filePath);
+        const copiedBytes = new Uint8Array(payload.bytes.byteLength);
+        copiedBytes.set(payload.bytes);
+        const openedFile = new File([copiedBytes], payload.name, { type: payload.mimeType });
+        await waitForActiveWorkspaceId();
+
+        if (payload.extension === '.pdf') {
+          await importPdfFileDirectRef.current(openedFile);
+          continue;
+        }
+
+        if (payload.extension === '.docx' || payload.extension === '.pptx') {
+          const accept = payload.extension;
+          const handled = await dispatchWithProHostRetry(
+            () =>
+              new CustomEvent('panvas:import-office-file', {
+                detail: { accept, file: openedFile },
+                cancelable: true,
+              }),
+          );
+          if (!handled) {
+            useUIStore.getState().showToast('Opening .docx and .pptx files requires Panvas Pro.', 'info');
+          }
+          continue;
+        }
+
+        if (payload.extension === '.one' || payload.extension === '.onepkg' || payload.extension === '.onetoc2') {
+          const handled = await dispatchWithProHostRetry(
+            () =>
+              new CustomEvent('panvas:open-onenote-import', {
+                detail: { file: openedFile },
+                cancelable: true,
+              }),
+          );
+          if (!handled) {
+            useUIStore.getState().showToast('Opening OneNote files requires Panvas Pro.', 'info');
+          }
+          continue;
+        }
+      } catch (err) {
+        console.warn('[PdfImportHost] Failed to open OS file:', err);
+        useUIStore.getState().showToast('Could not open that document in Panvas.', 'error');
+      }
+    }
+  };
+
+  const processOpenedFilePathsRef = useRef(processOpenedFilePaths);
+  processOpenedFilePathsRef.current = processOpenedFilePaths;
+
   useEffect(() => {
     const handleImportPdfEvent = (event: Event) => {
       const detail = (event as CustomEvent<{ notebookId?: string | null; sectionId?: string | null; file?: File }>).detail;
       if (detail?.file) {
-        void importPdfFileDirect(detail.file, detail);
+        void importPdfFileDirectRef.current(detail.file, detail);
         return;
       }
       pendingPdfScopeRef.current = {
@@ -130,10 +237,24 @@ export function PdfImportHost(): React.ReactElement {
       window.setTimeout(() => pdfInputRef.current?.click(), 0);
     };
     window.addEventListener('panvas:import-pdf-file', handleImportPdfEvent);
+
+    const fileOpenApi = window.panvas?.fileOpen;
+    const unsubscribeOpen = fileOpenApi?.onFilesOpened((paths) => {
+      void processOpenedFilePathsRef.current(paths);
+    });
+    if (fileOpenApi) {
+      void fileOpenApi.consumePending().then((pending) => {
+        if (pending.length > 0) {
+          void processOpenedFilePathsRef.current(pending);
+        }
+      });
+    }
+
     return () => {
       window.removeEventListener('panvas:import-pdf-file', handleImportPdfEvent);
+      unsubscribeOpen?.();
     };
-  }, [navigate]);
+  }, []);
 
   const handlePdfInputChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];

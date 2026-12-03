@@ -190,4 +190,20 @@ contextBridge.exposeInMainWorld('panvas', {
     consumePendingCallback: () => ipcRenderer.invoke('auth:consumePendingCallback'),
     openExternalUrl: (url: string) => ipcRenderer.invoke('auth:openExternalUrl', url),
   },
+  fileOpen: {
+    onFilesOpened: (listener: (filePaths: string[]) => void) => {
+      const wrapped = (_event: unknown, filePaths: unknown) => {
+        if (Array.isArray(filePaths)) {
+          const valid = filePaths.filter((p): p is string => typeof p === 'string' && p.length > 0);
+          if (valid.length > 0) listener(valid);
+        }
+      };
+      ipcRenderer.on('fileOpen:opened', wrapped);
+      return () => {
+        ipcRenderer.removeListener('fileOpen:opened', wrapped);
+      };
+    },
+    consumePending: () => ipcRenderer.invoke('fileOpen:consumePending'),
+    readApprovedFile: (filePath: string) => ipcRenderer.invoke('fileOpen:readApprovedFile', filePath),
+  },
 });

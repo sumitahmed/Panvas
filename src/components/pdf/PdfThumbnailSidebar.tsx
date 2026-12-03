@@ -25,6 +25,13 @@ import type { NotebookEngine } from '@/components/notebook/engine/NotebookEngine
 import { useBookmarkStore } from '@/stores/bookmarkStore';
 import { isPdfCancel } from './PdfPageRenderer';
 import {
+  clampPdfSidebarWidth,
+  DEFAULT_PDF_SIDEBAR_WIDTH,
+  MAX_PDF_SIDEBAR_WIDTH,
+  MIN_PDF_SIDEBAR_WIDTH,
+  storePdfThumbnailSnapshot,
+} from './pdfRenderCache';
+import {
   buildPdfOutlineTree,
   findActiveOutlineNodeId,
   findOutlineAncestorIds,
@@ -44,6 +51,10 @@ interface Props {
   documentId?: string;
   pageOrder?: number[];
   rotations?: Record<number, PdfPageRotation>;
+  docked?: boolean;
+  sidebarWidth?: number;
+  onResizeWidth?: (width: number, commit: boolean) => void;
+  onResetWidth?: () => void;
   onRotatePage?: (p: number, d: 1 | -1) => void;
   onExtractPage?: (p: number) => void;
   onMovePage?: (a: number, b: number) => void;
@@ -65,6 +76,10 @@ export function PdfThumbnailSidebar({
   documentId,
   pageOrder,
   rotations = {},
+  docked = false,
+  sidebarWidth = DEFAULT_PDF_SIDEBAR_WIDTH,
+  onResizeWidth,
+  onResetWidth,
   onRotatePage,
   onExtractPage,
   onMovePage,
@@ -265,6 +280,55 @@ export function PdfThumbnailSidebar({
     );
   });
 
+  const handleResizerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!docked || !onResizeWidth || e.button > 0) return;
+    e.preventDefault();
+    const el = e.currentTarget;
+    const startX = e.clientX;
+    const startWidth = clampPdfSidebarWidth(sidebarWidth);
+    let latestWidth = startWidth;
+    try {
+      el.setPointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+    const onMove = (moveEvent: PointerEvent) => {
+      latestWidth = clampPdfSidebarWidth(startWidth + (moveEvent.clientX - startX));
+      onResizeWidth(latestWidth, false);
+    };
+    const finish = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', finish);
+      try {
+        if (el.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
+      onResizeWidth(latestWidth, true);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', finish);
+    window.addEventListener('pointercancel', finish);
+  };
+
+  const handleResizerKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!docked || !onResizeWidth) return;
+    if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      onResizeWidth(clampPdfSidebarWidth(sidebarWidth + 16), true);
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      onResizeWidth(clampPdfSidebarWidth(sidebarWidth - 16), true);
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      onResizeWidth(MIN_PDF_SIDEBAR_WIDTH, true);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      onResizeWidth(MAX_PDF_SIDEBAR_WIDTH, true);
+    }
+  };
+
   return (
     <aside className="panvas-pdf-sidebar-aside" aria-label="PDF page thumbnails">
       <input
@@ -446,6 +510,22 @@ export function PdfThumbnailSidebar({
           onInsertBlankPage={onInsertBlankPage}
           onInsertPdfPicker={onInsertPdfFile ? openInsertPdfPicker : undefined}
           onReorderPage={reorderHandler}
+        />
+      )}
+
+      {docked && (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize PDF sidebar"
+          aria-valuemin={MIN_PDF_SIDEBAR_WIDTH}
+          aria-valuemax={MAX_PDF_SIDEBAR_WIDTH}
+          aria-valuenow={clampPdfSidebarWidth(sidebarWidth)}
+          tabIndex={0}
+          className="panvas-pdf-sidebar-resizer"
+          onPointerDown={handleResizerPointerDown}
+          onDoubleClick={() => onResetWidth?.()}
+          onKeyDown={handleResizerKeyDown}
         />
       )}
     </aside>
@@ -663,6 +743,9 @@ export function Thumbnail({ page, pdfDocument, rotation, documentId, isVisible =
         canvas.style.height = `${Math.floor(vp.height)}px`;
         task = pg.render({ canvasContext: ctx, transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined, viewport: vp });
         await task.promise;
+        if (on) {
+          storePdfThumbnailSnapshot(documentId ?? 'default', page, canvas);
+        }
       } catch (e) { if (on && !isPdfCancel(e)) console.error('[Thumbnail] Render error:', e); }
     })();
     return () => { on = false; try { task?.cancel(); } catch {} try { loaded?.cleanup?.(); } catch {} zero(); };

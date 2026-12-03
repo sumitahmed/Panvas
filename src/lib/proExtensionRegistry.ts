@@ -104,6 +104,7 @@ export interface ProAccountExtension {
   signOut?: () => Promise<void>;
   handleAuthCallback?: (callbackUrl: string) => Promise<{
     ok: boolean;
+    isRecovery?: boolean;
     needsSignIn?: boolean;
     message?: string;
     error?: string;

@@ -56,6 +56,7 @@ import { pageAudioPersistence } from '@/services/audio/pageAudioPersistenceInsta
 import { drawingSnapshotJson, rememberDrawingSnapshotJson } from '@/services/storage/drawingSnapshotJson';
 import { changeVoiceNote, type VoiceState } from '@/services/audio/voiceNoteCommands';
 import { formatPageIndicator } from './pageIndicator';
+import { doesContentFitHorizontally, lockScrollDelta } from '@/lib/scrollAxisLock';
 import {
   captureFreshPageOwnedDrawing,
   mayApplyPageLoadToEngine,
@@ -548,15 +549,25 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
   const layoutTotalRef = useRef({ width: 0, height: 0 });
   const isMobileViewportRef = useRef(false);
 
+  const notebookFitsHorizontallyRef = useRef(true);
+
   const applyImperativeZoomDom = useCallback((scale: number, activeGesture: boolean, knownContainerWidth?: number) => {
     const sizer = sizerRef.current;
     const surface = surfaceRef.current;
     const { width: totalWidth, height: totalHeight } = layoutTotalRef.current;
     if (!sizer || !surface || totalWidth <= 0 || totalHeight <= 0) return;
-    const containerWidth = knownContainerWidth ?? containerRef.current?.clientWidth ?? containerSizeRef.current.width;
+    const container = containerRef.current;
+    const containerWidth = knownContainerWidth ?? container?.clientWidth ?? containerSizeRef.current.width;
     const pad = isMobileViewportRef.current ? 16 : 64;
-    sizer.style.width = `${Math.max(containerWidth, totalWidth * scale + pad)}px`;
+    const scaledWidth = totalWidth * scale;
+    const fitsHorizontally = containerWidth > 0 && doesContentFitHorizontally(scaledWidth, containerWidth, 1);
+    notebookFitsHorizontallyRef.current = fitsHorizontally || containerWidth <= 0;
+    sizer.style.width = `${fitsHorizontally ? containerWidth : scaledWidth + pad}px`;
     sizer.style.height = `${totalHeight * scale}px`;
+    if (container && containerWidth > 0) {
+      const nextOverflowX = fitsHorizontally ? 'hidden' : 'auto';
+      if (container.style.overflowX !== nextOverflowX) container.style.overflowX = nextOverflowX;
+    }
     surface.style.transform = `scale(${scale})`;
     const nextWillChange = activeGesture ? 'transform' : '';
     if (surface.style.willChange !== nextWillChange) {
@@ -1131,6 +1142,19 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
           const factor = e.deltaY < 0 ? 1.1 : 0.9;
           applyZoom(factor, originX, originY, true);
         }
+        return;
+      }
+
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('pre, .panvas-table-scroll, .tableWrapper, [data-panvas-horizontal-scroll]')) return;
+      if (e.deltaX !== 0) {
+        const fitsHorizontally = doesContentFitHorizontally(container.scrollWidth, container.clientWidth, 1);
+        const locked = lockScrollDelta(e.deltaX, e.deltaY, fitsHorizontally);
+        if (locked.dx === 0) {
+          e.preventDefault();
+          const deltaScale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? container.clientHeight : 1;
+          container.scrollTop += locked.dy * deltaScale;
+        }
       }
     };
     container.addEventListener('wheel', handleWheel, { passive: false });
@@ -1285,8 +1309,10 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
         finishGesture(e.pointerId);
         return;
       }
-      container.scrollLeft = startScrollLeft - (e.clientX - startClientX);
-      container.scrollTop = startScrollTop - (e.clientY - startClientY);
+      const fitsHorizontally = doesContentFitHorizontally(container.scrollWidth, container.clientWidth, 1);
+      const locked = lockScrollDelta(e.clientX - startClientX, e.clientY - startClientY, fitsHorizontally);
+      container.scrollLeft = fitsHorizontally ? 0 : startScrollLeft - locked.dx;
+      container.scrollTop = startScrollTop - locked.dy;
     };
 
     const endGesture = (e: PointerEvent) => finishGesture(e.pointerId);
@@ -4156,6 +4182,8 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
         tabIndex={0}
         aria-label="Notebook pages"
         style={{
+          overscrollBehaviorX: 'none',
+          overflowX: containerSize.width > 0 && !doesContentFitHorizontally(layoutConfig.totalWidth * notebookEngine.viewport.getState().scale, containerSize.width, 1) ? 'auto' : 'hidden',
           ...(hasTouchInput ? { touchAction: 'pan-x pan-y' } : {}),
           ...(containerToolCursor ? { cursor: containerToolCursor } : {}),
         }}
@@ -4202,12 +4230,15 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
           </div>
         ) : (() => {
         const liveScale = notebookEngine.viewport.getState().scale;
+        const scaledWidth = layoutConfig.totalWidth * liveScale;
+        const fitsHorizontally = containerSize.width > 0 && doesContentFitHorizontally(scaledWidth, containerSize.width, 1);
+        const pad = isMobileViewport ? 16 : 64;
         return (
         <div
           ref={sizerRef}
           className="flex flex-col items-center mx-auto"
           style={{
-            width: `${Math.max(containerSize.width, layoutConfig.totalWidth * liveScale + (isMobileViewport ? 16 : 64))}px`,
+            width: `${fitsHorizontally ? containerSize.width : scaledWidth + pad}px`,
             minHeight: '100%',
             height: `${layoutConfig.totalHeight * liveScale}px`,
             position: 'relative'

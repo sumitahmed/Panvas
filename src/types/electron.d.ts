@@ -224,6 +224,18 @@ export interface PanvasDomainAPI {
     consumePendingCallback: () => Promise<string | null>;
     openExternalUrl: (url: string) => Promise<boolean>;
   };
+  fileOpen?: {
+    onFilesOpened: (listener: (filePaths: string[]) => void) => () => void;
+    consumePending: () => Promise<string[]>;
+    readApprovedFile: (filePath: string) => Promise<{
+      path: string;
+      name: string;
+      extension: string;
+      mimeType: string;
+      size: number;
+      bytes: Uint8Array;
+    }>;
+  };
 }
 
 declare global {

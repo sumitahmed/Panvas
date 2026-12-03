@@ -19,6 +19,7 @@ import type { SelectionEngine } from './SelectionEngine';
 import type { HistoryManager } from './HistoryManager';
 import type { TextManager } from './TextManager';
 import { generateId } from '../../../lib/utils/id.ts';
+import { doesContentFitHorizontally, lockScrollDelta } from '../../../lib/scrollAxisLock.ts';
 import { constrainShapeDrag } from './shapeGeometry.ts';
 import type { RulerHit, RulerManager } from './RulerManager.ts';
 import type { LaserManager } from './LaserManager.ts';
@@ -1239,8 +1240,14 @@ export class InputManager {
     }
 
     if (this.panScrollTarget) {
-      this.panScrollTarget.scrollLeft = this.panStartScrollLeft - dx;
-      this.panScrollTarget.scrollTop = this.panStartScrollTop - dy;
+      const fitsHorizontally = doesContentFitHorizontally(
+        this.panScrollTarget.scrollWidth,
+        this.panScrollTarget.clientWidth,
+        2,
+      );
+      const locked = lockScrollDelta(dx, dy, fitsHorizontally);
+      this.panScrollTarget.scrollLeft = fitsHorizontally ? 0 : this.panStartScrollLeft - locked.dx;
+      this.panScrollTarget.scrollTop = this.panStartScrollTop - locked.dy;
     } else {
       this.viewport.setPan(this.panStartOffsetX + dx, this.panStartOffsetY + dy);
     }

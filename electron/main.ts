@@ -184,16 +184,25 @@ if (!gotSingleInstanceLock) {
 
   let authProtocolPromise: Promise<typeof import('./ipc/auth-protocol.js')> | null = null;
   const loadAuthProtocol = () => (authProtocolPromise ??= import('./ipc/auth-protocol.js'));
+  let fileOpenPromise: Promise<typeof import('./ipc/file-open.js')> | null = null;
+  const loadFileOpen = () => (fileOpenPromise ??= import('./ipc/file-open.js'));
 
   app.on('second-instance', (_event, argv) => {
     focusExistingWindow(win);
     void loadAuthProtocol().then((m) => m.dispatchAuthCallbackFromArgv(argv, win));
+    void loadFileOpen().then((m) => m.dispatchOpenedFilesFromArgv(argv, win));
   });
 
   app.on('open-url', (event, url) => {
     event.preventDefault();
     focusExistingWindow(win);
     void loadAuthProtocol().then((m) => m.dispatchAuthCallbackUrl(url, win));
+  });
+
+  app.on('open-file', (event, filePath) => {
+    event.preventDefault();
+    focusExistingWindow(win);
+    void loadFileOpen().then((m) => m.registerOpenedFilePaths([filePath], win));
   });
 
   let mathOcrPromise: Promise<typeof import('./ipc/math-ocr-handlers.js')> | null = null;
@@ -263,7 +272,10 @@ if (!gotSingleInstanceLock) {
     ipcMain.handle('secureStore:delete', (e, key) => loadSecureStore().then(m => m.handleSecureStoreDelete(e, key)));
     ipcMain.handle('auth:consumePendingCallback', (e) => loadAuthProtocol().then((m) => m.handleAuthConsumePendingCallback(e)));
     ipcMain.handle('auth:openExternalUrl', (e, url) => loadAuthProtocol().then((m) => m.handleAuthOpenExternalUrl(e, url)));
+    ipcMain.handle('fileOpen:consumePending', (e) => loadFileOpen().then((m) => m.handleFileOpenConsumePending(e)));
+    ipcMain.handle('fileOpen:readApprovedFile', (e, filePath) => loadFileOpen().then((m) => m.handleFileOpenReadApproved(e, filePath)));
     void loadAuthProtocol().then((m) => m.dispatchAuthCallbackFromArgv(process.argv, win));
+    void loadFileOpen().then((m) => m.dispatchOpenedFilesFromArgv(process.argv, win));
     void loadDiscordRpc().then(m => m.initDiscordRpc({
       debugLogs: !app.isPackaged,
     }));

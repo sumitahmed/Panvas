@@ -72,6 +72,69 @@ const Img = ({ m }: { m: { src: string; width: number; height: number; alt: stri
   </picture>
 );
 
+export function PanvasProShowcaseSection() {
+  return (
+    <section className="pl-section pl-pro" id="panvas-pro" data-scroll-scene>
+      <div className="pl-section-inner pl-pro-grid">
+        <div className="pl-section-copy">
+          <span className="pl-eyebrow">Panvas Pro · Prepaid Passes</span>
+          <h2>Panvas Pro.<br /><em>Plain passes.</em></h2>
+          <p>Panvas Core stays free and MIT open source forever. Add Panvas Pro with transparent prepaid passes — zero subscriptions, zero hidden auto-renewal.</p>
+          <dl className="pl-pro-ledger">
+            <div className="pl-pro-row">
+              <dt>India · Razorpay</dt>
+              <dd><strong>₹200 / month</strong> or <strong>₹2,000 / year</strong> — prepaid 30-day or 365-day passes via UPI, Cards, or Netbanking. No auto-debit.</dd>
+            </div>
+            <div className="pl-pro-row">
+              <dt>Outside India</dt>
+              <dd><strong>$3 / month</strong> or <strong>$25 / year</strong> via Buy Me a Coffee.</dd>
+            </div>
+            <div className="pl-pro-row">
+              <dt>2-Hour Free Trial</dt>
+              <dd>No card required — unlock all Pro studios directly in Settings → Account.</dd>
+            </div>
+            <div className="pl-pro-row">
+              <dt>Read-Only Guarantee</dt>
+              <dd>If Pro ends, every <code>.docx</code>, <code>.pptx</code>, OneNote notebook, flashcard deck, and export stays readable and exportable on your device.</dd>
+            </div>
+          </dl>
+          <div className="pl-actions pl-pro-actions">
+            <Link
+              href="/app/settings/account"
+              className="pl-button pl-button-primary"
+              onClick={() => captureEvent('cta_click', { placement: 'pro_start_trial' })}
+            >
+              Start 2-Hour Free Trial <ArrowRight aria-hidden="true" />
+            </Link>
+            <Link href="/pricing" className="pl-button pl-button-secondary">
+              Full Free vs. Pro Comparison
+            </Link>
+          </div>
+        </div>
+
+        <div className="pl-pro-stage">
+          <span className="pl-sketch-note">study with AI, right beside your notes <span aria-hidden="true">✧</span></span>
+          <div className="pl-hero-depth pl-pro-depth">
+            <ShowcaseMediaFrame
+              videoSrc={PRO_SHOWCASE_VIDEO_SRC}
+              posterSrc={PRO_SHOWCASE_POSTER_SRC}
+              alt="Panvas Pro workspace with Panvas AI docked beside Cornell study notes showing user prompt, KaTeX derivation, takeaways, and full model & mode composer"
+              width={1024}
+              height={588}
+              priority="high"
+            />
+            <span className="pl-hero-edge" aria-hidden="true" />
+          </div>
+          <div className="pl-hero-caption">
+            <span>Panvas Pro · Live AI, Office studios &amp; active recall</span>
+            <span>Prepaid passes · No lock-in ↗</span>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 export default function LandingV0117Sections() {
   const reduce = useReducedMotion();
   const reveal = reduce
@@ -228,66 +291,6 @@ export default function LandingV0117Sections() {
                 <figure><Img m={V0117_MEDIA.bookshelf} /></figure>
               </div>
             </motion.article>
-          </div>
-        </div>
-      </section>
-
-      {/* Flagship Band D: Video Showcase Slot 2 — Panvas Pro + Pricing Spotlight */}
-      <section className="pl-section pl-pro" id="panvas-pro" data-scroll-scene>
-        <div className="pl-section-inner pl-pro-grid">
-          <div className="pl-section-copy">
-            <span className="pl-eyebrow">Panvas Pro · Prepaid Passes</span>
-            <h2>Panvas Pro.<br /><em>Plain passes.</em></h2>
-            <p>Panvas Core stays free and MIT open source forever. Add Panvas Pro with transparent prepaid passes — zero subscriptions, zero hidden auto-renewal.</p>
-            <dl className="pl-pro-ledger">
-              <div className="pl-pro-row">
-                <dt>India · Razorpay</dt>
-                <dd><strong>₹200 / month</strong> or <strong>₹2,000 / year</strong> — prepaid 30-day or 365-day passes via UPI, Cards, or Netbanking. No auto-debit.</dd>
-              </div>
-              <div className="pl-pro-row">
-                <dt>Outside India</dt>
-                <dd><strong>$3 / month</strong> or <strong>$25 / year</strong> via Buy Me a Coffee.</dd>
-              </div>
-              <div className="pl-pro-row">
-                <dt>2-Hour Free Trial</dt>
-                <dd>No card required — unlock all Pro studios directly in Settings → Account.</dd>
-              </div>
-              <div className="pl-pro-row">
-                <dt>Read-Only Guarantee</dt>
-                <dd>If Pro ends, every <code>.docx</code>, <code>.pptx</code>, OneNote notebook, flashcard deck, and export stays readable and exportable on your device.</dd>
-              </div>
-            </dl>
-            <div className="pl-actions pl-pro-actions">
-              <Link
-                href="/app/settings/account"
-                className="pl-button pl-button-primary"
-                onClick={() => captureEvent('cta_click', { placement: 'pro_start_trial' })}
-              >
-                Start 2-Hour Free Trial <ArrowRight aria-hidden="true" />
-              </Link>
-              <Link href="/pricing" className="pl-button pl-button-secondary">
-                Full Free vs. Pro Comparison
-              </Link>
-            </div>
-          </div>
-
-          <div className="pl-pro-stage">
-            <span className="pl-sketch-note">study with AI, right beside your notes <span aria-hidden="true">✧</span></span>
-            <div className="pl-hero-depth pl-pro-depth">
-              <ShowcaseMediaFrame
-                videoSrc={PRO_SHOWCASE_VIDEO_SRC}
-                posterSrc={PRO_SHOWCASE_POSTER_SRC}
-                alt="Panvas Pro workspace with Panvas AI docked beside Cornell study notes showing user prompt, KaTeX derivation, takeaways, and full model & mode composer"
-                width={1024}
-                height={588}
-                priority="lazy"
-              />
-              <span className="pl-hero-edge" aria-hidden="true" />
-            </div>
-            <div className="pl-hero-caption">
-              <span>Panvas Pro · Live AI, Office studios &amp; active recall</span>
-              <span>Prepaid passes · No lock-in ↗</span>
-            </div>
           </div>
         </div>
       </section>

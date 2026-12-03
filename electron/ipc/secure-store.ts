@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { app, safeStorage, type IpcMainInvokeEvent } from 'electron';
+import { requireTrustedSender } from './security.js';
 
 const VALID_KEY_PATTERN = /^[a-z0-9._-]{1,64}$/i;
 const MAX_VALUE_CHARS = 64_000;
@@ -32,7 +33,7 @@ function writeStoreMap(map: Record<string, StoredRecord>): void {
   const filePath = getStorePath();
   mkdirSync(path.dirname(filePath), { recursive: true });
   const tmpPath = `${filePath}.tmp`;
-  writeFileSync(tmpPath, JSON.stringify(map), 'utf8');
+  writeFileSync(tmpPath, JSON.stringify(map), { encoding: 'utf8', mode: 0o600 });
   renameSync(tmpPath, filePath);
 }
 
@@ -43,7 +44,8 @@ function assertValidKey(key: unknown): string {
   return key;
 }
 
-export async function handleSecureStoreGet(_event: IpcMainInvokeEvent, key: unknown): Promise<string | null> {
+export async function handleSecureStoreGet(event: IpcMainInvokeEvent, key: unknown): Promise<string | null> {
+  requireTrustedSender(event);
   const validKey = assertValidKey(key);
   const entry = readStoreMap()[validKey];
   if (!entry || typeof entry.payload !== 'string') return null;
@@ -59,10 +61,11 @@ export async function handleSecureStoreGet(_event: IpcMainInvokeEvent, key: unkn
 }
 
 export async function handleSecureStoreSet(
-  _event: IpcMainInvokeEvent,
+  event: IpcMainInvokeEvent,
   key: unknown,
   value: unknown,
 ): Promise<boolean> {
+  requireTrustedSender(event);
   const validKey = assertValidKey(key);
   if (typeof value !== 'string' || value.length > MAX_VALUE_CHARS) {
     throw new Error('Invalid secureStore value.');
@@ -78,7 +81,8 @@ export async function handleSecureStoreSet(
   return true;
 }
 
-export async function handleSecureStoreDelete(_event: IpcMainInvokeEvent, key: unknown): Promise<boolean> {
+export async function handleSecureStoreDelete(event: IpcMainInvokeEvent, key: unknown): Promise<boolean> {
+  requireTrustedSender(event);
   const validKey = assertValidKey(key);
   const map = readStoreMap();
   if (Object.prototype.hasOwnProperty.call(map, validKey)) {

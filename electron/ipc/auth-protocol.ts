@@ -7,7 +7,9 @@ let pendingCallbackUrl: string | null = null;
 export function isValidPanvasAuthCallbackUrl(raw: unknown): raw is string {
   if (typeof raw !== 'string') return false;
   const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > MAX_URL_LENGTH) return false;
+  if (!trimmed || trimmed.length > MAX_URL_LENGTH || /[\u0000-\u001f\u007f]/.test(trimmed)) {
+    return false;
+  }
   try {
     const parsed = new URL(trimmed);
     return (

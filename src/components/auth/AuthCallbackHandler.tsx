@@ -41,9 +41,17 @@ async function resolveProOrCoreCallback(
   }
 
   const parsed = new URL(callbackUrl);
+  const hashParams =
+    parsed.hash && parsed.hash.length > 1
+      ? new URLSearchParams(parsed.hash.slice(1))
+      : null;
+  const queryType = parsed.searchParams.get('type')?.trim().toLowerCase() || '';
+  const hashType = hashParams?.get('type')?.trim().toLowerCase() || '';
+  const isRecoveryUrl = queryType === 'recovery' || hashType === 'recovery';
   const code = parsed.searchParams.get('code');
-  const urlError = parsed.searchParams.get('error');
-  const urlErrorDescription = parsed.searchParams.get('error_description');
+  const urlError = parsed.searchParams.get('error') || hashParams?.get('error');
+  const urlErrorDescription =
+    parsed.searchParams.get('error_description') || hashParams?.get('error_description');
 
   if (urlError) {
     return {
@@ -59,7 +67,13 @@ async function resolveProOrCoreCallback(
   ) {
     const proResult = await proAccount.handleAuthCallback(callbackUrl);
     if (proResult.ok) {
-      return { ok: true, redirectTo: '/app/settings/account' };
+      return {
+        ok: true,
+        redirectTo:
+          proResult.isRecovery || isRecoveryUrl
+            ? '/app/settings/account?recovery=1'
+            : '/app/settings/account',
+      };
     }
     if (proResult.needsSignIn) {
       return {
@@ -85,7 +99,7 @@ async function resolveProOrCoreCallback(
   }
 
   await initCoreAuth();
-  return { ok: true, redirectTo: '/app' };
+  return { ok: true, redirectTo: isRecoveryUrl ? '/auth/reset-password' : '/app' };
 }
 
 export function AuthCallbackHandler() {
