@@ -46,14 +46,21 @@ Panvas bridges structured notebooks and infinite canvases into a single, distrac
 
 ## Features
 
-✦ **Structured notebooks**: Full workspace hierarchy (`Workspace → Folder → Notebook → Section → Page`) with rich-text editing, paper templates, and multi-layer drawing.  
-✦ **Technical documents**: Tiptap rich text with A4 continuation, code languages, copy/wrap controls, tables, math, and a persistent text highlighter.<br />
-✦ **Natural handwriting & ink**: Pressure-aware vector pen engine, palm rejection, stroke smoothing, smart erasing, and precision ruler tools.  
-✦ **PDF annotation**: In-place PDF viewer with vector ink markup, text highlights, and high-fidelity annotated PDF export powered by `pdf-lib`.  
-✦ **Infinite visual canvas**: Spatial diagramming powered by Excalidraw, integrated with custom Panvas cards and visual note objects.  
-✦ **Sticky notes / images / voice notes**: Floating sticky notes, image cropping and placement, and embedded voice notes pinned directly to pages.  
-✦ **Search / trash / backup**: Fast client-side search across titles and page contents, soft-delete trash recovery, and full JSON workspace backup export/import.  
-✦ **Local-first storage**: Desktop files live directly on your disk in human-readable JSON and binary assets.
+- **Structured Notebooks & Infinite Canvas**: Full workspace hierarchy (`Workspace -> Folder -> Recursive Notebooks -> Nested Sections -> Pages`) paired with Tiptap rich text (A4 continuation, code blocks, tables, KaTeX math), editable and custom page templates, and spatial diagramming powered by Excalidraw.
+- **Handwriting & Wet Ink**: Pressure-aware 240 Hz `requestAnimationFrame`-coalesced vector ink, palm rejection, smart erasing, rulers, custom vector writing tool icons, PNG + vector copy (`Ctrl+C`), and Cloud Sync preemption while drawing.
+- **Free Direct PDF Content Editor**: Edit, restyle, or delete existing PDF text; add vector text boxes; move, resize, replace, or delete embedded PDF images; insert images (PNG/JPEG/WebP) and drawn signatures; apply reversible whiteouts or irreversible 200 DPI redactions; and fill or flatten interactive AcroForm fields.
+- **Free Offline PDF Studio**: Merge PDFs, split or extract pages (including `.zip` batches), compress PDFs (`Lossless` / `150 DPI` / `110 DPI`), convert PDF <-> PNG/JPG, apply text watermarks and page numbers, export offline to `.docx` and `.pptx`, edit or 1-click scrub PDF metadata, flatten annotations, and organize pages (reorder, rotate, duplicate, delete, insert blank or external PDF).
+- **PDF Reading & Navigation**: Docked drag-resizable Thumbnails & TOC Outline sidebar, clickable whitelisted PDF hyperlinks, centered pages, bounded LRU lookahead scroll cache, straight vertical scroll lock, and automatic last-visited page resume on reopen.
+- **Windows "Open with Panvas"**: Non-destructive Windows Explorer context-menu registration (`.pdf`, `.docx`, `.pptx`, `.one`, `.onepkg`, `.onetoc2`) without hijacking existing default apps, backed by single-instance IPC routing.
+- **Study Workflows & Personalization**: 3D Bookshelf view, 10 Classic procedural stationery covers plus custom image covers, Split-Screen view, Active Recall Tape masking tool, Focus / Pomodoro timer, local Study & Stats dashboard, and a 4-tier responsive toolbar.
+- **Local-First Storage**: Desktop files are stored on disk under `Documents/Panvas/` (atomic write queue); web workspaces persist in origin-scoped Dexie IndexedDB with full JSON backup export/import.
+
+### What's New in v0.1.17
+
+- Added the built-in **Direct PDF Content Editor** and **Offline PDF Studio** directly inside the open-source MIT core (zero accounts or external servers required).
+- Added Windows Explorer **"Open with Panvas"** shell registration and single-instance IPC file opening alongside automatic **PDF last-visited page resume**.
+- Added docked drag-resizable PDF Thumbnails & TOC Outlines, clickable PDF links, LRU lookahead page caching, and straight vertical scroll lock on fitted PDFs and notebooks.
+- Added 3D Bookshelf, 10 Classic covers + custom image covers, nested notebooks and sub-sections, Split-Screen mode, Active Recall Tape, Focus Timer, Study & Stats dashboard, custom vector writing tool SVGs, and 240 Hz rAF-coalesced wet ink with Cloud Sync drawing preemption.
 
 | Structured Notebooks & Ink | Spatial Canvas |
 |:---:|:---:|
