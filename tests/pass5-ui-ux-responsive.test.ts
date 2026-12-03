@@ -3,7 +3,7 @@ import test from 'node:test';
 import { readFile } from 'node:fs/promises';
 
 function read(relativePath: string): Promise<string> {
-  return readFile(new URL(relativePath, import.meta.url), 'utf8');
+  return readFile(new URL(relativePath, import.meta.url), 'utf8').then((s) => s.replace(/\r\n/g, '\n'));
 }
 
 test('Bug 1: ContextMenu includes New Page for page targets and clamps menu height to viewport', async () => {
