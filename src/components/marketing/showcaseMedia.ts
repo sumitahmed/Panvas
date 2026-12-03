@@ -10,7 +10,7 @@
  * (e.g. `'/media/panvas-hero-showcase.mp4'` or `'/media/panvas-hero-showcase.webp'`).
  * While empty, ShowcaseMediaFrame renders `HERO_SHOWCASE_POSTER_SRC` cleanly.
  */
-export const HERO_SHOWCASE_VIDEO_SRC = '';
+export const HERO_SHOWCASE_VIDEO_SRC = '/media/panvas-hero-showcase.mp4';
 export const HERO_SHOWCASE_POSTER_SRC = '/images/landing/hero-poster.webp';
 
 /**
@@ -19,7 +19,7 @@ export const HERO_SHOWCASE_POSTER_SRC = '/images/landing/hero-poster.webp';
  * (e.g. `'/media/panvas-pro-showcase.mp4'` or `'/media/panvas-pro-showcase.webp'`).
  * While empty, ShowcaseMediaFrame renders `PRO_SHOWCASE_POSTER_SRC` cleanly.
  */
-export const PRO_SHOWCASE_VIDEO_SRC = '';
+export const PRO_SHOWCASE_VIDEO_SRC = '/media/panvas-pro-showcase.mp4';
 export const PRO_SHOWCASE_POSTER_SRC = '/images/landing/pro-showcase-poster.webp';
 
 export const V0117_MEDIA = {
