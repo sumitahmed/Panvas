@@ -1,6 +1,6 @@
-import type { ipcMain } from 'electron';
+import type { WebContents, ipcMain } from 'electron';
 import { GoogleAuthDiagnosticError, googleAuthService } from './google-auth-service.js';
-import { GoogleDriveSyncProvider } from '../../src/services/cloudsync/googleDriveProvider.js';
+import { GoogleDriveSyncProvider, type DriveTransferActivity } from '../../src/services/cloudsync/googleDriveProvider.js';
 import { presentCloudError } from '../../src/services/cloudsync/errors.js';
 import { validateRemoteManifest } from '../../src/services/cloudsync/manifest.js';
 import type { ObjectUpload, SyncManifestV1 } from '../../src/services/cloudsync/types.js';
@@ -22,6 +22,29 @@ function assertRootFile(name: unknown): asserts name is string {
   if (name !== 'profile.json' && name !== 'catalog.json') throw new Error('Invalid V2 root file.');
 }
 
+let activeTransferSender: WebContents | null = null;
+let lastActivityEmitAt = 0;
+function emitTransferActivity(event: DriveTransferActivity): void {
+  const sender = activeTransferSender;
+  if (!sender || sender.isDestroyed()) return;
+  const now = Date.now();
+  const force = event.op.endsWith('-done') || event.op === 'retry' || event.op === 'putObject-chunk';
+  if (!force && now - lastActivityEmitAt < 200) return;
+  lastActivityEmitAt = now;
+  const safe: DriveTransferActivity = {
+    op: String(event.op || 'transfer').replace(/[^a-zA-Z0-9_.:-]+/g, '_').slice(0, 48),
+    ...(typeof event.bytesDone === 'number' && Number.isFinite(event.bytesDone) ? { bytesDone: event.bytesDone } : {}),
+    ...(typeof event.bytesTotal === 'number' && Number.isFinite(event.bytesTotal) ? { bytesTotal: event.bytesTotal } : {}),
+    ...(typeof event.detail === 'string' && event.detail ? { detail: event.detail.replace(/[^\w\s()./:-]/g, ' ').trim().slice(0, 80) } : {}),
+  };
+  sender.send('cloudsync:transferActivity', safe);
+}
+
+function emitRateLimit(): void {
+  const sender = activeTransferSender;
+  if (sender && !sender.isDestroyed()) sender.send('cloudsync:rateLimit');
+}
+
 const driveAuthority = new SyncRunAuthority();
 let driveProvider = createDriveProvider(undefined, 'drive');
 let driveV2Provider = createDriveProvider('sync-v2', 'drive');
@@ -33,6 +56,8 @@ function createDriveProvider(remoteNamespace?: string, storageSpace?: 'appDataFo
     remoteNamespace,
     storageSpace,
     assertCurrent: driveAuthority.capture(),
+    onTransferActivity: emitTransferActivity,
+    onRateLimit: emitRateLimit,
   });
 }
 
@@ -57,6 +82,9 @@ export function registerCloudSyncHandlers(registrar: IpcHandleRegistrar) {
   const registerPrivilegedHandler = (channel: string, handler: (...args: any[]) => unknown): void => {
     registrar.handle(channel, (event, ...args) => {
       requireTrustedSender(event);
+      if (event?.sender && typeof event.sender.send === 'function') {
+        activeTransferSender = event.sender;
+      }
       return handler(...args);
     });
   };
@@ -206,10 +234,11 @@ export function registerCloudSyncHandlers(registrar: IpcHandleRegistrar) {
   registerPrivilegedHandler('cloudsync:driveV2:getObject', (hash: unknown) => safeDriveCall('v2-object-download', async () => {
     assertObjectHash(hash); return driveV2Provider.getObject('v2', hash);
   }));
-  registerPrivilegedHandler('cloudsync:driveV2:putObjectIfAbsent', (uploadValue: unknown) => safeDriveCall('v2-object-transfer', async () => {
+  registerPrivilegedHandler('cloudsync:driveV2:putObjectIfAbsent', (uploadValue: unknown, optionsValue?: unknown) => safeDriveCall('v2-object-transfer', async () => {
     const upload = uploadValue as Partial<ObjectUpload>; assertObjectHash(upload?.hash);
     if (!(upload?.bytes instanceof Uint8Array)) throw new Error('Invalid V2 object payload.');
-    return driveV2Provider.putObjectIfAbsent('v2', { hash: upload.hash, bytes: upload.bytes });
+    const skipExistenceCheck = Boolean(optionsValue && typeof optionsValue === 'object' && (optionsValue as { skipExistenceCheck?: unknown }).skipExistenceCheck === true);
+    return driveV2Provider.putObjectIfAbsent('v2', { hash: upload.hash, bytes: upload.bytes }, skipExistenceCheck ? { skipExistenceCheck: true } : undefined);
   }));
   registerPrivilegedHandler('cloudsync:driveV2:getMetadata', (hash: unknown) => safeDriveCall('v2-object-metadata', async () => {
     assertObjectHash(hash); return driveV2Provider.getMetadata('v2', hash);

@@ -221,3 +221,171 @@ export function browserRecordApplyFailureCode(reason: string): CloudErrorCode {
   if (reason === 'local-user-changed') return 'sync';
   return 'payload';
 }
+
+const BULK_PUT_CHUNK_SIZE = 50;
+
+/**
+ * Batched browser workspace apply: validates every record in dependency order
+ * inside the active Dexie transaction with identical ownership/relationship
+ * checks as applyBrowserRecord, then commits live writes per table via chunked
+ * bulkPut instead of issuing hundreds of sequential single-row IDB puts.
+ */
+export async function applyBrowserWorkspaceBatch(
+  workspaceId: string,
+  downloads: readonly { pointer: RecordPointer; bytes: Uint8Array | null }[],
+  options: { allowStaleOwnershipRepair?: boolean; schemaVersion?: string | number; assertCurrent?: () => void } = {},
+): Promise<{ skipped: Array<{ kind: RecordPointer['kind']; id: string }> }> {
+  const skipped: Array<{ kind: RecordPointer['kind']; id: string }> = [];
+  if (downloads.length === 0) return { skipped };
+  const userId = currentBrowserUserId();
+  const assertCurrent = options.assertCurrent ?? (() => {});
+  const tables: BrowserTables = {
+    workspace: db.workspaces, folder: db.folders, notebook: db.notebooks,
+    notebookSection: db.notebookSections, notebookPage: db.notebookPages,
+    pageContent: db.notebookPageContents, pageDrawing: db.notebookPageDrawings,
+    canvasFile: db.canvasFiles, canvasScene: db.canvasData, customBlock: db.customBlocks,
+  };
+
+  const runBatch = async () => {
+    // Track staged puts per table so parent checks see records added earlier in
+    // this batch before bulkPut flushes each dependency tier.
+    const stagedRows = new Map<string, Map<string, any>>();
+    const pendingPuts = new Map<any, any[]>();
+    const stagePut = (tableKey: string, table: any, key: string, row: any) => {
+      let byId = stagedRows.get(tableKey);
+      if (!byId) { byId = new Map(); stagedRows.set(tableKey, byId); }
+      byId.set(key, row);
+      let list = pendingPuts.get(table);
+      if (!list) { list = []; pendingPuts.set(table, list); }
+      list.push(row);
+    };
+    const flushPuts = async () => {
+      for (const [table, rows] of pendingPuts) {
+        for (let i = 0; i < rows.length; i += BULK_PUT_CHUNK_SIZE) {
+          assertCurrent();
+          await table.bulkPut(rows.slice(i, i + BULK_PUT_CHUNK_SIZE));
+        }
+      }
+      pendingPuts.clear();
+    };
+    const getWithStaged = async (tableKey: keyof BrowserTables, id: string) => {
+      const staged = stagedRows.get(tableKey)?.get(id);
+      if (staged !== undefined) return staged;
+      return tables[tableKey].get(id);
+    };
+
+    const owned = (row: any, fail: (reason: string) => never) => {
+      const ownerMatches = row && ((row.userId || null) === userId && (!row.workspaceId || row.workspaceId === workspaceId));
+      const staleOwnershipRecovery = row && options.allowStaleOwnershipRepair === true && (!row.workspaceId || row.workspaceId === workspaceId);
+      if (row && !ownerMatches && !staleOwnershipRecovery) fail('local-owner-mismatch');
+      return row;
+    };
+
+    const batchTables: BrowserTables = {
+      ...tables,
+      notebookSection: { ...tables.notebookSection, get: (id: string) => getWithStaged('notebookSection', id) } as any,
+      notebookPage: { ...tables.notebookPage, get: (id: string) => getWithStaged('notebookPage', id) } as any,
+    };
+
+    for (const item of downloads) {
+      assertCurrent();
+      const { pointer, bytes } = item;
+      let appliedSchemaVersion: string | number | undefined;
+      const fail = (reason: string): never => {
+        throw new CloudOperationError(browserRecordApplyFailureCode(reason), {
+          stage: 'browser-record-apply', reason, workspaceId, entityKind: pointer.kind, entityId: pointer.id,
+          operation: pointer.tombstone ? 'delete' : 'apply', throwingFunction: 'applyBrowserWorkspaceBatch', errorMessage: reason, retryable: false,
+        });
+      };
+
+      try {
+        if (currentBrowserUserId() !== userId) fail('local-user-changed');
+        const root = owned(await getWithStaged('workspace', workspaceId), fail);
+        if (pointer.kind !== 'workspace' && !root) fail('workspace-unavailable');
+        if (pointer.kind === 'workspace' && pointer.id !== workspaceId) fail('workspace-identity-mismatch');
+        const asset = pointer.kind === 'asset';
+        const target: any = asset ? null : tables[pointer.kind as keyof BrowserTables];
+        if (!asset && !target) fail('unsupported-record-kind');
+        const pdf = asset ? owned(await db.pdfFiles.get(pointer.id), fail) : null;
+        const image = asset ? owned(await db.imageFiles.get(pointer.id), fail) : null;
+        const existing = asset ? pdf ?? image : owned(await getWithStaged(pointer.kind as keyof BrowserTables, pointer.id), fail);
+        const checkOwner = async (ownerId: string) => {
+          const canonicalId = parsePdfAnnotationStorageId(ownerId)?.ownerPageId ?? ownerId;
+          const owner = canonicalId === workspaceId ? root
+            : owned(await getWithStaged('canvasFile', canonicalId), fail)
+              ?? owned(await getWithStaged('notebookPage', canonicalId), fail)
+              ?? owned(await getWithStaged('notebook', canonicalId), fail);
+          if (!owner) fail('parent-unavailable');
+        };
+
+        if (pointer.tombstone) {
+          await flushPuts();
+          if (!existing) continue;
+          if (asset) { await db.pdfFiles.delete(pointer.id); await db.imageFiles.delete(pointer.id); }
+          else if (['workspace', 'folder', 'notebook', 'notebookSection', 'notebookPage', 'canvasFile'].includes(pointer.kind)) {
+            const deletedAt = Date.now();
+            await target.update(pointer.id, { deletedAt });
+            stagedRows.get(pointer.kind)?.delete(pointer.id);
+          } else {
+            await target.delete(pointer.id);
+            stagedRows.get(pointer.kind)?.delete(pointer.id);
+          }
+          continue;
+        }
+
+        if (!asset) {
+          if (existing?.canvasFileId) await checkOwner(existing.canvasFileId);
+          if (existing?.pageId) await checkOwner(existing.pageId);
+        }
+        if (!bytes) fail('payload-unavailable');
+        const envelope = asset ? decodeAssetEnvelope(bytes!) : null;
+        if (asset && !envelope) fail('invalid-asset-envelope');
+        let value = asset ? { ...envelope!.metadata, canvasFileId: envelope!.metadata.ownerId } : JSON.parse(new TextDecoder().decode(bytes!));
+        if (!value || typeof value !== 'object' || Array.isArray(value)) fail('invalid-payload');
+        appliedSchemaVersion = options.schemaVersion ?? value.schemaVersion ?? value.version ?? (asset ? 'asset-envelope-v1' : 'legacy-v2');
+        value = await normalizeLegacyBrowserPayload(pointer, workspaceId, value, existing, batchTables, fail);
+        const identity = pointer.kind === 'canvasScene' ? value.canvasFileId : pointer.kind === 'pageContent' || pointer.kind === 'pageDrawing' ? value.pageId : value.id;
+        if (identity !== pointer.id || (value.workspaceId && value.workspaceId !== workspaceId)) fail('payload-identity-mismatch');
+        if (pointer.kind !== 'workspace') {
+          const ownerId = asset || pointer.kind === 'canvasScene' || pointer.kind === 'customBlock' ? value.canvasFileId
+            : pointer.kind === 'pageContent' || pointer.kind === 'pageDrawing' ? parsePdfAnnotationStorageId(value.pageId)?.ownerPageId ?? value.pageId
+            : pointer.kind === 'notebookSection' || pointer.kind === 'notebookPage' ? value.notebookId
+            : workspaceId;
+          if (typeof ownerId !== 'string') fail('parent-unavailable');
+          await checkOwner(ownerId);
+        }
+        if (currentBrowserUserId() !== userId) fail('local-user-changed');
+        if (asset) {
+          const metadata = envelope!.metadata;
+          const row = { id: pointer.id, canvasFileId: metadata.ownerId, fileName: metadata.fileName, data: envelope!.bytes.slice().buffer, createdAt: metadata.createdAt, userId };
+          if (metadata.assetKind === 'pdf') stagePut('pdf', db.pdfFiles, pointer.id, row);
+          else stagePut('image', db.imageFiles, pointer.id, { ...row, mimeType: metadata.mimeType });
+        } else {
+          stagePut(pointer.kind, target, pointer.id, { ...value, userId });
+        }
+      } catch (error) {
+        const wrapped = cloudApplyFailure(error, {
+          workspaceId,
+          entityKind: pointer.kind,
+          entityId: pointer.id,
+          parentId: pointer.parentId,
+          stage: 'browser-record-apply',
+          operation: pointer.tombstone ? 'delete' : 'apply',
+          throwingFunction: 'applyBrowserWorkspaceBatch',
+          schemaVersion: appliedSchemaVersion ?? pointer.encoding ?? undefined,
+        });
+        const reason = wrapped.diagnostic.reason;
+        if (reason === 'parent-unavailable' || reason === 'workspace-unavailable') {
+          skipped.push({ kind: pointer.kind, id: pointer.id });
+          continue;
+        }
+        throw wrapped;
+      }
+    }
+    await flushPuts();
+  };
+
+  if (Dexie.currentTransaction?.db === db) await runBatch();
+  else await db.transaction('rw', [...Object.values(tables), db.pdfFiles, db.imageFiles], runBatch);
+  return { skipped };
+}

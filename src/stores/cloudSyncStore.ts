@@ -1,7 +1,7 @@
 /** Optional local-first Cloud Sync coordination for Electron and browser/PWA. */
 import { create } from 'zustand';
 import type { CloudSyncProgress, CloudSyncProvider, CloudSyncStatus, CloudWorkspaceBinding, ProviderConnectionInfo, RemoteWorkspaceSummary, SafeCloudDiagnostic, WorkspaceCloudStatus } from '@/services/cloudsync/types';
-import { GoogleDriveSyncProvider } from '@/services/cloudsync/googleDriveProvider';
+import { GoogleDriveSyncProvider, type DriveTransferActivity } from '@/services/cloudsync/googleDriveProvider';
 import { finalizeAccountSync, runSyncCycle, type DeviceManifestState, type SyncEntryError } from '@/services/cloudsync/engine';
 import { commitMigratedWorkspaceJournal, dexieSyncJournalStore, recoverStaleJournalMetadata, restoreWorkspaceJournalSnapshot } from '@/database/syncJournalDB';
 import { LocalSyncPayloadSource, setCurrentBrowserUserIdReader } from '@/services/cloudsync/payloadSource';
@@ -11,7 +11,7 @@ import { attachWorkspaceReplica, replicateMissingRemoteWorkspaces } from '@/serv
 import { accountMigrationWorkspaceIds, attachedWorkspaceIds, bindingsForAccount, loadWorkspaceBindings, moveWorkspaceBinding, reconcileWorkspaceBindings, replaceWorkspaceBindings, saveWorkspaceBinding, workspaceHasBinding, workspaceIsBoundToOtherAccount } from '@/services/cloudsync/workspaceBindings';
 import { CloudOperationError, logCloudDiagnostic, presentCloudError, publicCloudMessage } from '@/services/cloudsync/errors';
 import { validateRemoteManifest } from '@/services/cloudsync/manifest';
-import { hasBrowserGoogleToken, preloadGis } from '@/services/cloudsync/browserGoogleAuth';
+import { hasBrowserGoogleToken, preloadGis, refreshBrowserGoogleToken } from '@/services/cloudsync/browserGoogleAuth';
 import { db, initializeDatabase } from '@/database/schema';
 import { CLOUD_SYNC_V2_ENABLED } from '@/config/features';
 import { runCloudSyncV2 } from '@/services/cloudsync/v2/engine';
@@ -30,6 +30,7 @@ import { inspectAndMigrateLegacyPanvasRoot } from '@/services/cloudsync/v2/legac
 import { migrateFromDexieToFs } from '@/lib/migration';
 import { completeDeviceResetHydration, resetBrowserLocalData } from '@/services/cloudsync/deviceReset';
 import { BackgroundSyncPreemptedError, isDrawingRecentlyActive, isUserInteracting, subscribeUserInteraction, waitUntilUserIdle } from '@/services/cloudsync/drawingActivity';
+import { AdaptiveConcurrencyController, transferPolicyForMode } from '@/services/cloudsync/v2/transferScheduler';
 
 export type SyncProviderId = CloudSyncProvider['id'];
 
@@ -832,6 +833,14 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
         lastProgressKey = '';
         set(state => ({ isSyncing: true, statusByProvider: { ...state.statusByProvider, googledrive: 'syncing' }, lastError: null, lastDiagnostic: null, progress: { stage: 'preparing', completed: 0, total: 1, message: 'Checking cloud…' } }));
       }
+      // Browser GIS tokens are memory-only. When the user clicks "Sync now"
+      // after a page reload, initiate token re-authorization synchronously in
+      // this click gesture before any async IndexedDB/runner hop so Chrome
+      // preserves transient user activation and never blocks the GIS popup.
+      const isElectronAtTrigger = typeof window !== 'undefined' && Boolean(window.panvas);
+      const prefetchedBrowserToken = isManualSync && !isElectronAtTrigger && !hasBrowserGoogleToken()
+        ? refreshBrowserGoogleToken({ propagateErrors: true })
+        : null;
       await v2SyncRunner.request(async () => {
       const connection = get().connectionByProvider.googledrive;
       if (!connection || get().statusByProvider.googledrive === 'connecting') {
@@ -841,9 +850,51 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
       const userId = useAuthStore.getState().user?.id ?? null;
       const assertCurrent = syncAuthority.capture(() => get().connectionByProvider.googledrive === connection && (useAuthStore.getState().user?.id ?? null) === userId);
       const runAbort = new AbortController();
-      const watchdog = setTimeout(() => {
-        runAbort.abort(new CloudOperationError('sync', { stage: 'sync-v2', reason: 'sync-watchdog-timeout', retryable: true }));
-      }, isManualSync ? 180_000 : 90_000);
+      const watchdogMs = isManualSync ? 180_000 : 90_000;
+      let watchdog: ReturnType<typeof setTimeout> | null = null;
+      let runFinished = false;
+      let lastOpName = 'prepare';
+      let lastOpDetail = 'sync-init';
+      const clearWatchdog = () => {
+        if (watchdog) { clearTimeout(watchdog); watchdog = null; }
+      };
+      const armWatchdog = (op?: string, detail?: string) => {
+        if (op) lastOpName = op;
+        if (detail) lastOpDetail = detail;
+        if (runFinished || runAbort.signal.aborted) return;
+        clearWatchdog();
+        watchdog = setTimeout(() => {
+          watchdog = null;
+          runAbort.abort(new CloudOperationError('sync', {
+            stage: 'sync-v2',
+            reason: 'sync-watchdog-timeout',
+            operation: lastOpName,
+            errorMessage: lastOpDetail,
+            retryable: true,
+          }));
+        }, watchdogMs);
+      };
+      armWatchdog('prepare', 'sync-init');
+      const concurrencyController = new AdaptiveConcurrencyController(transferPolicyForMode(isManualSync));
+      let activeV2DriveProvider: GoogleDriveSyncProvider | null = null;
+      const handleTransferActivity = (event: DriveTransferActivity) => {
+        armWatchdog(event.op, event.detail ?? event.op);
+        if (!isManualSync && isUserInteracting()) return;
+        if (event.op === 'putObject-chunk' && event.detail && typeof event.bytesDone === 'number' && typeof event.bytesTotal === 'number' && event.bytesTotal > 0) {
+          commitProgressIfChanged(set, {
+            stage: 'uploading',
+            completed: event.bytesDone,
+            total: event.bytesTotal,
+            message: `Uploading large file (${event.detail.replace(/^putObject-chunk\s*/, '')})…`,
+          });
+        }
+      };
+      const handleRateLimit = () => {
+        concurrencyController.onRateLimit();
+        armWatchdog('rate-limit-backoff', 'rate-limit-step-down');
+      };
+      const unsubIpcActivity = typeof window !== 'undefined' ? window.panvas?.cloudsync?.onTransferActivity?.(handleTransferActivity) : undefined;
+      const unsubIpcRateLimit = typeof window !== 'undefined' ? window.panvas?.cloudsync?.onRateLimit?.(handleRateLimit) : undefined;
       const unsubInteraction = !isManualSync ? subscribeUserInteraction(interacting => {
         if (!interacting) return;
         v2SyncRunner.cancelPending({ preserveManual: true });
@@ -865,6 +916,15 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
       lastProgressUpdateAt = 0;
       lastProgressKey = '';
       set(state => ({ isSyncing: true, statusByProvider: { ...state.statusByProvider, googledrive: 'syncing' }, lastError: null, lastDiagnostic: null, progress: { stage: 'preparing', completed: 0, total: 1, message: 'Checking cloud…' } }));
+      if (prefetchedBrowserToken) {
+        armWatchdog('gis-token', 'browser-token-refresh');
+        const refreshed = await prefetchedBrowserToken;
+        assertCurrent();
+        armWatchdog('gis-token', 'browser-token-ready');
+        if (!refreshed) {
+          throw new CloudOperationError('auth-expired', { stage: 'gis_token', reason: 'token_unavailable', retryable: false });
+        }
+      }
       if (cleanRevisionsAccount !== connection.accountIdentifier) {
         cleanRevisionsAccount = connection.accountIdentifier;
         cleanWorkspaceRevisions.clear();
@@ -875,13 +935,16 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
       // that one in-flight run before enumerating local workspaces so Sync now
       // cannot race a partially reconstructed workspace tree.
       set({ progress: { stage: 'preparing', completed: 0, total: 1, message: 'Preparing local workspaces…' } });
+      armWatchdog('local-prepare', 'migrateFromDexieToFs');
       await migrateFromDexieToFs();
       assertCurrent();
+      armWatchdog('local-prepare', 'localWorkspaceIds');
       if (!isManualSync && (isUserInteracting() || runAbort.signal.aborted)) throw new BackgroundSyncPreemptedError();
       // V2 has its own profile, but existing V1 account ownership is still
       // authoritative. Never silently migrate an already-bound workspace.
       const ownedIds = await localWorkspaceIds();
       assertCurrent();
+      armWatchdog('local-prepare', 'account-check');
       if (!isManualSync && (isUserInteracting() || runAbort.signal.aborted)) throw new BackgroundSyncPreemptedError();
       const priorBindings = loadWorkspaceBindings();
       const foreignIds = ownedIds.filter(id => {
@@ -891,15 +954,28 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
       });
       if (foreignIds.length) throw new CloudOperationError('account-migration-required', { stage: 'workspace-account-isolation', reason: 'workspace-bound-to-different-account', workspaceId: foreignIds[0], retryable: false });
       const isElectron = typeof window !== 'undefined' && Boolean(window.panvas);
+      let priorityWorkspaceId = workspaceId ?? null;
+      if (!priorityWorkspaceId) {
+        try {
+          const workspaceStore = await import('@/stores/workspaceStore');
+          priorityWorkspaceId = workspaceStore.useWorkspaceStore.getState().activeWorkspaceId ?? null;
+        } catch { /* optional active workspace hint */ }
+      }
+      const v2Provider = providerForAccount(connection, userId, assertCurrent);
+      activeV2DriveProvider = v2Provider.getDriveProvider();
+      activeV2DriveProvider.setTransferActivityListener(handleTransferActivity);
+      activeV2DriveProvider.setRateLimitListener(handleRateLimit);
       const v2 = await runCloudSyncV2({
         accountIdentifier: connection.accountIdentifier,
-        provider: providerForAccount(connection, userId, assertCurrent),
+        provider: v2Provider,
         source: syncV2LocalSource,
         adapter: syncV2LocalAdapter,
         baselines: getV2BaselineStore(),
         conflictStore: dexieSyncV2ConflictStore,
         environment: isElectron ? 'desktop' : 'web',
         manual: isManualSync,
+        priorityWorkspaceId,
+        concurrencyController,
         preemptOnInteraction: !isManualSync,
         signal: runAbort.signal,
         onInteractionPauseChange: !isManualSync ? paused => {
@@ -934,6 +1010,7 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
             assertCurrent,
             onProgress: message => {
               assertCurrent();
+              armWatchdog('legacy-migration', 'legacy-migration');
               if (!isManualSync && isUserInteracting()) return;
               commitProgressIfChanged(set, { stage: 'preparing', completed: 0, total: 1, message });
             },
@@ -944,13 +1021,20 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
           return { workspaceId, kind: kind as SyncV2ConflictResolution['kind'], id: idParts.join(':'), choice: resolution };
         }),
         assertCurrent,
-        onProgress: message => {
+        onActivity: () => armWatchdog(),
+        onProgress: (message, details) => {
           assertCurrent();
+          armWatchdog('sync-progress', message.startsWith('Uploading') ? 'uploading' : message.startsWith('Downloading') ? 'downloading' : 'sync-step');
           if (!isManualSync && isUserInteracting()) return;
+          const stage = message.startsWith('Uploading') ? 'uploading' : message.startsWith('Downloading') ? 'downloading' : message === 'Up to date' ? 'complete' : 'preparing';
+          const total = typeof details?.total === 'number' && details.total > 0 ? details.total : 1;
+          const completed = typeof details?.completed === 'number' && details.completed >= 0
+            ? Math.min(total, details.completed)
+            : message === 'Up to date' ? total : 0;
           commitProgressIfChanged(set, {
-            stage: message.startsWith('Uploading') ? 'uploading' : message.startsWith('Downloading') ? 'downloading' : message === 'Up to date' ? 'complete' : 'preparing',
-            completed: message === 'Up to date' ? 1 : 0,
-            total: 1,
+            stage,
+            completed,
+            total,
             message,
           });
         },
@@ -1086,7 +1170,12 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
           progress: rerunPending ? { stage: 'preparing', completed: 0, total: 1, message: 'Checking cloud...' } : null,
         }));
       } finally {
-        clearTimeout(watchdog);
+        runFinished = true;
+        clearWatchdog();
+        unsubIpcActivity?.();
+        unsubIpcRateLimit?.();
+        activeV2DriveProvider?.setTransferActivityListener(undefined);
+        activeV2DriveProvider?.setRateLimitListener(undefined);
         unsubInteraction?.();
         if (!v2SyncRunner.hasPending && get().statusByProvider.googledrive === 'syncing') {
           set(state => ({

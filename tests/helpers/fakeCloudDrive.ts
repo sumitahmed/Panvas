@@ -23,7 +23,7 @@ export interface DriveRequest {
 /** File IDs are the keys: Drive deliberately permits duplicate names/parents. */
 export class FakeCloudDrive {
   files = new Map<string, FakeDriveFile>();
-  sessions = new Map<string, { id: string; name: string; parents: string[] }>();
+  sessions = new Map<string, { id: string; name: string; parents: string[]; buffer?: Uint8Array; received: number }>();
   requests: DriveRequest[] = [];
   creates: string[] = [];
   activeDownloads = 0; maxDownloads = 0;
@@ -99,7 +99,11 @@ export class FakeCloudDrive {
       return value;
     };
 
-    if (url.pathname === '/drive/v3/files/generateIds') return Response.json({ ids: [`file-${this.nextId++}`] });
+    if (url.pathname === '/drive/v3/files/generateIds') {
+      const count = Math.max(1, Math.min(1000, Number(url.searchParams.get('count') ?? 1) || 1));
+      const ids = Array.from({ length: count }, () => `file-${this.nextId++}`);
+      return Response.json({ ids });
+    }
     if (url.pathname === '/drive/v3/files' && method === 'GET') {
       const q = url.searchParams.get('q') ?? '';
       const names = [...q.matchAll(/name\s*=\s*'([^']+)'/g)].map(match => match[1]);
@@ -124,7 +128,7 @@ export class FakeCloudDrive {
       if (url.searchParams.get('uploadType') === 'resumable') {
         const metadata = JSON.parse(String(init.body)); request.name = metadata.name;
         if (this.files.has(metadata.id)) return new Response(null, { status: 409 });
-        this.sessions.set(metadata.id, metadata);
+        this.sessions.set(metadata.id, { ...metadata, received: 0 });
         return lostResponse(new Response(null, { status: 200, headers: { Location: `https://fake-drive.test/resumable/${metadata.id}` } }));
       }
       const body = Buffer.from(init.body as Uint8Array);
@@ -151,15 +155,41 @@ export class FakeCloudDrive {
       const session = this.sessions.get(fileId);
       if (!session) return new Response(null, { status: 404 });
       request.name = session.name;
-      request.uploadedBytes = (init.body as Uint8Array).byteLength;
+      const headers = new Headers(init.headers);
+      const contentRange = headers.get('Content-Range');
+      if (contentRange && /^bytes \*\/(\d+)$/i.test(contentRange)) {
+        if (this.files.has(fileId)) return Response.json(this.metadata(this.files.get(fileId)!));
+        const resHeaders = session.received > 0 ? { Range: `bytes=0-${session.received - 1}` } : undefined;
+        return new Response(null, { status: 308, headers: resHeaders });
+      }
+      const chunk = init.body ? new Uint8Array(init.body as Uint8Array) : new Uint8Array(0);
+      request.uploadedBytes = chunk.byteLength;
       this.activeUploads++; this.maxUploads = Math.max(this.maxUploads, this.activeUploads);
       try {
         await new Promise<void>(resolve => setImmediate(resolve));
+        const rangeMatch = contentRange ? /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(contentRange) : null;
+        if (rangeMatch) {
+          const start = Number(rangeMatch[1]);
+          const end = Number(rangeMatch[2]);
+          const total = Number(rangeMatch[3]);
+          if (!session.buffer || session.buffer.byteLength !== total) session.buffer = new Uint8Array(total);
+          session.buffer.set(chunk, start);
+          session.received = Math.max(session.received, end + 1);
+          if (session.received < total) {
+            return lostResponse(new Response(null, { status: 308, headers: { Range: `bytes=0-${session.received - 1}` } }));
+          }
+          let created = this.files.get(fileId);
+          if (!created) {
+            created = this.add(session.name, session.parents[0], session.buffer, fileId);
+            this.creates.push(session.name);
+          } else this.setContent(created, session.buffer);
+          return lostResponse(Response.json(this.metadata(created)));
+        }
         let created = this.files.get(fileId);
         if (!created) {
-          created = this.add(session.name, session.parents[0], init.body as Uint8Array, fileId);
+          created = this.add(session.name, session.parents[0], chunk, fileId);
           this.creates.push(session.name);
-        } else this.setContent(created, init.body as Uint8Array);
+        } else this.setContent(created, chunk);
         return lostResponse(Response.json(this.metadata(created)));
       } finally { this.activeUploads--; }
     }

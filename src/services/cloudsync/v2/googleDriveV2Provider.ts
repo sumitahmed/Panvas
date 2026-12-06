@@ -1,4 +1,4 @@
-import { GoogleDriveSyncProvider, type GoogleDriveProviderOptions } from '../googleDriveProvider.ts';
+import { GoogleDriveSyncProvider, type GoogleDriveProviderOptions, type ObjectPutOptions } from '../googleDriveProvider.ts';
 import type { SyncV2Catalog, SyncV2Manifest, SyncV2Profile, SyncV2Provider } from './types.ts';
 
 export class GoogleDriveSyncV2Provider implements SyncV2Provider {
@@ -15,7 +15,7 @@ export class GoogleDriveSyncV2Provider implements SyncV2Provider {
   readManifest(workspaceId: string) { return this.drive.readWorkspaceJson<SyncV2Manifest>(workspaceId, 'manifest.json'); }
   writeManifest(workspaceId: string, value: SyncV2Manifest, ifMatch: string | null) { return this.drive.writeWorkspaceJson(workspaceId, 'manifest.json', value, ifMatch); }
   getObject(hash: string) { return this.drive.getObject('v2', hash); }
-  putObjectIfAbsent(hash: string, bytes: Uint8Array) { return this.drive.putObjectIfAbsent('v2', { hash, bytes }); }
+  putObjectIfAbsent(hash: string, bytes: Uint8Array, options?: ObjectPutOptions) { return this.drive.putObjectIfAbsent('v2', { hash, bytes }, options); }
   getObjectMetadata(hash: string) { return this.drive.getMetadata('v2', hash); }
   getObjectMetadataBatch(hashes: readonly string[]) { return this.drive.getMetadataBatch(hashes); }
 }

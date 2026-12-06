@@ -107,6 +107,8 @@ export function presentCloudError(error: unknown, fallbackStage = 'sync'): Cloud
       message = 'The sign-in popup was blocked by an ad blocker or browser extension. Please pause AdBlock or allow popups for Panvas and try again.';
     } else if (error.diagnostic.reason === 'popup_closed_by_user') {
       message = 'Sign-in was cancelled because the popup was closed. Please try again.';
+    } else if (/storageQuotaExceeded/i.test(error.diagnostic.reason)) {
+      message = 'Your Google Drive storage is full. Free up space in Google Drive and try again.';
     }
     return { code: error.code, message, status: statusFor(error.code), diagnostic: error.diagnostic };
   }
@@ -116,12 +118,15 @@ export function presentCloudError(error: unknown, fallbackStage = 'sync'): Cloud
   const internalMessage = String(candidate?.message ?? '');
   let code: CloudErrorCode = 'sync';
   if (name === 'AuthExpiredError' || status === 401) code = 'auth-expired';
-  else if (status === 403 && /insufficientPermissions|authError|ACCESS_TOKEN_SCOPE_INSUFFICIENT/i.test(candidate?.reason ?? '')) code = 'auth-expired';
-  else if (name === 'RateLimitedError' || status === 429) code = 'rate-limited';
+  else if (status === 403 && /insufficientPermissions|authError|ACCESS_TOKEN_SCOPE_INSUFFICIENT|appNotAuthorizedToFile/i.test(candidate?.reason ?? '')) code = 'auth-expired';
+  else if (name === 'RateLimitedError' || status === 429 || (status === 403 && /rateLimitExceeded|userRateLimitExceeded/i.test(candidate?.reason ?? ''))) code = 'rate-limited';
   else if (name === 'ProviderConflictError') code = 'conflict';
   else if (name === 'TypeError' || name === 'AbortError' || name === 'GoogleDriveTimeoutError') code = 'offline';
   else if (/PANVAS_GOOGLE_CLIENT_ID|client[_ ]?id.*not configured/i.test(internalMessage)) code = 'configuration';
   else if (/client_secret|invalid_request|authorization|oauth|sign-in/i.test(internalMessage)) code = 'connection';
+  const sanitizedErrorMessage = candidate?.errorMessage
+    ? safeAtom(candidate.errorMessage, 'unknown')
+    : (internalMessage && !/couldn't sync right now/i.test(internalMessage) ? safeCloudMessage(internalMessage, '') : '');
   const diagnostic: SafeCloudDiagnostic = {
     provider: 'googledrive',
     workspaceId: candidate?.workspaceId ? safeAtom(candidate.workspaceId, 'unknown') : undefined,
@@ -134,15 +139,17 @@ export function presentCloudError(error: unknown, fallbackStage = 'sync'): Cloud
     retryable: code === 'offline' || code === 'rate-limited' || status === 408 || Boolean(status && status >= 500),
     ...(candidate?.schemaVersion !== undefined ? { schemaVersion: safeAtom(candidate.schemaVersion, 'unknown') } : {}),
     ...(candidate?.parentId === null ? { parentId: null } : candidate?.parentId ? { parentId: safeAtom(candidate.parentId, 'unknown') } : {}),
-    ...(candidate?.errorClass ? { errorClass: safeAtom(candidate.errorClass, 'unknown') } : {}),
+    ...(candidate?.errorClass ? { errorClass: safeAtom(candidate.errorClass, 'unknown') } : name !== 'Error' ? { errorClass: name } : {}),
     ...(candidate?.throwingFunction ? { throwingFunction: safeAtom(candidate.throwingFunction, 'unknown') } : {}),
-    ...(candidate?.errorMessage ? { errorMessage: safeAtom(candidate.errorMessage, 'unknown') } : {}),
+    ...(sanitizedErrorMessage ? { errorMessage: sanitizedErrorMessage } : {}),
   };
   let message = PUBLIC_MESSAGES[code];
   if (diagnostic.reason === 'popup_failed_to_open') {
     message = 'The sign-in popup was blocked by an ad blocker or browser extension. Please pause AdBlock or allow popups for Panvas and try again.';
   } else if (diagnostic.reason === 'popup_closed_by_user') {
     message = 'Sign-in was cancelled because the popup was closed. Please try again.';
+  } else if (/storageQuotaExceeded/i.test(diagnostic.reason)) {
+    message = 'Your Google Drive storage is full. Free up space in Google Drive and try again.';
   }
   return { code, message, status: statusFor(code), diagnostic };
 }
@@ -239,8 +246,7 @@ export function logCloudDiagnostic(diagnostic: SafeCloudDiagnostic): void {
   const safe = sanitizeCloudDiagnostic(diagnostic);
   const diagnosticBridge = (globalThis as typeof globalThis & { window?: { panvas?: { cloudsync?: { logDiagnostic?: (value: SafeCloudDiagnostic) => void } } } }).window?.panvas?.cloudsync?.logDiagnostic;
   if (diagnosticBridge) {
-    diagnosticBridge(safe);
-    return;
+    try { diagnosticBridge(safe); } catch { /* bridge logging is best-effort */ }
   }
   console.warn('[CloudSync diagnostic]', safe);
 }

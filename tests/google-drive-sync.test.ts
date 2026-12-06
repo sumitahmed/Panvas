@@ -55,7 +55,10 @@ function createFakeDriveTransport() {
       });
     }
 
-    if (url.pathname === '/drive/v3/files/generateIds') return Response.json({ ids: [`fake-file-${nextId++}`] });
+    if (url.pathname === '/drive/v3/files/generateIds') {
+      const count = Math.max(1, Math.min(1000, Number(url.searchParams.get('count') ?? 1) || 1));
+      return Response.json({ ids: Array.from({ length: count }, () => `fake-file-${nextId++}`) });
+    }
 
     // GET /files?q=...
     if (url.pathname === '/drive/v3/files' && method === 'GET') {
@@ -178,9 +181,25 @@ function createFakeDriveTransport() {
       const file = files.get(id);
       if (!file) return new Response('Not Found', { status: 404 });
 
-      const content = init?.body as Uint8Array;
-      file.content = content;
-      file.size = content.byteLength;
+      const headers = new Headers(init?.headers);
+      const contentRange = headers.get('Content-Range');
+      const chunk = init?.body ? new Uint8Array(init.body as Uint8Array) : new Uint8Array(0);
+      const rangeMatch = contentRange ? /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(contentRange) : null;
+      if (rangeMatch) {
+        const start = Number(rangeMatch[1]);
+        const end = Number(rangeMatch[2]);
+        const total = Number(rangeMatch[3]);
+        if (!file.content || file.content.byteLength !== total) file.content = new Uint8Array(total);
+        file.content.set(chunk, start);
+        file.size = Math.max(file.size ?? 0, end + 1);
+        if (end + 1 < total) {
+          return new Response(null, { status: 308, headers: { Range: `bytes=0-${end}` } });
+        }
+        file.size = total;
+      } else {
+        file.content = chunk;
+        file.size = chunk.byteLength;
+      }
       file.md5Checksum = `hash-${id}`;
       file.version = '1';
       file.modifiedTime = new Date().toISOString();
@@ -294,7 +313,7 @@ test('V2 large upload verifies metadata when resumable response omits size', asy
   const fake = createFakeDriveTransport();
   const provider = new GoogleDriveSyncProvider({ tokenProvider: async () => 'test-token', fetchFn: async (url, init) => {
     const response = await fake.fetchFn(url, init);
-    if (init?.method === 'PUT') {
+    if (init?.method === 'PUT' && response.status === 200) {
       const file = await response.json();
       return Response.json({ id: file.id, name: file.name });
     }

@@ -146,7 +146,7 @@ export interface PanvasDomainAPI {
       readManifest: (workspaceId: string) => Promise<CloudDriveResult<import('@/services/cloudsync/types').RemoteManifestRead>>;
       writeManifest: (workspaceId: string, manifest: import('@/services/cloudsync/types').SyncManifestV1, ifMatch: string | null) => Promise<CloudDriveResult<{ etag: string }>>;
       getObject: (workspaceId: string, hash: string) => Promise<CloudDriveResult<Uint8Array>>;
-      putObjectIfAbsent: (workspaceId: string, upload: import('@/services/cloudsync/types').ObjectUpload) => Promise<CloudDriveResult<import('@/services/cloudsync/types').ObjectPutResult>>;
+      putObjectIfAbsent: (workspaceId: string, upload: import('@/services/cloudsync/types').ObjectUpload, options?: { skipExistenceCheck?: boolean }) => Promise<CloudDriveResult<import('@/services/cloudsync/types').ObjectPutResult>>;
       deleteObject: (workspaceId: string, hash: string) => Promise<CloudDriveResult<boolean>>;
       moveObject: (workspaceId: string, fromHash: string, toHash: string) => Promise<CloudDriveResult<boolean>>;
       getMetadata: (workspaceId: string, hash: string) => Promise<CloudDriveResult<{ size: number } | null>>;
@@ -158,7 +158,7 @@ export interface PanvasDomainAPI {
       readWorkspaceJson: <T>(workspaceId: string, name: string) => Promise<CloudDriveResult<{ value: T | null; etag: string | null }>>;
       writeWorkspaceJson: (workspaceId: string, name: string, value: unknown, ifMatch: string | null) => Promise<CloudDriveResult<{ etag: string }>>;
       getObject: (workspaceId: string, hash: string) => Promise<CloudDriveResult<Uint8Array>>;
-      putObjectIfAbsent: (workspaceId: string, upload: import('@/services/cloudsync/types').ObjectUpload) => Promise<CloudDriveResult<import('@/services/cloudsync/types').ObjectPutResult>>;
+      putObjectIfAbsent: (workspaceId: string, upload: import('@/services/cloudsync/types').ObjectUpload, options?: { skipExistenceCheck?: boolean }) => Promise<CloudDriveResult<import('@/services/cloudsync/types').ObjectPutResult>>;
       getMetadata: (workspaceId: string, hash: string) => Promise<CloudDriveResult<{ size: number } | null>>;
     };
     applyRemoteRecord: (workspaceId: string, record: { kind: import('@/services/cloudsync/types').SyncEntityKind; id: string; parentId?: string | null; payload: unknown; tombstone: boolean }) => Promise<boolean>;
@@ -169,6 +169,8 @@ export interface PanvasDomainAPI {
     getWorkspaceEntityStats?: (workspaceId: string) => Promise<Record<string, { mtimeMs: number; size: number }>>;
     statBinaryAssets?: (refs: Array<{ kind: 'pdf' | 'image' | 'audio'; id: string }>) => Promise<Record<string, { mtimeMs: number; size: number }>>;
     logDiagnostic: (diagnostic: import('@/services/cloudsync/types').SafeCloudDiagnostic) => void;
+    onTransferActivity?: (listener: (event: import('@/services/cloudsync/googleDriveProvider').DriveTransferActivity) => void) => () => void;
+    onRateLimit?: (listener: () => void) => () => void;
   };
   mathOcr?: {
     getStatus: () => Promise<{

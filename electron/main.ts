@@ -6,7 +6,6 @@ import { isAudioOnlyMediaCheck, isAudioOnlyMediaRequest, isTrustedRendererUrl } 
 import { registerDomainHandlers } from './ipc/domain-handlers.js';
 import { registerKnowledgeHandlers } from './ipc/knowledge-handlers.js';
 import { registerRecognitionHandlers } from './ipc/recognition-handlers.js';
-import { registerCloudSyncHandlers } from './ipc/cloudsync-handlers.js';
 import { registerCloudSyncDiagnosticHandler } from './ipc/cloudsync-diagnostic-handler.js';
 import { writeQueue } from './ipc/write-queue.js';
 import { GracefulShutdownController } from './graceful-shutdown.js';
@@ -259,7 +258,6 @@ if (!gotSingleInstanceLock) {
     registerDomainHandlers();
     registerKnowledgeHandlers();
     registerRecognitionHandlers();
-    registerCloudSyncHandlers(ipcMain);
     registerCloudSyncDiagnosticHandler(ipcMain);
     ipcMain.handle('mathOcr:getStatus', (e) => loadMathOcr().then(m => m.handleMathOcrGetStatus(e)));
     ipcMain.handle('mathOcr:downloadModel', (e) => loadMathOcr().then(m => m.handleMathOcrDownloadModel(e)));
@@ -279,6 +277,9 @@ if (!gotSingleInstanceLock) {
     void loadDiscordRpc().then(m => m.initDiscordRpc({
       debugLogs: !app.isPackaged,
     }));
-    createWindow();
+    void import('./ipc/cloudsync-handlers.js').then(({ registerCloudSyncHandlers }) => {
+      registerCloudSyncHandlers(ipcMain);
+      createWindow();
+    });
   });
 }

@@ -133,7 +133,7 @@ export interface SyncV2Provider {
   readManifest(workspaceId: string): Promise<SyncV2RemoteRead<SyncV2Manifest>>;
   writeManifest(workspaceId: string, manifest: SyncV2Manifest, ifMatch: string | null): Promise<{ etag: string }>;
   getObject(hash: string): Promise<Uint8Array>;
-  putObjectIfAbsent(hash: string, bytes: Uint8Array): Promise<'uploaded' | 'present'>;
+  putObjectIfAbsent(hash: string, bytes: Uint8Array, options?: { skipExistenceCheck?: boolean }): Promise<'uploaded' | 'present'>;
   getObjectMetadata(hash: string): Promise<{ size: number } | null>;
   /** Fresh, positive object proofs for the hashes in this cycle, never a durable absence cache. */
   getObjectMetadataBatch?(hashes: readonly string[]): Promise<Array<{ hash: string; size: number }>>;

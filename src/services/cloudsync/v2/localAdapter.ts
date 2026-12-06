@@ -1,4 +1,5 @@
 import { defaultRemoteRecordLocalAdapter } from '../applyRemoteChanges.ts';
+import { applyBrowserWorkspaceBatch } from '../browserApply.ts';
 import { LocalSyncPayloadSource } from '../payloadSource.ts';
 import { db } from '../../../database/schema.ts';
 import { sha256Bytes } from '../hash.ts';
@@ -130,21 +131,26 @@ export const syncV2LocalAdapter: SyncV2LocalAdapter = {
             await syncV2LocalAdapter.applyRecord({ workspaceId, ...download, allowStaleOwnershipRepair });
           }
         } else {
-          for (const download of downloads) {
-            assertCurrent();
-            try {
-              await syncV2LocalAdapter.applyRecord({ workspaceId, ...download, allowStaleOwnershipRepair });
-            } catch (error) {
-              // A record whose canonical parent cannot be resolved (a deleted
-              // page's surviving content, for example) must not roll back the
-              // whole workspace import: skip it, report it upward, and let the
-              // engine preserve its bytes for recovery. Genuinely dangerous
-              // failures keep aborting the transaction.
-              const reason = error instanceof CloudOperationError ? error.diagnostic.reason : (error as { name?: string })?.name;
-              if (reason !== 'parent-unavailable' && reason !== 'workspace-unavailable') throw error;
-              skipped.push({ kind: download.record.kind, id: download.record.id });
-              traceSyncStage('adapter', 'record-skipped', { workspace: anonymizeWorkspaceId(workspaceId), entityKind: download.record.kind, reason });
-            }
+          const batchResult = await applyBrowserWorkspaceBatch(
+            workspaceId,
+            downloads.map(download => ({
+              pointer: {
+                kind: download.record.kind,
+                id: download.record.id,
+                parentId: download.record.parentId,
+                revision: 1,
+                baseRevision: null,
+                contentHash: download.record.hash ?? 'tombstone',
+                tombstone: download.record.tombstone,
+                encoding: download.record.encoding,
+              },
+              bytes: download.bytes,
+            })),
+            { allowStaleOwnershipRepair, schemaVersion: 2, assertCurrent },
+          );
+          for (const item of batchResult.skipped) {
+            skipped.push(item);
+            traceSyncStage('adapter', 'record-skipped', { workspace: anonymizeWorkspaceId(workspaceId), entityKind: item.kind, reason: 'parent-unavailable' });
           }
         }
         assertCurrent();

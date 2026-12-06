@@ -140,7 +140,7 @@ contextBridge.exposeInMainWorld('panvas', {
       readWorkspaceJson: (workspaceId: string, name: string) => ipcRenderer.invoke('cloudsync:driveV2:readWorkspaceJson', workspaceId, name),
       writeWorkspaceJson: (workspaceId: string, name: string, value: unknown, ifMatch: string | null) => ipcRenderer.invoke('cloudsync:driveV2:writeWorkspaceJson', workspaceId, name, value, ifMatch),
       getObject: (_workspaceId: string, hash: string) => ipcRenderer.invoke('cloudsync:driveV2:getObject', hash),
-      putObjectIfAbsent: (_workspaceId: string, upload: import('../src/services/cloudsync/types').ObjectUpload) => ipcRenderer.invoke('cloudsync:driveV2:putObjectIfAbsent', upload),
+      putObjectIfAbsent: (_workspaceId: string, upload: import('../src/services/cloudsync/types').ObjectUpload, options?: { skipExistenceCheck?: boolean }) => ipcRenderer.invoke('cloudsync:driveV2:putObjectIfAbsent', upload, options),
       getMetadata: (_workspaceId: string, hash: string) => ipcRenderer.invoke('cloudsync:driveV2:getMetadata', hash),
       getMetadataBatch: (hashes: readonly string[]) => ipcRenderer.invoke('cloudsync:driveV2:getMetadataBatch', hashes),
     },
@@ -152,6 +152,16 @@ contextBridge.exposeInMainWorld('panvas', {
     getWorkspaceEntityStats: (workspaceId: string) => ipcRenderer.invoke('cloudsync:getWorkspaceEntityStats', workspaceId) as Promise<Record<string, { mtimeMs: number; size: number }>>,
     statBinaryAssets: (refs: Array<{ kind: 'pdf' | 'image' | 'audio'; id: string }>) => ipcRenderer.invoke('cloudsync:statBinaryAssets', refs) as Promise<Record<string, { mtimeMs: number; size: number }>>,
     logDiagnostic: (diagnostic: import('../src/services/cloudsync/types').SafeCloudDiagnostic) => ipcRenderer.send('cloudsync:diagnostic', diagnostic),
+    onTransferActivity: (listener: (event: import('../src/services/cloudsync/googleDriveProvider').DriveTransferActivity) => void) => {
+      const wrapped = (_event: unknown, payload: any) => listener(payload);
+      ipcRenderer.on('cloudsync:transferActivity', wrapped);
+      return () => { ipcRenderer.removeListener('cloudsync:transferActivity', wrapped); };
+    },
+    onRateLimit: (listener: () => void) => {
+      const wrapped = () => listener();
+      ipcRenderer.on('cloudsync:rateLimit', wrapped);
+      return () => { ipcRenderer.removeListener('cloudsync:rateLimit', wrapped); };
+    },
   },
   mathOcr: {
     getStatus: () => ipcRenderer.invoke('mathOcr:getStatus'),

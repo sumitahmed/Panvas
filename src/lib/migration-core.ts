@@ -141,8 +141,10 @@ function requireRelationships(bundle: WorkspaceMigrationBundle): void {
 }
 
 export async function buildWorkspaceMigrationBundles(source: MigrationSource): Promise<WorkspaceMigrationBundle[]> {
-  const [workspaces, folders, canvasFiles, canvasData, customBlocks, notebooks, notebookSections, notebookPages, pageContents, pageDrawings, pdfFiles, imageFiles] = await Promise.all([
-    source.workspaces.toArray(), source.folders.toArray(), source.canvasFiles.toArray(), source.canvasData.toArray(), source.customBlocks.toArray(),
+  const workspaces = await source.workspaces.toArray();
+  if (workspaces.length === 0) return [];
+  const [folders, canvasFiles, canvasData, customBlocks, notebooks, notebookSections, notebookPages, pageContents, pageDrawings, pdfFiles, imageFiles] = await Promise.all([
+    source.folders.toArray(), source.canvasFiles.toArray(), source.canvasData.toArray(), source.customBlocks.toArray(),
     source.notebooks.toArray(), source.notebookSections.toArray(), source.notebookPages.toArray(), source.notebookPageContents.toArray(),
     source.notebookPageDrawings.toArray(), source.pdfFiles.toArray(), source.imageFiles.toArray(),
   ]);

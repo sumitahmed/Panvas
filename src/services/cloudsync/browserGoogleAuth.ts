@@ -208,17 +208,26 @@ export async function getBrowserGoogleToken(): Promise<string | null> {
 
 /** Re-authorize an access token after Drive rejects it. GIS browser tokens
  * remain memory-only, and the established account must not change silently. */
-export async function refreshBrowserGoogleToken(): Promise<string | null> {
+export function refreshBrowserGoogleToken(options?: { propagateErrors?: boolean }): Promise<string | null> {
   const previous = getBrowserGoogleConnection();
   const clientId = webClientId();
-  if (!previous || !clientId) return null;
-  try {
-    await preloadGis();
-    const tokenResponse = await requestBrowserGoogleAccessToken(clientId);
+  if (!previous || !clientId) return Promise.resolve(null);
+  // Initiate GIS synchronously when already loaded so manual Sync now keeps
+  // browser transient user activation and avoids popup blocking.
+  const oauth2 = (globalThis as any).google?.accounts?.oauth2;
+  const tokenPromise = oauth2
+    ? requestBrowserGoogleAccessToken(clientId, oauth2)
+    : preloadGis().then(() => requestBrowserGoogleAccessToken(clientId));
+  return tokenPromise.then(async tokenResponse => {
     const account = await fetchAccount(tokenResponse.access_token);
     const sameAccount = account.id === previous.accountIdentifier
       || Boolean(previous.email && account.email && previous.email.toLowerCase() === account.email.toLowerCase());
-    if (!sameAccount) return null;
+    if (!sameAccount) {
+      if (options?.propagateErrors) {
+        throw new CloudOperationError('auth-expired', { stage: 'gis_token', reason: 'account_mismatch', retryable: false });
+      }
+      return null;
+    }
     const connection: ProviderConnectionInfo = {
       ...previous,
       accountIdentifier: account.id,
@@ -238,9 +247,10 @@ export async function refreshBrowserGoogleToken(): Promise<string | null> {
       // Local storage unavailable
     }
     return current.accessToken;
-  } catch {
+  }).catch(error => {
+    if (options?.propagateErrors && error instanceof CloudOperationError) throw error;
     return null;
-  }
+  });
 }
 
 export function getBrowserGoogleConnection(): ProviderConnectionInfo | null {

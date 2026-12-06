@@ -70,14 +70,24 @@ async function readTableSliced<T>(
   table: Table<T, any>,
   slicer?: SyncTimeSlicer,
 ): Promise<T[]> {
+  return readTableProjectedSliced(table, row => row, slicer);
+}
+
+/** Stream rows one key at a time and immediately project metadata so large
+ *  legacy binary blobs (ArrayBuffers) are never retained concurrently in RAM. */
+async function readTableProjectedSliced<T, R>(
+  table: Table<T, any>,
+  project: (row: T) => R,
+  slicer?: SyncTimeSlicer,
+): Promise<R[]> {
   if (slicer) await slicer.checkpoint();
   const keys = await table.toCollection().primaryKeys();
-  const out: T[] = [];
+  const out: R[] = [];
   for (let i = 0; i < keys.length; i += 1) {
     if (slicer) await slicer.checkpoint();
     else await yieldToMainThread();
     const row = await table.get(keys[i]);
-    if (row !== undefined) out.push(row);
+    if (row !== undefined) out.push(project(row));
   }
   return out;
 }
@@ -244,6 +254,7 @@ export class LocalSyncPayloadSource implements SyncPayloadSource {
   private readonly usesDefaultSnapshotReader: boolean;
   private browserSnapshot: Promise<BrowserSyncSnapshot> | null = null;
   private electronIdbAssetsPromise: Promise<{ pdfs: any[]; media: any[] }> | null = null;
+  private electronIdbAssetsCache: { pdfCount: number; mediaCount: number; pdfs: any[]; media: any[] } | null = null;
   private readonly electronEntityCache = new Map<string, { mtimeMs: number; size: number; entries: CachedElectronEntityMeta[]; assetRefs: AssetReference[] }>();
   private readonly electronAssetDigestCache = new Map<string, { mtimeMs: number; size: number; hash: string }>();
   private cycleActive = false;
@@ -255,6 +266,7 @@ export class LocalSyncPayloadSource implements SyncPayloadSource {
       this.scanned.clear();
       this.browserSnapshot = null;
       this.electronIdbAssetsPromise = null;
+      this.electronIdbAssetsCache = null;
       this.electronEntityCache.clear();
       this.electronAssetDigestCache.clear();
       this.cacheUserId = userId;
@@ -276,17 +288,33 @@ export class LocalSyncPayloadSource implements SyncPayloadSource {
   private getElectronIdbAssets(slicer?: SyncTimeSlicer): Promise<{ pdfs: any[]; media: any[] }> {
     const read = async () => {
       // Canonical Electron binaries live on disk. Check counts before touching
-      // IDB rows, and retain only lightweight metadata (never raw binary blobs).
+      // IDB rows, reuse lightweight metadata across cycles when legacy IDB
+      // counts are unchanged, and project each row immediately so multi-hundred-MB
+      // legacy ArrayBuffers are never retained concurrently in renderer RAM.
       const [pdfCount, mediaCount] = await Promise.all([
         db.pdfFiles.count().catch(() => 0),
         db.imageFiles.count().catch(() => 0),
       ]);
+      if (this.electronIdbAssetsCache
+        && this.electronIdbAssetsCache.pdfCount === pdfCount
+        && this.electronIdbAssetsCache.mediaCount === mediaCount) {
+        return { pdfs: this.electronIdbAssetsCache.pdfs, media: this.electronIdbAssetsCache.media };
+      }
       const pdfs = pdfCount > 0
-        ? (await readTableSliced(db.pdfFiles, slicer)).map(({ id, canvasFileId, fileName, createdAt, userId }: any) => ({ id, canvasFileId, fileName, createdAt, userId }))
+        ? await readTableProjectedSliced(
+          db.pdfFiles,
+          ({ id, canvasFileId, fileName, createdAt, userId }: any) => ({ id, canvasFileId, fileName, createdAt, userId }),
+          slicer,
+        )
         : [];
       const media = mediaCount > 0
-        ? (await readTableSliced(db.imageFiles, slicer)).map(({ id, canvasFileId, fileName, mimeType, createdAt, userId }: any) => ({ id, canvasFileId, fileName, mimeType, createdAt, userId }))
+        ? await readTableProjectedSliced(
+          db.imageFiles,
+          ({ id, canvasFileId, fileName, mimeType, createdAt, userId }: any) => ({ id, canvasFileId, fileName, mimeType, createdAt, userId }),
+          slicer,
+        )
         : [];
+      this.electronIdbAssetsCache = { pdfCount, mediaCount, pdfs, media };
       return { pdfs, media };
     };
     if (this.cycleActive) {

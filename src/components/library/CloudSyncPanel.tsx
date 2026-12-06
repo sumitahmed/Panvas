@@ -6,6 +6,8 @@ import { useUIStore } from '@/stores/uiStore';
 import type { CloudSyncStatus } from '@/services/cloudsync/types';
 import { isBrowserGoogleConfigured } from '@/services/cloudsync/browserGoogleAuth';
 import { logCloudDiagnostic, presentCloudError } from '@/services/cloudsync/errors';
+import { isCloudSyncFailureStatus } from '@/services/cloudsync/errorSummary';
+import { CloudSyncErrorDetails } from './CloudSyncErrorDetails';
 import { CLOUD_SYNC_V2_ENABLED } from '@/config/features';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import type { SyncV2ConflictChoice } from '@/services/cloudsync/v2/types';
@@ -129,6 +131,7 @@ export function CloudSyncPanel() {
   const browserConfigured = isElectron || isBrowserGoogleConfigured();
   const hasRecoveryOnly = gdStatus === 'synced-review' && workspaceRecoveryIssues.length > 0 && reviewItems.length === 0;
   const publicStatusLabel = hasRecoveryOnly ? 'Synced — some older data was preserved' : STATUS_LABELS[gdStatus];
+  const isFailureStatus = isCloudSyncFailureStatus(gdStatus);
 
   useEffect(() => {
     if (gdStatus === 'synced-review' || gdStatus === 'conflict') {
@@ -366,7 +369,8 @@ export function CloudSyncPanel() {
               {progress.total > 1 && <div className="h-1 overflow-hidden rounded bg-panvas-bg-secondary"><div className="h-full bg-panvas-accent-blue transition-[width]" style={{ width: `${Math.min(100, progress.completed / progress.total * 100)}%` }} /></div>}
             </div>
           )}
-          {lastError && workspaceRecoveryIssues.length === 0 && !hasConcurrentConflict && gdStatus !== 'account-migration-required' && gdStatus !== 'synced-review' && !(gdStatus === 'conflict' && reviewItems.length > 0) && <p className="mx-5 mb-5 text-xs leading-5 text-panvas-accent-rose">{lastError}</p>}
+          {lastError && (isFailureStatus || workspaceRecoveryIssues.length === 0) && !hasConcurrentConflict && gdStatus !== 'account-migration-required' && gdStatus !== 'synced-review' && !(gdStatus === 'conflict' && reviewItems.length > 0) && <p className="mx-5 mb-3 text-xs leading-5 text-panvas-accent-rose">{lastError}</p>}
+          {gdConnected && isFailureStatus && <CloudSyncErrorDetails status={gdStatus} />}
           {hasRecoveryOnly && (
             <p className="mx-5 mb-5 text-2xs leading-5 text-panvas-text-tertiary">
               Older sync data was preserved for recovery and does not affect your current workspaces.

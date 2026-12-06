@@ -28,6 +28,18 @@ export class GoogleDriveApiError extends Error {
 
 type DriveFile = { id: string; name: string; size?: string; md5Checksum?: string; version?: string; modifiedTime?: string; mimeType?: string };
 
+export interface DriveTransferActivity {
+  op: string;
+  bytesDone?: number;
+  bytesTotal?: number;
+  detail?: string;
+}
+
+export interface ObjectPutOptions {
+  /** Set only when the caller just verified absence via getMetadataBatch in this cycle. */
+  skipExistenceCheck?: boolean;
+}
+
 export interface GoogleDriveProviderOptions {
   tokenProvider?: () => Promise<string | null>;
   tokenRefresher?: () => Promise<string | null>;
@@ -44,14 +56,40 @@ export interface GoogleDriveProviderOptions {
   assertCurrent?: () => void;
   storageSpace?: 'appDataFolder' | 'drive';
   rootFolderId?: string;
+  onTransferActivity?: (event: DriveTransferActivity) => void;
+  onRateLimit?: () => void;
 }
 
 const DEFAULT_API_BASE = 'https://www.googleapis.com/drive/v3';
 const DEFAULT_UPLOAD_BASE = 'https://www.googleapis.com/upload/drive/v3';
-const LARGE_OBJECT_BYTES = 5 * 1024 * 1024;
+export const LARGE_OBJECT_BYTES = 2 * 1024 * 1024;
+export const RESUMABLE_CHUNK_GRANULARITY = 256 * 1024;
+export const DEFAULT_RESUMABLE_CHUNK_BYTES = 2 * 1024 * 1024; // 8 * 256 KiB
+export const SLOW_RESUMABLE_CHUNK_BYTES = 1 * 1024 * 1024;    // 4 * 256 KiB
+const SLOW_CHUNK_THRESHOLD_MS = 25_000;
+const METADATA_BATCH_SIZE = 75;
+const GENERATED_ID_BATCH_SIZE = 100;
 const MAX_OBJECT_FILES_CACHE = 2000;
+const OBJECT_METADATA_FRESH_MS = 60_000;
 const EMPTY_METRICS = (): ProviderRequestMetrics => ({ requests: 0, retries: 0, backoffMs: 0, timeouts: 0 });
 const escapeQuery = (value: string) => value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+const isNodeRuntime = () => typeof window === 'undefined';
+
+function formatMbPair(doneBytes: number, totalBytes: number): string {
+  const fmt = (bytes: number) => {
+    const mb = bytes / (1024 * 1024);
+    return mb >= 10 ? String(Math.round(mb)) : mb.toFixed(1);
+  };
+  return `${fmt(doneBytes)}/${fmt(totalBytes)} MB`;
+}
+
+function parseResumableRangeEnd(rangeHeader: string | null): number | null {
+  if (!rangeHeader) return null;
+  const match = /bytes=\d+-(\d+)/i.exec(rangeHeader);
+  if (!match) return null;
+  const end = Number(match[1]);
+  return Number.isSafeInteger(end) && end >= 0 ? end : null;
+}
 
 export class GoogleDriveSyncProvider implements CloudSyncProvider {
   readonly id = 'googledrive' as const;
@@ -78,6 +116,7 @@ export class GoogleDriveSyncProvider implements CloudSyncProvider {
   private manifestFiles = new Map<string, DriveFile>();
   private missingManifests = new Set<string>();
   private objectFiles = new Map<string, DriveFile>();
+  private objectFilesFreshAt = new Map<string, number>();
   private objectIndexPromise: Promise<void> | null = null;
   private objectIndexLoaded = false;
   private rootJsonFiles = new Map<string, DriveFile>();
@@ -87,8 +126,12 @@ export class GoogleDriveSyncProvider implements CloudSyncProvider {
   private rootPromise: Promise<string> | null = null;
   private folderPromises = new Map<string, Promise<string>>();
   private creationIds = new Map<string, Promise<string>>();
+  private generatedIdPool: string[] = [];
+  private generatedIdPoolPromise: Promise<void> | null = null;
   private objectUploads = new Map<string, Promise<ObjectPutResult>>();
   private smallObjectReads = new Map<string, { signature: string; bytes: Uint8Array }>();
+  private transferActivityListener?: (event: DriveTransferActivity) => void;
+  private rateLimitListener?: () => void;
 
   constructor(options: GoogleDriveProviderOptions = {}) {
     this.tokenProvider = options.tokenProvider ?? (async () => {
@@ -113,6 +156,26 @@ export class GoogleDriveSyncProvider implements CloudSyncProvider {
     this.assertCurrent = options.assertCurrent ?? (() => {});
     this.storageSpace = options.storageSpace ?? 'drive';
     this.optionsRootFolderId = options.rootFolderId ?? null;
+    this.transferActivityListener = options.onTransferActivity;
+    this.rateLimitListener = options.onRateLimit;
+  }
+
+  setTransferActivityListener(listener?: (event: DriveTransferActivity) => void): void {
+    this.transferActivityListener = listener;
+  }
+
+  setRateLimitListener(listener?: () => void): void {
+    this.rateLimitListener = listener;
+  }
+
+  private emitActivity(event: DriveTransferActivity): void {
+    try { this.transferActivityListener?.(event); } catch { /* listener errors must not abort transfer */ }
+  }
+
+  private gzipHeaders(token: string): Record<string, string> {
+    return isNodeRuntime()
+      ? { Authorization: `Bearer ${token}`, 'Accept-Encoding': 'gzip' }
+      : { Authorization: `Bearer ${token}` };
   }
 
   resetRequestMetrics(): void { this.metrics = EMPTY_METRICS(); }
@@ -300,7 +363,15 @@ export class GoogleDriveSyncProvider implements CloudSyncProvider {
     const electronDrive = this.electronDrive();
     if (electronDrive) return this.unwrapElectronDrive(electronDrive.getObject(_workspaceId, hash));
     await this.ensureAppRoot();
-    const objectFile = await this.resolveObjectFile(hash);
+    // V2 prepareObjects() populates fresh object metadata via getMetadataBatch()
+    // immediately before downloads. Reuse that verified DriveFile ID directly
+    // instead of paying a second metadata HTTP round-trip per object, and fall
+    // back to full re-validation if Drive returns 404.
+    const freshAt = this.objectFilesFreshAt.get(hash) ?? 0;
+    const useFreshCached = this.remoteNamespace === 'sync-v2'
+      && this.objectFiles.has(hash)
+      && (Date.now() - freshAt) < OBJECT_METADATA_FRESH_MS;
+    let objectFile = await this.resolveObjectFile(hash, !useFreshCached);
     if (!objectFile) throw new CloudOperationError('sync', { stage: 'object-download', reason: 'remote-object-missing', operation: 'download', retryable: false });
     // Fresh Drive metadata guards reuse of immutable bytes. A changed checksum,
     // version, size or ID forces a download; mutable JSON is never cached here.
@@ -308,9 +379,19 @@ export class GoogleDriveSyncProvider implements CloudSyncProvider {
     const cached = this.smallObjectReads.get(hash);
     if (cached?.signature === signature && (objectFile.md5Checksum || objectFile.version)) return cached.bytes.slice();
     const token = await this.getValidToken();
-    const response = await this.request(`Object download for "${hash}"`, `${this.apiBaseUrl}/files/${objectFile.id}?alt=media`, { headers: { Authorization: `Bearer ${token}` } }, this.uploadTimeoutMs);
+    this.emitActivity({ op: 'getObject', detail: 'getObject' });
+    let response = await this.request(`Object download for "${hash}"`, `${this.apiBaseUrl}/files/${objectFile.id}?alt=media`, { headers: this.gzipHeaders(token) }, this.uploadTimeoutMs);
+    if (response.status === 404 && useFreshCached) {
+      this.objectFiles.delete(hash);
+      this.objectFilesFreshAt.delete(hash);
+      objectFile = await this.resolveObjectFile(hash, true);
+      if (!objectFile) throw new CloudOperationError('sync', { stage: 'object-download', reason: 'remote-object-missing', operation: 'download', retryable: false });
+      const retryToken = await this.getValidToken();
+      response = await this.request(`Object download for "${hash}"`, `${this.apiBaseUrl}/files/${objectFile.id}?alt=media`, { headers: this.gzipHeaders(retryToken) }, this.uploadTimeoutMs);
+    }
     if (!response.ok) await this.handleHttpError(response, `Object download for "${hash}"`);
     const bytes = new Uint8Array(await response.arrayBuffer());
+    this.emitActivity({ op: 'getObject-done', bytesDone: bytes.byteLength, bytesTotal: bytes.byteLength, detail: 'getObject' });
     if (bytes.byteLength <= 64 * 1024 && (objectFile.md5Checksum || objectFile.version)) {
       this.smallObjectReads.delete(hash);
       if (this.smallObjectReads.size >= 32) this.smallObjectReads.delete(this.smallObjectReads.keys().next().value!);
@@ -319,12 +400,12 @@ export class GoogleDriveSyncProvider implements CloudSyncProvider {
     return bytes;
   }
 
-  async putObjectIfAbsent(workspaceId: string, upload: ObjectUpload): Promise<ObjectPutResult> {
+  async putObjectIfAbsent(workspaceId: string, upload: ObjectUpload, options?: ObjectPutOptions): Promise<ObjectPutResult> {
     this.assertCurrent();
     this.smallObjectReads.delete(upload.hash);
     let pending = this.objectUploads.get(upload.hash);
     if (!pending) {
-      pending = this.putObject(workspaceId, upload).finally(() => {
+      pending = this.putObject(workspaceId, upload, options).finally(() => {
         if (this.objectUploads.get(upload.hash) === pending) this.objectUploads.delete(upload.hash);
       });
       this.objectUploads.set(upload.hash, pending);
@@ -332,17 +413,29 @@ export class GoogleDriveSyncProvider implements CloudSyncProvider {
     return pending;
   }
 
-  private async putObject(workspaceId: string, upload: ObjectUpload): Promise<ObjectPutResult> {
-    const electronDrive = this.electronDrive();
-    if (electronDrive) return this.unwrapElectronDrive(electronDrive.putObjectIfAbsent(workspaceId, upload));
+  private async putObject(workspaceId: string, upload: ObjectUpload, options?: ObjectPutOptions): Promise<ObjectPutResult> {
+    const electronDrive = this.electronDrive() as any;
+    if (electronDrive) {
+      return this.unwrapElectronDrive(
+        this.remoteNamespace === 'sync-v2'
+          ? electronDrive.putObjectIfAbsent(workspaceId, upload, options)
+          : electronDrive.putObjectIfAbsent(workspaceId, upload),
+      );
+    }
     await this.ensureAppRoot();
-    // V2 retains positive file IDs, never a durable absence proof. Another
-    // device may have uploaded this hash since our last index/search.
+    // V2 retains positive file IDs, never a durable absence proof. When the
+    // caller just ran getMetadataBatch for this upload batch, skip the
+    // redundant per-file files.list lookup and rely on cached positive IDs
+    // plus idempotent 409 Conflict handling on creation.
     if (this.remoteNamespace === 'sync-v2') {
-      let existing = await this.resolveObjectFile(upload.hash);
+      const cached = this.objectFiles.get(upload.hash);
+      const cachedFresh = cached && (Date.now() - (this.objectFilesFreshAt.get(upload.hash) ?? 0)) < OBJECT_METADATA_FRESH_MS;
+      let existing: DriveFile | null = options?.skipExistenceCheck
+        ? (cachedFresh ? cached : null)
+        : await this.resolveObjectFile(upload.hash);
       if (existing && Number(existing.size) !== upload.bytes.byteLength) {
         const matching = await this.findFile(upload.hash, this.objectsFolderId!, true, upload.bytes.byteLength);
-        if (matching) { existing = matching; this.objectFiles.set(upload.hash, matching); }
+        if (matching) { existing = matching; this.rememberObjectFile(upload.hash, matching); }
       }
       if (existing && Number(existing.size) === upload.bytes.byteLength) return 'present';
       if (existing) throw new CloudOperationError('sync', { stage: 'object-upload', reason: 'existing-object-size-mismatch', operation: 'verify-object', retryable: false });
@@ -351,31 +444,193 @@ export class GoogleDriveSyncProvider implements CloudSyncProvider {
       const existing = this.objectFiles.get(upload.hash);
       if (existing) return 'present';
     }
-    if (upload.bytes.byteLength >= LARGE_OBJECT_BYTES) await this.uploadLargeObject(workspaceId, upload);
+    if (upload.bytes.byteLength > LARGE_OBJECT_BYTES) await this.uploadLargeObject(workspaceId, upload);
     else {
+      this.emitActivity({ op: 'putObject-multipart', bytesDone: 0, bytesTotal: upload.bytes.byteLength, detail: 'putObject-multipart' });
       const token = await this.getValidToken();
-      const created = await this.createFileMultipart({ name: upload.hash, parentFolderId: this.objectsFolderId!, mimeType: 'application/octet-stream', content: upload.bytes, token });
-      this.objectFiles.set(upload.hash, { ...created, name: upload.hash });
+      const created = await this.createFileMultipart({
+        name: upload.hash,
+        parentFolderId: this.objectsFolderId!,
+        mimeType: 'application/octet-stream',
+        content: upload.bytes,
+        token,
+        fields: this.remoteNamespace === 'sync-v2' ? 'id,size' : 'id,name,size,md5Checksum,version,modifiedTime',
+      });
+      this.rememberObjectFile(upload.hash, { ...created, name: upload.hash });
+      this.emitActivity({ op: 'putObject-multipart-done', bytesDone: upload.bytes.byteLength, bytesTotal: upload.bytes.byteLength, detail: 'putObject-multipart' });
     }
     return 'uploaded';
   }
 
   async uploadLargeObject(_workspaceId: string, upload: ObjectUpload): Promise<void> {
     await this.ensureAppRoot();
-    const token = await this.getValidToken();
-    const id = await this.creationId(upload.hash, this.objectsFolderId!);
-    const initResponse = await this.request(`Initiating resumable upload for "${upload.hash}"`, `${this.uploadBaseUrl}/files?uploadType=resumable&fields=id,name,size,md5Checksum,version,modifiedTime`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json; charset=utf-8', 'X-Upload-Content-Type': 'application/octet-stream', 'X-Upload-Content-Length': String(upload.bytes.byteLength) }, body: JSON.stringify({ id, name: upload.hash, parents: [this.objectsFolderId!] }) }, this.uploadTimeoutMs);
-    if (initResponse.status === 409) {
-      const existing = await this.getFileMetadata(id);
-      if (existing) { this.objectFiles.set(upload.hash, existing); return; }
+    const totalBytes = upload.bytes.byteLength;
+    let chunkSize = DEFAULT_RESUMABLE_CHUNK_BYTES;
+    const maxSessionRestarts = 2;
+    const fields = this.remoteNamespace === 'sync-v2' ? 'id,size' : 'id,name,size,md5Checksum,version,modifiedTime';
+
+    for (let sessionAttempt = 0; sessionAttempt <= maxSessionRestarts; sessionAttempt += 1) {
+      this.assertCurrent();
+      const token = await this.getValidToken();
+      const id = await this.creationId(upload.hash, this.objectsFolderId!);
+      this.emitActivity({ op: 'putObject-resumable-init', bytesDone: 0, bytesTotal: totalBytes, detail: `putObject-chunk (${formatMbPair(0, totalBytes)})` });
+      const initResponse = await this.request(
+        `Initiating resumable upload for "${upload.hash}"`,
+        `${this.uploadBaseUrl}/files?uploadType=resumable&fields=${fields}`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json; charset=utf-8',
+            'X-Upload-Content-Type': 'application/octet-stream',
+            'X-Upload-Content-Length': String(totalBytes),
+          },
+          body: JSON.stringify({ id, name: upload.hash, parents: [this.objectsFolderId!] }),
+        },
+        this.requestTimeoutMs,
+      );
+      if (initResponse.status === 409) {
+        const existing = await this.getFileMetadata(id);
+        if (existing) { this.rememberObjectFile(upload.hash, existing); return; }
+      }
+      if (!initResponse.ok) await this.handleHttpError(initResponse, `Initiating resumable upload for "${upload.hash}"`);
+      const sessionUri = initResponse.headers.get('Location');
+      if (!sessionUri) throw new Error('Resumable upload session URI missing from Google Drive response');
+
+      let offset = 0;
+      let sessionExpired = false;
+      let consecutiveChunkErrors = 0;
+
+      while (offset < totalBytes) {
+        this.assertCurrent();
+        const remaining = totalBytes - offset;
+        const size = remaining <= chunkSize
+          ? remaining
+          : Math.max(RESUMABLE_CHUNK_GRANULARITY, Math.floor(chunkSize / RESUMABLE_CHUNK_GRANULARITY) * RESUMABLE_CHUNK_GRANULARITY);
+        const end = offset + size - 1;
+        const chunk = upload.bytes.subarray(offset, end + 1);
+        const detail = `putObject-chunk (${formatMbPair(offset, totalBytes)})`;
+        this.emitActivity({ op: 'putObject-chunk', bytesDone: offset, bytesTotal: totalBytes, detail });
+        const chunkStartedAt = Date.now();
+
+        try {
+          const chunkResponse = await this.sendSingleRequest(
+            `Uploading resumable chunk for "${upload.hash}"`,
+            sessionUri,
+            {
+              method: 'PUT',
+              headers: {
+                'Content-Length': String(chunk.byteLength),
+                'Content-Type': 'application/octet-stream',
+                'Content-Range': `bytes ${offset}-${end}/${totalBytes}`,
+              },
+              body: chunk as unknown as BodyInit,
+            },
+            this.uploadTimeoutMs,
+          );
+
+          if (chunkResponse.status === 308) {
+            consecutiveChunkErrors = 0;
+            const rangeEnd = parseResumableRangeEnd(chunkResponse.headers.get('Range'));
+            const nextOffset = rangeEnd !== null ? Math.min(totalBytes, rangeEnd + 1) : end + 1;
+            const chunkElapsedMs = Date.now() - chunkStartedAt;
+            if (chunkElapsedMs > SLOW_CHUNK_THRESHOLD_MS && chunkSize > SLOW_RESUMABLE_CHUNK_BYTES) {
+              chunkSize = SLOW_RESUMABLE_CHUNK_BYTES;
+            }
+            offset = nextOffset;
+            this.emitActivity({ op: 'putObject-chunk', bytesDone: offset, bytesTotal: totalBytes, detail: `putObject-chunk (${formatMbPair(offset, totalBytes)})` });
+            continue;
+          }
+
+          if (chunkResponse.status === 200 || chunkResponse.status === 201) {
+            const file = await chunkResponse.json().catch(() => null) as DriveFile | null;
+            if (file?.id) this.rememberObjectFile(upload.hash, { ...file, name: upload.hash });
+            this.emitActivity({ op: 'putObject-chunk-done', bytesDone: totalBytes, bytesTotal: totalBytes, detail: `putObject-chunk (${formatMbPair(totalBytes, totalBytes)})` });
+            return;
+          }
+
+          if (chunkResponse.status === 404 || chunkResponse.status === 410) {
+            sessionExpired = true;
+            break;
+          }
+
+          const isRateLimit = chunkResponse.status === 429 || (chunkResponse.status === 403 && await this.isRateLimit403(chunkResponse));
+          const retryableStatus = isRateLimit || chunkResponse.status === 408 || chunkResponse.status >= 500;
+          if (!retryableStatus || consecutiveChunkErrors >= this.maxRetries) {
+            await this.handleHttpError(chunkResponse, `Uploading resumable payload for "${upload.hash}"`);
+          }
+          if (isRateLimit) this.rateLimitListener?.();
+          const delay = this.retryDelay(chunkResponse, consecutiveChunkErrors);
+          consecutiveChunkErrors += 1;
+          this.metrics.retries += 1;
+          this.metrics.backoffMs += Math.round(delay);
+          this.emitActivity({ op: 'retry', bytesDone: offset, bytesTotal: totalBytes, detail: `putObject-retry (${formatMbPair(offset, totalBytes)})` });
+          await this.sleepFn(delay);
+        } catch (error) {
+          const timedOut = error instanceof GoogleDriveTimeoutError || (error as Error)?.name === 'AbortError';
+          if (timedOut) {
+            this.metrics.timeouts += 1;
+            if (chunkSize > SLOW_RESUMABLE_CHUNK_BYTES) chunkSize = SLOW_RESUMABLE_CHUNK_BYTES;
+          }
+          if (consecutiveChunkErrors >= this.maxRetries || (!timedOut && (error as Error)?.name !== 'TypeError')) {
+            throw error;
+          }
+          const delay = Math.min(64_000, 1000 * 2 ** consecutiveChunkErrors) + Math.floor(this.randomFn() * 1000);
+          consecutiveChunkErrors += 1;
+          this.metrics.retries += 1;
+          this.metrics.backoffMs += Math.round(delay);
+          this.emitActivity({ op: 'retry', bytesDone: offset, bytesTotal: totalBytes, detail: `putObject-retry (${formatMbPair(offset, totalBytes)})` });
+          await this.sleepFn(delay);
+        }
+
+        // Probe Google Drive resumable session status to recover the exact server offset.
+        const probe = await this.probeResumableOffset(sessionUri, totalBytes, upload.hash);
+        if (probe.status === 'complete') {
+          if (probe.file?.id) this.rememberObjectFile(upload.hash, { ...probe.file, name: upload.hash });
+          this.emitActivity({ op: 'putObject-chunk-done', bytesDone: totalBytes, bytesTotal: totalBytes, detail: `putObject-chunk (${formatMbPair(totalBytes, totalBytes)})` });
+          return;
+        }
+        if (probe.status === 'expired') {
+          sessionExpired = true;
+          break;
+        }
+        offset = probe.offset;
+      }
+
+      if (!sessionExpired) break;
+      this.emitActivity({ op: 'retry', bytesDone: 0, bytesTotal: totalBytes, detail: `putObject-session-restart (${formatMbPair(0, totalBytes)})` });
     }
-    if (!initResponse.ok) await this.handleHttpError(initResponse, `Initiating resumable upload for "${upload.hash}"`);
-    const sessionUri = initResponse.headers.get('Location');
-    if (!sessionUri) throw new Error('Resumable upload session URI missing from Google Drive response');
-    const uploadResponse = await this.request(`Uploading resumable payload for "${upload.hash}"`, sessionUri, { method: 'PUT', headers: { 'Content-Length': String(upload.bytes.byteLength), 'Content-Type': 'application/octet-stream' }, body: upload.bytes as unknown as BodyInit }, this.uploadTimeoutMs);
-    if (!uploadResponse.ok) await this.handleHttpError(uploadResponse, `Uploading resumable payload for "${upload.hash}"`);
-    const file = await uploadResponse.json().catch(() => null) as DriveFile | null;
-    if (file?.id) this.objectFiles.set(upload.hash, { ...file, name: upload.hash });
+    throw new CloudOperationError('sync', { stage: 'object-upload', reason: 'resumable-session-expired', operation: 'upload-large-object', retryable: true });
+  }
+
+  private async probeResumableOffset(
+    sessionUri: string,
+    totalBytes: number,
+    hash: string,
+  ): Promise<{ status: 'resume'; offset: number } | { status: 'complete'; file: DriveFile | null } | { status: 'expired' }> {
+    try {
+      const response = await this.sendSingleRequest(
+        `Checking resumable upload offset for "${hash}"`,
+        sessionUri,
+        {
+          method: 'PUT',
+          headers: { 'Content-Length': '0', 'Content-Range': `bytes */${totalBytes}` },
+        },
+        this.requestTimeoutMs,
+      );
+      if (response.status === 200 || response.status === 201) {
+        const file = await response.json().catch(() => null) as DriveFile | null;
+        return { status: 'complete', file };
+      }
+      if (response.status === 308) {
+        const rangeEnd = parseResumableRangeEnd(response.headers.get('Range'));
+        return { status: 'resume', offset: rangeEnd !== null ? Math.min(totalBytes, rangeEnd + 1) : 0 };
+      }
+      if (response.status === 404 || response.status === 410) return { status: 'expired' };
+      return { status: 'resume', offset: 0 };
+    } catch {
+      return { status: 'resume', offset: 0 };
+    }
   }
 
   async deleteObject(_workspaceId: string, hash: string): Promise<void> {
@@ -383,7 +638,7 @@ export class GoogleDriveSyncProvider implements CloudSyncProvider {
     if (electronDrive) { await this.unwrapElectronDrive(electronDrive.deleteObject(_workspaceId, hash)); return; }
     await this.ensureAppRoot(); await this.ensureObjectIndex(); const file = this.objectFiles.get(hash); if (!file) return;
     const token = await this.getValidToken(); const response = await this.request(`Object deletion for "${hash}"`, `${this.apiBaseUrl}/files/${file.id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
-    if (!response.ok && response.status !== 404) await this.handleHttpError(response, `Object deletion for "${hash}"`); this.objectFiles.delete(hash);
+    if (!response.ok && response.status !== 404) await this.handleHttpError(response, `Object deletion for "${hash}"`); this.objectFiles.delete(hash); this.objectFilesFreshAt.delete(hash);
   }
 
   async moveObject(_workspaceId: string, fromHash: string, toHash: string): Promise<void> {
@@ -391,23 +646,31 @@ export class GoogleDriveSyncProvider implements CloudSyncProvider {
     if (electronDrive) { await this.unwrapElectronDrive(electronDrive.moveObject(_workspaceId, fromHash, toHash)); return; }
     await this.ensureAppRoot(); await this.ensureObjectIndex(); const file = this.objectFiles.get(fromHash); if (!file) return;
     const token = await this.getValidToken(); const response = await this.request(`Object rename from "${fromHash}"`, `${this.apiBaseUrl}/files/${file.id}`, { method: 'PATCH', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json; charset=utf-8' }, body: JSON.stringify({ name: toHash }) });
-    if (!response.ok) await this.handleHttpError(response, `Object rename from "${fromHash}"`); this.objectFiles.delete(fromHash); this.objectFiles.set(toHash, { ...file, name: toHash });
+    if (!response.ok) await this.handleHttpError(response, `Object rename from "${fromHash}"`); this.objectFiles.delete(fromHash); this.objectFilesFreshAt.delete(fromHash); this.rememberObjectFile(toHash, { ...file, name: toHash });
   }
 
   async getMetadata(_workspaceId: string, hash: string): Promise<{ size: number } | null> {
     const electronDrive = this.electronDrive();
     if (electronDrive) return this.unwrapElectronDrive(electronDrive.getMetadata(_workspaceId, hash));
     await this.ensureAppRoot();
-    // Revalidate cached entries as well as misses. A prior run can have indexed
-    // a file that was removed or never completed, and stale metadata must not
-    // make a broken manifest look healthy.
+    // In V2, when the file was just confirmed with an explicit positive size in
+    // this cycle (e.g. returned directly by upload or getMetadataBatch), avoid a
+    // redundant GET /files/<id> round-trip. Entries without an explicit size
+    // (or outside the fresh window) still revalidate directly against Drive.
+    if (this.remoteNamespace === 'sync-v2') {
+      const cached = this.objectFiles.get(hash);
+      const freshAt = this.objectFilesFreshAt.get(hash) ?? 0;
+      if (cached && cached.size !== undefined && Number(cached.size) > 0 && (Date.now() - freshAt) < OBJECT_METADATA_FRESH_MS) {
+        return { size: Number(cached.size) };
+      }
+    }
     const file = await this.resolveObjectFile(hash);
     if (!file || file.size === undefined) return null;
     return { size: Number(file.size) };
   }
 
   /** Validate only manifest objects in bounded name queries. Results expire at
-   * the engine's cycle boundary; misses are still looked up before an upload. */
+   * the engine's cycle boundary; misses evict stale cached IDs and are never cached as absent. */
   async getMetadataBatch(hashes: readonly string[]): Promise<Array<{ hash: string; size: number }>> {
     if (hashes.some(hash => !/^[a-f0-9]{64}$/.test(hash))) throw new Error('Invalid object hash.');
     const electronDrive = this.electronDrive() as any;
@@ -415,16 +678,17 @@ export class GoogleDriveSyncProvider implements CloudSyncProvider {
     await this.ensureAppRoot();
     const unique = [...new Set(hashes)];
     const found = new Map<string, DriveFile>();
-    for (let start = 0; start < unique.length; start += 50) {
-      const names = unique.slice(start, start + 50);
+    for (let start = 0; start < unique.length; start += METADATA_BATCH_SIZE) {
+      const names = unique.slice(start, start + METADATA_BATCH_SIZE);
       const accepted = new Set(names);
       const query = `trashed = false and '${escapeQuery(this.objectsFolderId!)}' in parents and (${names.map(hash => `name = '${hash}'`).join(' or ')})`;
       let pageToken: string | undefined;
       do {
+        this.emitActivity({ op: 'metadata-batch', detail: `metadata-batch (${Math.min(unique.length, start + names.length)}/${unique.length})` });
         const token = await this.getValidToken();
-        const params = new URLSearchParams({ q: query, spaces: this.storageSpace, pageSize: '1000', fields: 'nextPageToken,incompleteSearch,files(id,name,size,md5Checksum,version,modifiedTime,mimeType)' });
+        const params = new URLSearchParams({ q: query, spaces: this.storageSpace, pageSize: '1000', fields: 'nextPageToken,incompleteSearch,files(id,name,size,md5Checksum,version)' });
         if (pageToken) params.set('pageToken', pageToken);
-        const response = await this.request('Manifest object metadata', `${this.apiBaseUrl}/files?${params}`, { headers: { Authorization: `Bearer ${token}` } });
+        const response = await this.request('Manifest object metadata', `${this.apiBaseUrl}/files?${params}`, { headers: this.gzipHeaders(token) });
         if (!response.ok) await this.handleHttpError(response, 'Manifest object metadata');
         const page = await response.json() as { files?: DriveFile[]; nextPageToken?: string; incompleteSearch?: boolean };
         if (page.incompleteSearch) throw new CloudOperationError('sync', { stage: 'manifest-validation', reason: 'object-search-incomplete', retryable: true });
@@ -436,7 +700,16 @@ export class GoogleDriveSyncProvider implements CloudSyncProvider {
         pageToken = page.nextPageToken;
       } while (pageToken);
     }
-    for (const [hash, file] of found) this.objectFiles.set(hash, file);
+    // Evict any queried hash that Drive did not return so a deleted remote
+    // object can never survive in objectFiles across cycles.
+    for (const hash of unique) {
+      const file = found.get(hash);
+      if (file) this.rememberObjectFile(hash, file);
+      else {
+        this.objectFiles.delete(hash);
+        this.objectFilesFreshAt.delete(hash);
+      }
+    }
     return [...found].map(([hash, file]) => ({ hash, size: Number(file.size) }));
   }
 
@@ -465,7 +738,7 @@ export class GoogleDriveSyncProvider implements CloudSyncProvider {
 
   private async downloadJson<T>(file: DriveFile, stage: string): Promise<{ value: T | null; etag: string | null }> {
     const token = await this.getValidToken();
-    const response = await this.request(stage, `${this.apiBaseUrl}/files/${file.id}?alt=media`, { headers: { Authorization: `Bearer ${token}` } });
+    const response = await this.request(stage, `${this.apiBaseUrl}/files/${file.id}?alt=media`, { headers: this.gzipHeaders(token) });
     if (!response.ok) await this.handleHttpError(response, stage);
     try { return { value: await response.json() as T, etag: this.etag(file) }; }
     catch { throw new Error(`${stage} contains invalid JSON.`); }
@@ -506,11 +779,16 @@ export class GoogleDriveSyncProvider implements CloudSyncProvider {
 
   private rememberObjectFile(hash: string, file: DriveFile): void {
     this.objectFiles.delete(hash);
+    this.objectFilesFreshAt.delete(hash);
     if (this.objectFiles.size >= MAX_OBJECT_FILES_CACHE) {
       const oldest = this.objectFiles.keys().next().value;
-      if (oldest !== undefined) this.objectFiles.delete(oldest);
+      if (oldest !== undefined) {
+        this.objectFiles.delete(oldest);
+        this.objectFilesFreshAt.delete(oldest);
+      }
     }
     this.objectFiles.set(hash, file);
+    this.objectFilesFreshAt.set(hash, Date.now());
   }
 
   private async resolveObjectFile(hash: string, validateCached = true): Promise<DriveFile | null> {
@@ -614,13 +892,14 @@ export class GoogleDriveSyncProvider implements CloudSyncProvider {
     })[0] ?? null;
   }
 
-  private async createFileMultipart(input: { name: string; parentFolderId: string; mimeType: string; content: Uint8Array; token: string }): Promise<DriveFile> {
+  private async createFileMultipart(input: { name: string; parentFolderId: string; mimeType: string; content: Uint8Array; token: string; fields?: string }): Promise<DriveFile> {
     const id = await this.creationId(input.name, input.parentFolderId);
     const boundary = `-------PanvasBoundary${Date.now()}${Math.floor(this.randomFn() * 1e6)}`;
     const header = new TextEncoder().encode(`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify({ id, name: input.name, parents: [input.parentFolderId] })}\r\n--${boundary}\r\nContent-Type: ${input.mimeType}\r\n\r\n`);
     const footer = new TextEncoder().encode(`\r\n--${boundary}--`);
     const body = new Uint8Array(header.length + input.content.length + footer.length); body.set(header); body.set(input.content, header.length); body.set(footer, header.length + input.content.length);
-    const response = await this.request(`File upload for "${input.name}"`, `${this.uploadBaseUrl}/files?uploadType=multipart&fields=id,name,size,md5Checksum,version,modifiedTime`, { method: 'POST', headers: { Authorization: `Bearer ${input.token}`, 'Content-Type': `multipart/related; boundary=${boundary}` }, body: body as unknown as BodyInit }, this.uploadTimeoutMs);
+    const fields = input.fields ?? 'id,name,size,md5Checksum,version,modifiedTime';
+    const response = await this.request(`File upload for "${input.name}"`, `${this.uploadBaseUrl}/files?uploadType=multipart&fields=${fields}`, { method: 'POST', headers: { Authorization: `Bearer ${input.token}`, 'Content-Type': `multipart/related; boundary=${boundary}` }, body: body as unknown as BodyInit }, this.uploadTimeoutMs);
     if (response.status === 409) {
       const existing = await this.getFileMetadata(id);
       if (existing) return existing;
@@ -628,13 +907,35 @@ export class GoogleDriveSyncProvider implements CloudSyncProvider {
     if (!response.ok) await this.handleHttpError(response, `File upload for "${input.name}"`); return response.json();
   }
 
+  private async allocatePooledCreationId(): Promise<string> {
+    if (this.generatedIdPool.length > 0) return this.generatedIdPool.pop()!;
+    this.generatedIdPoolPromise ??= (async () => {
+      const token = await this.getValidToken();
+      const response = await this.request('File ID allocation', `${this.apiBaseUrl}/files/generateIds?count=${GENERATED_ID_BATCH_SIZE}&space=${this.storageSpace}&type=files`, { headers: this.gzipHeaders(token) });
+      if (!response.ok) await this.handleHttpError(response, 'File ID allocation');
+      const ids = (await response.json()).ids;
+      if (!Array.isArray(ids) || !ids.length) throw new CloudOperationError('sync', { stage: 'file-id-allocation', reason: 'missing-file-id', retryable: true });
+      for (const candidate of ids) {
+        if (typeof candidate === 'string' && candidate) this.generatedIdPool.push(candidate);
+      }
+      if (!this.generatedIdPool.length) throw new CloudOperationError('sync', { stage: 'file-id-allocation', reason: 'missing-file-id', retryable: true });
+    })().finally(() => { this.generatedIdPoolPromise = null; });
+    await this.generatedIdPoolPromise;
+    const allocated = this.generatedIdPool.pop();
+    if (!allocated) return this.allocatePooledCreationId();
+    return allocated;
+  }
+
   private creationId(name: string, parent: string): Promise<string> {
     const key = `${parent}:${name}`;
     let pending = this.creationIds.get(key);
     if (!pending) {
       pending = (async () => {
+        if (this.remoteNamespace === 'sync-v2') {
+          return this.allocatePooledCreationId();
+        }
         const token = await this.getValidToken();
-        const response = await this.request('File ID allocation', `${this.apiBaseUrl}/files/generateIds?count=1&space=${this.storageSpace}&type=files`, { headers: { Authorization: `Bearer ${token}` } });
+        const response = await this.request('File ID allocation', `${this.apiBaseUrl}/files/generateIds?count=1&space=${this.storageSpace}&type=files`, { headers: this.gzipHeaders(token) });
         if (!response.ok) await this.handleHttpError(response, 'File ID allocation');
         const id = (await response.json()).ids?.[0];
         if (typeof id !== 'string' || !id) throw new CloudOperationError('sync', { stage: 'file-id-allocation', reason: 'missing-file-id', retryable: true });
@@ -681,10 +982,13 @@ export class GoogleDriveSyncProvider implements CloudSyncProvider {
     this.workspaceFolders.clear();
     this.folderPromises.clear();
     this.creationIds.clear();
+    this.generatedIdPool = [];
+    this.generatedIdPoolPromise = null;
     this.objectUploads.clear();
     this.manifestFiles.clear();
     this.missingManifests.clear();
     this.objectFiles.clear();
+    this.objectFilesFreshAt.clear();
     this.rootJsonFiles.clear();
     this.workspaceJsonFiles.clear();
     this.objectIndexPromise = null;
@@ -695,25 +999,48 @@ export class GoogleDriveSyncProvider implements CloudSyncProvider {
     const retryAfter = response.headers.get('Retry-After');
     if (retryAfter) {
       const seconds = Number(retryAfter); const parsed = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(retryAfter) - Date.now();
-      if (Number.isFinite(parsed) && parsed > 0) return Math.min(30_000, parsed);
+      if (Number.isFinite(parsed) && parsed > 0) return Math.min(64_000, parsed);
     }
-    return Math.min(30_000, 500 * 2 ** attempt) * (0.8 + this.randomFn() * 0.4);
+    // Google Drive API truncated exponential backoff: min(64s, 2^n * 1000ms) + random(0..1000ms) jitter.
+    return Math.min(64_000, 1000 * 2 ** attempt) + Math.floor(this.randomFn() * 1000);
+  }
+
+  private async isRateLimit403(response: Response): Promise<boolean> {
+    if (response.status !== 403) return false;
+    try {
+      const clone = typeof response.clone === 'function' ? response.clone() : null;
+      if (!clone) return false;
+      const text = await clone.text();
+      return /rateLimitExceeded|userRateLimitExceeded/i.test(text);
+    } catch {
+      return false;
+    }
+  }
+
+  private async sendSingleRequest(stage: string, url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+    this.assertCurrent();
+    const controller = new AbortController();
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    this.metrics.requests += 1;
+    try {
+      const response = await Promise.race([
+        this.fetchFn(url, { ...init, signal: controller.signal }),
+        new Promise<never>((_, reject) => { timeoutId = setTimeout(() => { controller.abort(); reject(new GoogleDriveTimeoutError(stage)); }, timeoutMs); }),
+      ]);
+      if (timeoutId) clearTimeout(timeoutId);
+      return response;
+    } catch (error) {
+      if (timeoutId) clearTimeout(timeoutId);
+      throw error;
+    }
   }
 
   private async request(stage: string, url: string, init: RequestInit = {}, timeoutMs = this.requestTimeoutMs): Promise<Response> {
     let requestInit = init;
     let authRetried = false;
     for (let attempt = 0; attempt <= this.maxRetries; attempt += 1) {
-      this.assertCurrent();
-      const controller = new AbortController();
-      let timeoutId: ReturnType<typeof setTimeout> | undefined;
-      this.metrics.requests += 1;
       try {
-        const response = await Promise.race([
-          this.fetchFn(url, { ...requestInit, signal: controller.signal }),
-          new Promise<never>((_, reject) => { timeoutId = setTimeout(() => { controller.abort(); reject(new GoogleDriveTimeoutError(stage)); }, timeoutMs); }),
-        ]);
-        if (timeoutId) clearTimeout(timeoutId);
+        const response = await this.sendSingleRequest(stage, url, requestInit, timeoutMs);
         if (response.status === 401 && !authRetried) {
           authRetried = true;
           const refreshedToken = await this.refreshToken();
@@ -726,15 +1053,24 @@ export class GoogleDriveSyncProvider implements CloudSyncProvider {
             continue;
           }
         }
-        const retryable = response.status === 408 || response.status === 429 || response.status >= 500;
+        const isRateLimit = response.status === 429 || (response.status === 403 && await this.isRateLimit403(response));
+        if (isRateLimit) this.rateLimitListener?.();
+        const retryable = isRateLimit || response.status === 408 || response.status >= 500;
         if (!retryable || attempt === this.maxRetries) return response;
-        const delay = this.retryDelay(response, attempt); this.metrics.retries += 1; this.metrics.backoffMs += Math.round(delay); await this.sleepFn(delay);
+        const delay = this.retryDelay(response, attempt);
+        this.metrics.retries += 1;
+        this.metrics.backoffMs += Math.round(delay);
+        this.emitActivity({ op: 'retry', detail: `retry-http-${response.status}` });
+        await this.sleepFn(delay);
       } catch (error) {
-        if (timeoutId) clearTimeout(timeoutId);
         const timedOut = error instanceof GoogleDriveTimeoutError || (error as Error)?.name === 'AbortError';
         if (timedOut) this.metrics.timeouts += 1;
         if (attempt === this.maxRetries || (!timedOut && (error as Error)?.name !== 'TypeError')) throw error;
-        const delay = Math.min(30_000, 500 * 2 ** attempt) * (0.8 + this.randomFn() * 0.4); this.metrics.retries += 1; this.metrics.backoffMs += Math.round(delay); await this.sleepFn(delay);
+        const delay = Math.min(64_000, 500 * 2 ** attempt) * (0.8 + this.randomFn() * 0.4);
+        this.metrics.retries += 1;
+        this.metrics.backoffMs += Math.round(delay);
+        this.emitActivity({ op: 'retry', detail: timedOut ? 'retry-timeout' : 'retry-network' });
+        await this.sleepFn(delay);
       }
     }
     throw new Error(`${stage} failed after bounded retries.`);

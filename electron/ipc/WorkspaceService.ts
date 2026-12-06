@@ -1028,16 +1028,26 @@ export class WorkspaceService {
     const ordered = prepareRemoteWorkspaceRecords(workspaceId, records, Boolean(workspaceDir));
     const existed = Boolean(workspaceDir && await fsPromises.stat(workspaceDir).then(stat => stat.isDirectory()).catch(() => false));
     const snapshot = existed ? await this.snapshotWorkspaceFiles(workspaceDir!) : null;
+    // Batch structural metadata mutations in memory so pulling a 200-page
+    // workspace writes workspace.json ONCE instead of 200 atomic rewrites.
+    const batchState: { workspaceDir?: string; metadata?: any; dirty: boolean } = { workspaceDir, dirty: false };
+    const flushBatchMetadata = async () => {
+      if (batchState.dirty && batchState.workspaceDir && batchState.metadata) {
+        await this.writeWorkspaceJson(batchState.workspaceDir, batchState.metadata, 'background');
+        batchState.dirty = false;
+      }
+    };
     try {
       for (const record of ordered) {
         try {
-          await this.applyRemoteRecordUnlocked(workspaceId, record.kind, record.id, record.payload, record.tombstone, record.parentId);
+          await this.applyRemoteRecordUnlocked(workspaceId, record.kind, record.id, record.payload, record.tombstone, record.parentId, batchState);
         } catch (error) {
           throw new NativeRemoteRecordApplyError(error, record);
         }
       }
+      await flushBatchMetadata();
     } catch (error) {
-      const currentDir = workspaceDir ?? this.workspaceRegistry.get(workspaceId);
+      const currentDir = batchState.workspaceDir ?? workspaceDir ?? this.workspaceRegistry.get(workspaceId);
       if (snapshot && currentDir) await this.restoreWorkspaceFiles(currentDir, snapshot);
       else if (!existed && currentDir) {
         await fsPromises.rm(currentDir, { recursive: true, force: true });
@@ -1048,7 +1058,30 @@ export class WorkspaceService {
     }
   }
 
-  private async applyRemoteRecordUnlocked(workspaceId: string, kind: SyncEntityKind, id: string, payload: any, tombstone: boolean, parentId?: string | null): Promise<void> {
+  private async applyRemoteRecordUnlocked(
+    workspaceId: string,
+    kind: SyncEntityKind,
+    id: string,
+    payload: any,
+    tombstone: boolean,
+    parentId?: string | null,
+    batchState?: { workspaceDir?: string; metadata?: any; dirty: boolean },
+  ): Promise<void> {
+    const readMetadata = async (dir: string) => {
+      if (batchState && batchState.workspaceDir === dir && batchState.metadata) return batchState.metadata;
+      const loaded = await this.readWorkspaceJson(dir);
+      if (batchState) { batchState.workspaceDir = dir; batchState.metadata = loaded; }
+      return loaded;
+    };
+    const saveMetadata = async (dir: string, next: any) => {
+      if (batchState) {
+        batchState.workspaceDir = dir;
+        batchState.metadata = next;
+        batchState.dirty = true;
+        return;
+      }
+      await this.writeWorkspaceJson(dir, next, 'background');
+    };
     let workspaceDir: string;
     try {
       workspaceDir = this.getWorkspaceDirById(workspaceId);
@@ -1083,7 +1116,9 @@ export class WorkspaceService {
         // reconcile those arrays in the same serialized transaction instead
         // of forcing a second metadata shape (which made recovery roots hash
         // differently on the next sync).
-        await this.writeWorkspaceJson(workspaceDir!, { ...payload, id: workspaceId });
+        const rootPayload = { ...payload, id: workspaceId };
+        await this.writeWorkspaceJson(workspaceDir!, rootPayload);
+        if (batchState) { batchState.workspaceDir = workspaceDir!; batchState.metadata = rootPayload; batchState.dirty = false; }
       }
     }
 
@@ -1091,7 +1126,7 @@ export class WorkspaceService {
     // parent may have been deleted first on another device, and asking for it
     // here used to turn a valid deletion into a local-record-apply failure.
     if (tombstone && (kind === 'pageContent' || kind === 'pageDrawing')) {
-      const metadata = await this.readWorkspaceJson(workspaceDir!);
+      const metadata = await readMetadata(workspaceDir!);
       const pageId = parsePdfAnnotationStorageId(id)?.ownerPageId ?? id;
       const page = (metadata.notebookPages ?? []).find((item: any) => item.id === pageId);
       if (!page || !SAFE_SYNC_FILE_ID.test(String(page.notebookId))) return;
@@ -1105,7 +1140,7 @@ export class WorkspaceService {
       return;
     }
     if (tombstone && kind === 'customBlock') {
-      const metadata = await this.readWorkspaceJson(workspaceDir!);
+      const metadata = await readMetadata(workspaceDir!);
       for (const canvas of metadata.canvasFiles ?? []) {
         if (!SAFE_SYNC_FILE_ID.test(String(canvas.id))) continue;
         const canvasPath = path.join(workspaceDir!, 'Canvas', `${canvas.id}.json`);
@@ -1124,7 +1159,7 @@ export class WorkspaceService {
     }
     if (kind === 'pageContent' || kind === 'pageDrawing') {
       if (!SAFE_SYNC_FILE_ID.test(String(id))) throw new Error('Remote page payload has an invalid page identifier.');
-      const metadata = await this.readWorkspaceJson(workspaceDir!);
+      const metadata = await readMetadata(workspaceDir!);
       const annotation = kind === 'pageDrawing' ? parsePdfAnnotationStorageId(id) : null;
       const ownerPageId = annotation?.ownerPageId ?? id;
       const page = (metadata.notebookPages ?? []).find((item: any) => item.id === ownerPageId);
@@ -1148,10 +1183,10 @@ export class WorkspaceService {
       return;
     }
 
-    const metadata = await this.readWorkspaceJson(workspaceDir!);
+    const metadata = await readMetadata(workspaceDir!);
     if (kind === 'workspace') {
       const nested = { folders: metadata.folders, canvasFiles: metadata.canvasFiles, notebooks: metadata.notebooks, notebookSections: metadata.notebookSections, notebookPages: metadata.notebookPages };
-      await this.writeWorkspaceJson(workspaceDir!, { ...metadata, ...payload, ...nested, id: workspaceId, deletedAt: tombstone ? Date.now() : payload.deletedAt ?? null }, 'background');
+      await saveMetadata(workspaceDir!, { ...metadata, ...payload, ...nested, id: workspaceId, deletedAt: tombstone ? Date.now() : payload.deletedAt ?? null });
       return;
     }
     const collections: Partial<Record<SyncEntityKind, string>> = { folder: 'folders', notebook: 'notebooks', notebookSection: 'notebookSections', notebookPage: 'notebookPages', canvasFile: 'canvasFiles' };
@@ -1177,7 +1212,7 @@ export class WorkspaceService {
       };
       if (index >= 0) collection[index] = value; else collection.push(value);
       metadata[collectionName] = collection;
-      await this.writeWorkspaceJson(workspaceDir!, metadata, 'background');
+      await saveMetadata(workspaceDir!, metadata);
       return;
     }
     if (kind === 'customBlock') {
