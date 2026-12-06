@@ -183,7 +183,14 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     const state = get();
     const saveStatusByPage = mergePageSaveStatus(state.saveStatusByPage, pageId, sequence, status);
     if (!saveStatusByPage) return;
-    set({ saveStatusByPage, saveStatus: deriveSaveStatus(state.legacySaveStatus, saveStatusByPage) });
+    const nextLegacyStatus = status === 'saved' && state.legacySaveStatus === 'error'
+      ? 'idle'
+      : state.legacySaveStatus;
+    set({
+      legacySaveStatus: nextLegacyStatus,
+      saveStatusByPage,
+      saveStatus: deriveSaveStatus(nextLegacyStatus, saveStatusByPage),
+    });
 
     const existingTimer = pageStatusExpiryTimers.get(pageId);
     if (existingTimer) {

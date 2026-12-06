@@ -1279,6 +1279,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const wsId = get().activeWorkspaceId;
     if (!wsId) return;
     await notebookRepository.updateCover(wsId, id, cover);
+    journalChange({ entityType: 'notebook', entityId: id, workspaceId: wsId, operation: 'update', payload: { cover } });
     await get().loadWorkspaceContents(wsId);
   },
   renameNotebookSection: async (id: string, name: string) => {

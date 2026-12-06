@@ -28,59 +28,39 @@ import {
   requireRemoteRecordPayload,
 } from './payload-limits.js';
 
-const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;
-const MAX_NAME_LENGTH = 160;
+import {
+  FOLDER_ICONS,
+  requireId,
+  requireName,
+  requireNotebookCover,
+  requireOptionalId,
+  requirePagePropertyPatch as validatePagePropertyPatch,
+  requirePlainObject,
+  SAFE_ID,
+} from './domain-validation.js';
+
 const MAX_BACKUP_BYTES = 100 * 1024 * 1024;
 // Imported documents (textbooks etc.) legitimately exceed the JSON payload
 // bound; binaries get their own, larger limit.
 const MAX_BINARY_BYTES = 200 * 1024 * 1024;
 const PAGE_TEMPLATES = new Set([
   'Blank', 'Ruled', 'Narrow ruled', 'Wide ruled', 'Large ruled with margin', 'Double margin ruled',
+  'Legal', 'Single column', 'Single column mix', 'Two column', 'Two column left', 'Two column right', 'Three column',
   'Small grid', 'Large grid', 'Dotted', 'Engineering',
-  'Cornell', 'Lecture Notes', 'Assignment', 'Checklist', 'To-do', 'Daily planner', 'Weekly planner',
-  'Monthly planner', 'Journal', 'Music', 'Calendar',
+  'Cornell', 'Lecture Notes', 'Assignment', 'Checklist', 'To-do', 'Daily planner',
+  'Weekly planner', 'Weekly planner A', 'Weekly planner B',
+  'Monthly planner', 'Monthly planner B', 'Monthly planner C', 'Accounting',
+  'Journal', 'Music', 'Guitar tablature', 'Guitar score', 'Calendar',
 ]);
-const FOLDER_ICONS = new Set(['folder', 'book', 'briefcase', 'archive']);
-const NOTEBOOK_COVER_TEMPLATES = new Set(['linen', 'leather', 'midnight', 'sage', 'plum', 'sand']);
 
-function requireId(value: unknown, label: string): asserts value is string {
-  if (typeof value !== 'string' || !SAFE_ID.test(value)) throw new Error(`Invalid ${label}.`);
-}
-
-function requireOptionalId(value: unknown, label: string): void {
-  if (value !== null && value !== undefined) requireId(value, label);
-}
-
-function requireName(value: unknown, label: string): asserts value is string {
-  if (typeof value !== 'string' || !value.trim() || value.length > MAX_NAME_LENGTH || /[\\/:*?"<>|\u0000-\u001F]/.test(value) || value === '.' || value === '..') {
-    throw new Error(`Invalid ${label}.`);
-  }
-}
-
-function requirePlainObject(value: unknown, label: string): asserts value is Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.getPrototypeOf(value) !== Object.prototype) throw new Error(`Invalid ${label}.`);
-}
+const PAGE_PROPERTY_FIELDS = new Set([
+  'paperColor', 'template', 'ruleLineColor', 'orientation', 'pageSize', 'margins',
+  'templateFields', 'extraHeight', 'extraTop', 'extraRight', 'extraBottom', 'extraLeft',
+  'layoutMode', 'layoutExtent', 'infiniteWidth',
+]);
 
 function requirePagePropertyPatch(value: unknown, label: string): void {
-  requirePlainObject(value, label);
-  const allowed = new Set(['paperColor', 'template', 'ruleLineColor', 'orientation', 'pageSize', 'margins', 'templateFields', 'extraHeight', 'extraTop', 'extraRight', 'extraBottom', 'extraLeft', 'layoutMode', 'layoutExtent', 'infiniteWidth']);
-  if (Object.keys(value).some(key => !allowed.has(key))) throw new Error(`Invalid ${label}.`);
-  for (const [key, entry] of Object.entries(value)) {
-    if ((key === 'paperColor' || key === 'ruleLineColor') && (typeof entry !== 'string' || !/^#[0-9a-f]{6,8}$/i.test(entry))) throw new Error(`Invalid ${key}.`);
-    if (key === 'template' && (typeof entry !== 'string' || !PAGE_TEMPLATES.has(entry))) throw new Error('Invalid template.');
-    if (key === 'orientation' && entry !== 'portrait' && entry !== 'landscape') throw new Error('Invalid orientation.');
-    if (key === 'pageSize' && !['A3', 'A4', 'A5', 'Letter', 'Custom', 'Infinite'].includes(String(entry))) throw new Error('Invalid page size.');
-    if (key === 'layoutMode' && entry !== 'freeform' && entry !== 'document') throw new Error('Invalid writing layout.');
-    if (key === 'layoutExtent' && (typeof entry !== 'number' || !Number.isFinite(entry) || entry < 0)) throw new Error('Invalid layout extent.');
-    if (key === 'infiniteWidth' && (typeof entry !== 'number' || !Number.isFinite(entry) || entry <= 0)) throw new Error('Invalid Infinite width.');
-    if (key === 'margins' && !['No Margin', 'Normal', 'Narrow', 'Wide'].includes(String(entry))) throw new Error('Invalid margins.');
-    if (['extraHeight', 'extraTop', 'extraRight', 'extraBottom', 'extraLeft'].includes(key)
-      && (typeof entry !== 'number' || !Number.isFinite(entry) || entry < 0 || entry > 6000)) throw new Error(`Invalid ${key}.`);
-    if (key === 'templateFields') {
-      requirePlainObject(entry, 'template fields');
-      if (Object.keys(entry).length > 100 || Object.entries(entry).some(([field, fieldValue]) => field.length > 100 || typeof fieldValue !== 'string' || fieldValue.length > 10_000)) throw new Error('Invalid template fields.');
-    }
-  }
+  validatePagePropertyPatch(value, label, PAGE_TEMPLATES, PAGE_PROPERTY_FIELDS);
 }
 
 function requirePagePropertySnapshot(value: unknown): void {
@@ -93,25 +73,6 @@ function requirePagePropertySnapshot(value: unknown): void {
     requireId(entry.pageId, 'page identifier');
     requirePagePropertyPatch(entry.overrides, 'page property overrides');
   }
-}
-
-function requireNotebookCover(value: unknown): void {
-  requirePlainObject(value, 'notebook cover');
-  if (value.kind === 'template') {
-    if (typeof value.id !== 'string' || !NOTEBOOK_COVER_TEMPLATES.has(value.id) || Object.keys(value).some(key => !['kind', 'id'].includes(key))) {
-      throw new Error('Invalid notebook cover template.');
-    }
-    return;
-  }
-  if (value.kind === 'image') {
-    if (Object.keys(value).some(key => !['kind', 'dataUrl', 'position'].includes(key))) throw new Error('Invalid notebook cover.');
-    if (typeof value.dataUrl !== 'string' || value.dataUrl.length > 5_000_000 || !/^data:image\/(?:png|jpe?g|webp|gif);base64,[a-z0-9+/=]+$/i.test(value.dataUrl)) {
-      throw new Error('Invalid notebook cover image.');
-    }
-    if (value.position !== undefined && (typeof value.position !== 'string' || value.position.length > 80)) throw new Error('Invalid notebook cover position.');
-    return;
-  }
-  throw new Error('Invalid notebook cover.');
 }
 
 function requireUpdates(channel: string, updates: unknown): void {
@@ -169,6 +130,9 @@ async function validateArguments(channel: string, args: unknown[]): Promise<void
   if (channel === 'storage:setRoot' && (typeof args[0] !== 'string' || args[0].length > 4096)) throw new Error('Invalid storage folder.');
   if (channel === 'folder:create' || channel === 'canvasFile:create' || channel === 'notebook:create') {
     requireName(args[1], 'name'); requireOptionalId(args[2], 'parent identifier');
+    if (channel === 'notebook:create' && args[3] !== undefined && args[3] !== null) {
+      requireNotebookCover(args[3]);
+    }
   }
   if (channel === 'notebookSection:create') requireName(args[2], 'section name');
   if (channel === 'notebookPage:create') {
@@ -923,11 +887,11 @@ export function registerDomainHandlers() {
 
   // ---- NOTEBOOKS ----
 
-  registerHandler('notebook:create', async (event, workspaceId: string, name: string, folderId: string | null) => {
+  registerHandler('notebook:create', async (event, workspaceId: string, name: string, folderId: string | null, cover?: unknown) => {
     const dir = workspaceService.getWorkspaceDirById(workspaceId);
 
     // Create notebook dir
-    const notebook = {
+    const notebook: Record<string, unknown> = {
       id: generateId('nb'),
       workspaceId,
       folderId,
@@ -938,10 +902,11 @@ export function registerDomainHandlers() {
       order: 0,
       isPinned: false,
       defaultPageProperties: { ...DEFAULT_PAGE_PROPERTY_SET },
+      ...(cover ? { cover } : {}),
       deletedAt: null
     };
 
-    const nbDir = path.join(dir, 'Notebooks', notebook.id);
+    const nbDir = path.join(dir, 'Notebooks', notebook.id as string);
     await fsPromises.mkdir(path.join(nbDir, 'pages'), { recursive: true });
 
     await writeQueue.enqueue(path.join(nbDir, 'notebook.json'), JSON.stringify(notebook, null, 2));

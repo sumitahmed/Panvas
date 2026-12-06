@@ -1958,7 +1958,11 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
           ? { ...item, pagePropertyOverrides: overrides, updatedAt: Date.now() }
           : item),
       }));
-      void notebookRepository.setPagePropertyOverrides(workspace.id, pageId, overrides).catch(error => {
+      void notebookRepository.setPagePropertyOverrides(workspace.id, pageId, overrides).then(() => {
+        if (useCanvasStore.getState().legacySaveStatus === 'error') {
+          useCanvasStore.getState().setSaveStatus('idle');
+        }
+      }).catch(error => {
         console.error('[NotebookRenderer] page-property metadata save failed:', error);
         useCanvasStore.getState().setSaveStatus('error');
         useUIStore.getState().showToast('Page properties could not be saved.', 'error');

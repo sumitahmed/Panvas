@@ -120,12 +120,14 @@ function nextIdleWaitMs(now = Date.now(), drawingOnly = false): number {
 
 export function waitUntilUserIdle(
   signal?: AbortSignal,
-  options?: { drawingOnly?: boolean },
+  options?: { drawingOnly?: boolean; ignorePreemption?: boolean },
 ): Promise<void> {
   const drawingOnly = options?.drawingOnly === true;
+  const ignorePreemption = options?.ignorePreemption === true;
+  const isIgnoredPreemption = () => ignorePreemption && signal?.reason instanceof BackgroundSyncPreemptedError;
   const initialWait = nextIdleWaitMs(Date.now(), drawingOnly);
   if (initialWait === 0) return Promise.resolve();
-  if (signal?.aborted) {
+  if (signal?.aborted && !isIgnoredPreemption()) {
     return Promise.reject(signal.reason ?? new Error('Aborted'));
   }
 
@@ -140,6 +142,7 @@ export function waitUntilUserIdle(
       signal?.removeEventListener('abort', onAbort);
     };
     const onAbort = () => {
+      if (isIgnoredPreemption()) return;
       cleanup();
       reject(signal?.reason ?? new Error('Aborted'));
     };
@@ -154,7 +157,9 @@ export function waitUntilUserIdle(
       timer = setTimeout(evaluate, wait);
     };
     idleListeners.add(evaluate);
-    signal?.addEventListener('abort', onAbort, { once: true });
+    if (!signal?.aborted) {
+      signal?.addEventListener('abort', onAbort, { once: true });
+    }
     timer = setTimeout(evaluate, initialWait);
   });
 }
@@ -214,7 +219,7 @@ export function createSyncTimeSlicer(options: {
     if (shouldPreempt?.()) throw new BackgroundSyncPreemptedError();
     onPauseChange?.(true);
     try {
-      await waitUntilUserIdle(signal);
+      await waitUntilUserIdle(signal, { ignorePreemption: true });
     } finally {
       onPauseChange?.(false);
     }
@@ -249,7 +254,7 @@ export function createSyncTimeSlicer(options: {
         return;
       }
       if (!pauseOnInteraction && (isDrawingActive() || activeNavigationOwners.size > 0 || activeSelectionOwners.size > 0)) {
-        await waitUntilUserIdle(signal, { drawingOnly: true });
+        await waitUntilUserIdle(signal, { drawingOnly: true, ignorePreemption: true });
         sliceStart = nowHighRes();
         return;
       }
@@ -263,7 +268,7 @@ export function createSyncTimeSlicer(options: {
         if (pauseOnInteraction && isUserInteracting()) {
           await waitOrPreempt();
         } else if (!pauseOnInteraction && (isDrawingActive() || activeNavigationOwners.size > 0 || activeSelectionOwners.size > 0)) {
-          await waitUntilUserIdle(signal, { drawingOnly: true });
+          await waitUntilUserIdle(signal, { drawingOnly: true, ignorePreemption: true });
         }
         sliceStart = nowHighRes();
       }

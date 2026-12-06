@@ -48,7 +48,12 @@ export function canonicalizeJson(value: unknown): string {
   } else {
     const obj = value as Record<string, unknown>;
     // Fast path for StrokePoint objects: { x, y, pressure?, t? }
-    if (typeof obj.x === 'number' && typeof obj.y === 'number') {
+    if (
+      typeof obj.x === 'number' && Number.isFinite(obj.x)
+      && typeof obj.y === 'number' && Number.isFinite(obj.y)
+      && (obj.pressure === undefined || (typeof obj.pressure === 'number' && Number.isFinite(obj.pressure)))
+      && (obj.t === undefined || (typeof obj.t === 'number' && Number.isFinite(obj.t)))
+    ) {
       let onlyPointKeys = true;
       for (const k in obj) {
         if (k !== 'x' && k !== 'y' && k !== 'pressure' && k !== 't') {
@@ -92,7 +97,12 @@ export function canonicalizeJson(value: unknown): string {
 }
 
 function tryFastStrokePointJson(obj: Record<string, unknown>): string | null {
-  if (typeof obj.x !== 'number' || typeof obj.y !== 'number') return null;
+  if (
+    typeof obj.x !== 'number' || !Number.isFinite(obj.x)
+    || typeof obj.y !== 'number' || !Number.isFinite(obj.y)
+    || (obj.pressure !== undefined && (typeof obj.pressure !== 'number' || !Number.isFinite(obj.pressure)))
+    || (obj.t !== undefined && (typeof obj.t !== 'number' || !Number.isFinite(obj.t)))
+  ) return null;
   for (const k in obj) {
     if (k !== 'x' && k !== 'y' && k !== 'pressure' && k !== 't') return null;
   }

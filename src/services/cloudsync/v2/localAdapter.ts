@@ -2,6 +2,8 @@ import { defaultRemoteRecordLocalAdapter } from '../applyRemoteChanges.ts';
 import { LocalSyncPayloadSource } from '../payloadSource.ts';
 import { db } from '../../../database/schema.ts';
 import { sha256Bytes } from '../hash.ts';
+import { BackgroundSyncPreemptedError } from '../drawingActivity.ts';
+import { StaleSyncRunError } from '../runAuthority.ts';
 import { cloudApplyFailure, CloudOperationError } from '../errors.ts';
 import { contentIdentity } from './contentIdentity.ts';
 import { anonymizeWorkspaceId, traceSyncStage } from './syncTrace.ts';
@@ -153,6 +155,9 @@ export const syncV2LocalAdapter: SyncV2LocalAdapter = {
       else await db.transaction('rw', db.tables, apply);
       return { skipped };
     } catch (error) {
+      if (error instanceof BackgroundSyncPreemptedError || error instanceof StaleSyncRunError) {
+        throw error;
+      }
       // Sanitized trace only: the CloudOperationError reason class (e.g.
       // 'local-edit-during-sync'), or the error name for unexpected failures.
       // Raw messages never enter the trace.

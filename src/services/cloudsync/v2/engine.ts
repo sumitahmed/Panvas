@@ -477,6 +477,8 @@ export async function runCloudSyncV2(input: {
     const stagedBaselines = new Map<string, SyncV2BaselineRecord[]>();
     const pendingCleanSyncs: Array<[string, number]> = [];
     const nextCatalog = new Map(catalog.workspaces.map(item => [item.workspaceId, item]));
+    const unpushedLocalTombstoneWorkspaceIds = new Set<string>();
+    const tombstonedRemoteWorkspaceIds = new Set<string>();
     let catalogChanged = !catalogRead.value;
     const copiedWorkspaces = new Map<string, ScannedSyncEntity[]>();
 
@@ -531,8 +533,8 @@ export async function runCloudSyncV2(input: {
       // inspect the complete workspace so content/base proofs can distinguish
       // stale ownership metadata from a genuine edit. Rows are still guarded
       // at apply time unless this cycle proves the cloud copy is canonical.
-      let scanned = !copiedWorkspaces.has(workspaceId) && manifestRead.value && input.source.scanWorkspaceIncludingUnowned
-        ? snapshot.all ?? await input.source.scanWorkspaceIncludingUnowned(workspaceId, { slicer })
+      let scanned = !copiedWorkspaces.has(workspaceId) && manifestRead.value && (snapshot.all !== null || Boolean(input.source.scanWorkspaceIncludingUnowned))
+        ? snapshot.all ?? await input.source.scanWorkspaceIncludingUnowned!(workspaceId, { slicer })
         : initialScanned;
       if (manifestRead.value && !validManifest(manifestRead.value, workspaceId)) throw v2Failure('manifest-validation', 'invalid-manifest', 'read-manifest');
       const manifest = manifestRead.value;
@@ -588,7 +590,7 @@ export async function runCloudSyncV2(input: {
             },
             bytes: localRoot.bytes,
           };
-          input.onProgress?.('Repairing incomplete workspace rootâ€¦');
+          input.onProgress?.('Repairing incomplete workspace root…');
         } else {
           // Do not fabricate identity for a remote-only/incomplete workspace.
           // Quarantine it as a unit and keep syncing every other workspace.
@@ -824,6 +826,9 @@ export async function runCloudSyncV2(input: {
           });
           preservedDuringAdoption.add(key);
           if (choice === 'device') {
+            if (local && !local.entity.tombstone && !localChoiceBytes) {
+              throw v2Failure('local-scan', 'local-payload-unavailable', 'load-local', local.entity.entityType);
+            }
             const record: SyncV2Record = local
               ? { kind: local.entity.entityType, id: local.entity.entityId, parentId: local.entity.parentId, hash: local.hash, baseHash: remote?.hash ?? null, tombstone: local.entity.tombstone, ...(local.entity.entityType === 'asset' ? { encoding: 'asset-envelope-v1' as const } : {}) }
               : { ...remote!, hash: null, baseHash: remote!.hash, tombstone: true };
@@ -868,6 +873,9 @@ export async function runCloudSyncV2(input: {
           // locally deleted record that was never published is a tombstone
           // upload (null hash), never a live record with a null hash.
           const uploadBytes = local.entity.tombstone ? null : await resolveEntityBytes(local.entity, slicer);
+          if (!local.entity.tombstone && !uploadBytes) {
+            throw v2Failure('local-scan', 'local-payload-unavailable', 'load-local', local.entity.entityType);
+          }
           uploads.push({ record: { kind: local.entity.entityType, id: local.entity.entityId, parentId: local.entity.parentId, hash: local.hash, baseHash: base?.baseHash ?? null, tombstone: local.entity.tombstone, ...(local.entity.entityType === 'asset' && !local.entity.tombstone ? { encoding: 'asset-envelope-v1' as const } : {}) }, bytes: uploadBytes });
           return;
         }
@@ -879,8 +887,20 @@ export async function runCloudSyncV2(input: {
           return;
         }
         if (!local || !remote) return;
+        const needsBrowserOwnershipRepair = !remote.tombstone
+          && !currentOwnedKeys.has(key)
+          && (local.entity.ownership === 'unowned-recovery' || local.entity.ownership === 'foreign-recovery');
         const localMatchesRemote = local.entity.tombstone === remote.tombstone && (remote.tombstone || local.hash === remote.hash);
-        if (localMatchesRemote) { nextBaselines.set(key, baselineFor(remote, local.hash, manifest!.revision)); return; }
+        if (localMatchesRemote) {
+          if (needsBrowserOwnershipRepair) {
+            const verifiedBytes = await resolveEntityBytes(local.entity, slicer)
+              ?? await readRemoteObjectWithExactReplica(input.provider, remote.hash!, { workspaceId, entityKind: remote.kind, entityId: remote.id }, local);
+            downloads.push({ record: remote, bytes: verifiedBytes });
+            return;
+          }
+          nextBaselines.set(key, baselineFor(remote, local.hash, manifest!.revision));
+          return;
+        }
 
         const localBytesForDiff = !local.entity.tombstone ? await resolveEntityBytes(local.entity, slicer) : null;
         // Even with an incomplete baseline, identical document content is
@@ -891,6 +911,10 @@ export async function runCloudSyncV2(input: {
           if (await sha256Bytes(bytes) !== remote.hash) throw v2Failure('object-download', 'object-integrity-failed', 'download', remote.kind);
           const localContent = await contentIdentity(remote.kind, localBytesForDiff, slicer);
           if (localContent !== null && localContent === await contentIdentity(remote.kind, bytes, slicer)) {
+            if (needsBrowserOwnershipRepair) {
+              downloads.push({ record: remote, bytes });
+              return;
+            }
             nextBaselines.set(key, baselineFor(remote, local.hash, manifest!.revision));
             return;
           }
@@ -972,7 +996,12 @@ export async function runCloudSyncV2(input: {
         } else if (base && !localMatchesBase && remoteMatchesBase) {
           const tombstoneValid = !local.entity.tombstone || base.baseHash !== null;
           if (!tombstoneValid) result.conflicts.push({ workspaceId, kind: local.entity.entityType, id: local.entity.entityId });
-          else uploads.push({ record: { kind: local.entity.entityType, id: local.entity.entityId, parentId: local.entity.parentId, hash: local.hash, baseHash: base.baseHash, tombstone: local.entity.tombstone, ...(local.entity.entityType === 'asset' && !local.entity.tombstone ? { encoding: 'asset-envelope-v1' as const } : {}) }, bytes: localBytesForDiff });
+          else {
+            if (!local.entity.tombstone && !localBytesForDiff) {
+              throw v2Failure('local-scan', 'local-payload-unavailable', 'load-local', local.entity.entityType);
+            }
+            uploads.push({ record: { kind: local.entity.entityType, id: local.entity.entityId, parentId: local.entity.parentId, hash: local.hash, baseHash: base.baseHash, tombstone: local.entity.tombstone, ...(local.entity.entityType === 'asset' && !local.entity.tombstone ? { encoding: 'asset-envelope-v1' as const } : {}) }, bytes: localBytesForDiff });
+          }
         } else {
           result.conflicts.push({ workspaceId, kind: local.entity.entityType, id: local.entity.entityId });
         }
@@ -1042,10 +1071,17 @@ export async function runCloudSyncV2(input: {
       }
 
       const manifestChanged = repairedMissingRecords > 0 || uploads.length > 0 || (!manifest && scanned.some(entity => !entity.tombstone));
+      if (!manifest && !manifestChanged && scanned.length > 0 && scanned.every(entity => entity.tombstone)) {
+        unpushedLocalTombstoneWorkspaceIds.add(workspaceId);
+      }
       let committedManifest = manifest;
       if (manifestChanged) {
         const revision = (manifest?.revision ?? 0) + 1;
         committedManifest = { format: 'panvas-sync-v2-manifest', schemaVersion: 2, workspaceId, revision, records: [...nextRecords.values()] };
+      }
+      const committedRoot = committedManifest?.records.find(record => record.kind === 'workspace' && record.id === workspaceId);
+      if (committedRoot?.tombstone) {
+        tombstonedRemoteWorkspaceIds.add(workspaceId);
       }
 
       if (committedManifest) {
@@ -1321,7 +1357,20 @@ export async function runCloudSyncV2(input: {
     cycleEnded = true;
     const postSyncLocalIds = (await input.source.listWorkspaceIds()).filter(id => id !== 'default').sort();
     const postSyncRemoteIds = [...nextCatalog.values()].map(w => w.workspaceId).sort();
-    const converged = postSyncLocalIds.length === postSyncRemoteIds.length && postSyncLocalIds.every((id, idx) => id === postSyncRemoteIds[idx]);
+    const postSyncLocalSet = new Set(postSyncLocalIds);
+    const postSyncRemoteSet = new Set(postSyncRemoteIds);
+    // Unpushed local-only trashed workspaces are intentionally never uploaded,
+    // and remote tombstoned workspaces absent locally (purged from Trash or on
+    // a fresh device) are intentionally never resurrected. Verify that every
+    // live local workspace reached the catalog and every live remote workspace
+    // materialized locally.
+    const unpushedLiveLocal = postSyncLocalIds.filter(
+      id => !unpushedLocalTombstoneWorkspaceIds.has(id) && !postSyncRemoteSet.has(id),
+    );
+    const unmaterializedLiveRemote = postSyncRemoteIds.filter(
+      id => !tombstonedRemoteWorkspaceIds.has(id) && !postSyncLocalSet.has(id),
+    );
+    const converged = unpushedLiveLocal.length === 0 && unmaterializedLiveRemote.length === 0;
     traceSyncStage(traceRunId, 'convergence-check', { localWorkspaces: postSyncLocalIds.length, remoteWorkspaces: postSyncRemoteIds.length, converged });
     if (!converged && !reviewRequired && !workspaceReviewRequired) {
       const diagnostic = sanitizeCloudDiagnostic({ stage: 'convergence-check', reason: 'convergence-check-failed', operation: 'verify-convergence', retryable: false });

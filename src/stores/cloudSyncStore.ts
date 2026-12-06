@@ -846,16 +846,16 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
       }, isManualSync ? 180_000 : 90_000);
       const unsubInteraction = !isManualSync ? subscribeUserInteraction(interacting => {
         if (!interacting) return;
-        v2SyncRunner.cancelPending();
+        v2SyncRunner.cancelPending({ preserveManual: true });
         if (!runAbort.signal.aborted) runAbort.abort(new BackgroundSyncPreemptedError());
-        if (get().isSyncing || get().statusByProvider.googledrive === 'syncing') {
+        if (!v2SyncRunner.hasPendingManual && (get().isSyncing || get().statusByProvider.googledrive === 'syncing')) {
           set(state => ({
             isSyncing: false,
             statusByProvider: { ...state.statusByProvider, googledrive: idleStatusFor(state) },
             progress: null,
           }));
         }
-        if (get().autoSync) scheduleAutoCloudSync();
+        if (!v2SyncRunner.hasPendingManual && get().autoSync) scheduleAutoCloudSync();
       }) : null;
       try {
       if (!isManualSync && isUserInteracting()) {
@@ -957,9 +957,9 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
       });
       const localIds = await localWorkspaceIds();
       assertCurrent();
-      const rerunPending = v2SyncRunner.hasPending && (isManualSync || !isUserInteracting());
+      const rerunPending = v2SyncRunner.hasPending && (v2SyncRunner.hasPendingManual || isManualSync || !isUserInteracting());
       if (v2SyncRunner.hasPending && !rerunPending) {
-        v2SyncRunner.cancelPending();
+        v2SyncRunner.cancelPending({ preserveManual: true });
         if (get().autoSync) scheduleAutoCloudSync();
       }
       const finalStatus: CloudSyncStatus = v2.status === 'synced' ? 'synced' : v2.status === 'synced-review' ? 'synced-review' : v2.status === 'conflict' ? 'conflict' : v2.errorCode ? presentCloudError(new CloudOperationError(v2.errorCode, v2.diagnostic ?? { stage: 'sync-v2', reason: 'sync-failed' })).status : 'error';
@@ -1046,6 +1046,9 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
       } catch (error) {
         if (error instanceof BackgroundSyncPreemptedError) {
           try { assertCurrent(); } catch { return; }
+          if (v2SyncRunner.hasPendingManual) {
+            return;
+          }
           set(state => ({
             isSyncing: false,
             statusByProvider: { ...state.statusByProvider, googledrive: idleStatusFor(state) },
@@ -1067,9 +1070,9 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
           return;
         }
         const shown = presentCloudError(error, 'sync-v2');
-        const rerunPending = v2SyncRunner.hasPending && (isManualSync || !isUserInteracting());
+        const rerunPending = v2SyncRunner.hasPending && (v2SyncRunner.hasPendingManual || isManualSync || !isUserInteracting());
         if (v2SyncRunner.hasPending && !rerunPending) {
-          v2SyncRunner.cancelPending();
+          v2SyncRunner.cancelPending({ preserveManual: true });
           if (get().autoSync) scheduleAutoCloudSync();
         }
         logAccountSyncFailure(shown.diagnostic);
@@ -1093,7 +1096,7 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
           }));
         }
       }
-      });
+      }, { manual: isManualSync });
       return;
     }
 
@@ -1431,12 +1434,19 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
 useAuthStore.subscribe((state, previous) => {
   if ((state.user?.id ?? null) === (previous.user?.id ?? null)) return;
   invalidateSync(); deviceStates.clear();
+  const connection = useCloudSyncStore.getState().connectionByProvider.googledrive;
+  const restoredLastSynced = connection ? lastSuccess(connection) : null;
   useCloudSyncStore.setState(current => ({
     isSyncing: false, progress: null, lastError: null, lastDiagnostic: null,
     workspaceStatusById: {}, lastSyncedByWorkspaceId: {}, remoteWorkspaces: [],
-    lastSyncedByProvider: { ...current.lastSyncedByProvider, googledrive: null },
-    statusByProvider: { ...current.statusByProvider, googledrive: current.connectionByProvider.googledrive ? 'connected' : 'disconnected' },
+    lastSyncedByProvider: { ...current.lastSyncedByProvider, googledrive: restoredLastSynced },
+    statusByProvider: { ...current.statusByProvider, googledrive: current.connectionByProvider.googledrive ? (restoredLastSynced ? 'synced' : 'connected') : 'disconnected' },
   }));
+  const isElectron = typeof window !== 'undefined' && Boolean(window.panvas);
+  const canBackgroundSync = isElectron || hasBrowserGoogleToken();
+  if (connection && useCloudSyncStore.getState().autoSync && isOnline() && canBackgroundSync) {
+    scheduleAutoCloudSyncAfter(1_000);
+  }
 });
 
 export const AUTO_CLOUD_SYNC_DELAY_MS = 8_000;
