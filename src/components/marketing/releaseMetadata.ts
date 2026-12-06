@@ -82,8 +82,8 @@ export const PANVAS_RELEASE = {
     releaseNotesUrl: 'https://github.com/sumitahmed/Panvas/releases/tag/v0.1.17',
     checksumUrl: 'https://github.com/sumitahmed/Panvas/releases/download/v0.1.17/SHA256SUMS.txt',
     // Final artifact values are web metadata; the tagged installer stays unchanged.
-    checksumSha256: '4c66a9b77d6890f4fe7ba118991cd75735fc0c4425c01be9cb110b8e7e12750f',
-    installerSize: '300,244,785 bytes',
+    checksumSha256: '3081c6c36ecefaf8c375897d9747b90469e2ffe9d985ffd55e722c0c11027878',
+    installerSize: '300,244,940 bytes',
     checksumVerificationNote: 'Verify the installer against the official SHA-256 checksum published on the GitHub Releases page.',
   },
   web: {
