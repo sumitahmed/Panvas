@@ -1,7 +1,7 @@
 import React, { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState, useMemo, useCallback } from 'react';
 import { flushSync } from 'react-dom';
 import { useLocation } from 'wouter';
-import { Bookmark, BookOpen, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Download, FileEdit, Hand, Maximize2, Minus, MoreHorizontal, PanelLeftOpen, PanelRight, Pencil, Plus, RotateCcw, Scan, Wrench, X } from 'lucide-react';
+import { ArrowLeftRight, ArrowUpDown, Bookmark, BookOpen, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Copy, Download, FileEdit, Hand, Highlighter, Maximize2, MessageSquarePlus, Minus, MoreHorizontal, PanelLeftOpen, PanelRight, PanelTopOpen, Pencil, PenTool, Plus, RotateCcw, Scan, Wrench, X } from 'lucide-react';
 import '@/styles/pdf-reader.css';
 
 const LazyPdfContentEditorModal = lazy(() => import('./studio/PdfContentEditorModal'));
@@ -71,6 +71,13 @@ import { toggleBookmarkWithHistory } from '@/services/bookmarks/bookmarkHistory'
 import { isEventOrSelectionInsideAi, registerActiveSurface } from '@/ai/activeSurfaceRegistry';
 import { downscaleCanvasToJpeg, truncateSurfaceText } from '@/ai/surfaceSnapshot';
 import { createStickyNote, DEFAULT_STICKY_NOTE_COLOR, isLegacyStickyPlaceholderContent, isStickyNote } from '@/components/notebook/stickyNotes';
+import {
+  DEFAULT_PDF_HIGHLIGHT_COLOR,
+  extractPdfSelectionPayload,
+  PDF_HIGHLIGHT_SWATCHES,
+  visualRectToPdfSourceRect,
+  type PdfTextSelectionPayload,
+} from './pdfTextHighlight';
 
 function extractTipTapJsonText(node: any): string {
   if (!node || typeof node !== 'object') return '';
@@ -131,6 +138,9 @@ function centerElementHorizontally(scroller: HTMLElement, element: HTMLElement) 
 const offsetTopInScroller = (scroller: HTMLElement, element: HTMLElement) =>
   scroller.scrollTop + element.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
 
+const offsetLeftInScroller = (scroller: HTMLElement, element: HTMLElement) =>
+  scroller.scrollLeft + element.getBoundingClientRect().left - scroller.getBoundingClientRect().left;
+
 const KEY_TOOLS: Record<string, [0 | 1 | 2, any]> = {
   v: [0, 'select'], t: [0, 'text'], e: [0, 'erase'],
   p: [1, 'pen'], n: [1, 'pencil'], h: [1, 'highlighter'], m: [1, 'marker'],
@@ -154,13 +164,25 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
   const [contentEditorModal, setContentEditorModal] = useState<{ open: boolean; bytes: Uint8Array | null }>({ open: false, bytes: null });
   const [pdfStudioModal, setPdfStudioModal] = useState<{ open: boolean; bytes: Uint8Array | null }>({ open: false, bytes: null });
   const [resumedBannerPage, setResumedBannerPage] = useState<number | null>(null);
+  // Calm reading-first default: hide the floating drawing toolbar until the user opens Annotate.
+  const [isAnnotateOpen, setIsAnnotateOpen] = useState(false);
+  const [highlightColor, setHighlightColor] = useState<string>(DEFAULT_PDF_HIGHLIGHT_COLOR);
+  const [textSelectionMenu, setTextSelectionMenu] = useState<{
+    mode: 'popover' | 'context';
+    payload: PdfTextSelectionPayload;
+    x: number;
+    y: number;
+  } | null>(null);
+  const selectionMenuRef = useRef<HTMLDivElement>(null);
   const residentCenterRef = useRef(1);
   const hydratingScene = useRef(false);
 
   const { pdfDocument, numPages, isLoading, error } = usePdfDocument(page?.pdfDataId, pdfRevision);
   const workspaces = useWorkspaceStore(s => s.workspaces), notebooks = useWorkspaceStore(s => s.notebooks), { loadWorkspaceContents, setActiveNotebook, setActiveNotebookSection, setActivePage } = useWorkspaceStore.getState();
   const [location, setLocation] = useLocation();
-  const notebookModeLevel = useLayoutStore(s => s.notebookModeLevel), workspaceViewMode = useLayoutStore(s => s.workspaceViewMode), paneLayout = useLayoutStore(s => s.paneLayout), splitFullscreenSnapshot = useLayoutStore(s => s.splitFullscreenSnapshot), isBrowserFullscreen = useLayoutStore(s => s.isBrowserFullscreen), { setWorkspaceViewMode } = useLayoutStore.getState();
+  const notebookModeLevel = useLayoutStore(s => s.notebookModeLevel), workspaceViewMode = useLayoutStore(s => s.workspaceViewMode), scrollDirection = useLayoutStore(s => s.scrollDirection), paneLayout = useLayoutStore(s => s.paneLayout), splitFullscreenSnapshot = useLayoutStore(s => s.splitFullscreenSnapshot), isBrowserFullscreen = useLayoutStore(s => s.isBrowserFullscreen), isToolbarCollapsed = useLayoutStore(s => s.isToolbarCollapsed), { setWorkspaceViewMode, setToolbarCollapsed, toggleScrollDirection } = useLayoutStore.getState();
+  const isHorizontalScroll = scrollDirection === 'horizontal';
+  const isTextSelectable = workspaceViewMode !== 'present' && (!isAnnotateOpen || workspaceViewMode === 'read');
   const isFullscreenActive = isAnyWorkspaceFullscreen({
     notebookModeLevel,
     workspaceViewMode,
@@ -173,7 +195,7 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
   const { features: proFeatures } = useProExtensionRegistry();
   const canConvertToNotebook = hasProFeature('pdf-convert') && Boolean(proFeatures?.ConvertPdfToNotebookModalComponent);
   const pdfResidentRadius = resolvePdfResidentRadius({ isCompactViewport: useToolDock, hasTouchInput, lowRam: isLowRamDevice() });
-  const isPropertiesPanelOpen = useUIStore(s => s.isPropertiesPanelOpen), { togglePropertiesPanel } = useUIStore.getState();
+  const isPropertiesPanelOpen = useUIStore(s => s.isPropertiesPanelOpen), inspectorWidth = useUIStore(s => s.inspectorWidth), { togglePropertiesPanel } = useUIStore.getState();
 
   const notebook = page ? notebooks.find(item => item.id === page.notebookId) : undefined;
   const workspace = notebook ? workspaces.find(item => item.id === notebook.workspaceId) : undefined;
@@ -712,10 +734,16 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
     activatePage(target);
     requestAnimationFrame(() => {
       const scroller = documentScrollRef.current, element = pageElementRefs.current.get(target);
-      if (scroller && element) scroller.scrollTo({ top: Math.max(0, offsetTopInScroller(scroller, element) - 28), behavior: 'auto' });
+      if (scroller && element) {
+        if (isHorizontalScroll) {
+          scroller.scrollTo({ left: Math.max(0, offsetLeftInScroller(scroller, element) - 28), behavior: 'auto' });
+        } else {
+          scroller.scrollTo({ top: Math.max(0, offsetTopInScroller(scroller, element) - 28), behavior: 'auto' });
+        }
+      }
       requestAnimationFrame(() => { commandedPageRef.current = null; });
     });
-  }, [numPages, activatePage]);
+  }, [numPages, activatePage, isHorizontalScroll]);
 
 
   useEffect(() => {
@@ -945,11 +973,16 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
     pageFrames.current = pdfPageState.pageOrder.flatMap(sourcePage => {
       const element = pageElementRefs.current.get(sourcePage);
       if (!element) return [];
+      const rect = element.getBoundingClientRect();
+      if (isHorizontalScroll) {
+        const left = offsetLeftInScroller(scroller, element);
+        return [{ page: sourcePage, top: left, bottom: left + rect.width }];
+      }
       const top = offsetTopInScroller(scroller, element);
-      return [{ page: sourcePage, top, bottom: top + element.getBoundingClientRect().height }];
+      return [{ page: sourcePage, top, bottom: top + rect.height }];
     });
     refreshVisiblePage.current?.();
-  }, [pageDescriptors, pdfPageState, viewport.scale, containerSize.width, containerSize.height, paneLayout, geometryReady, isPhone, useToolDock]);
+  }, [pageDescriptors, pdfPageState, viewport.scale, containerSize.width, containerSize.height, paneLayout, geometryReady, isPhone, useToolDock, isHorizontalScroll]);
 
   // Page indication is cheap. Retain editing ownership until scrolling and
   // pointer gestures settle, then load exactly the latest visible page.
@@ -967,15 +1000,17 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
     const resolveVis = () => {
       scrollFrameRef.current = null;
       if (commandedPageRef.current) return;
-      const top = scroller.scrollTop, resolved = resolveActivePdfPage(pageFrames.current, top, top + scroller.clientHeight, liveRef.current.visiblePage);
+      const start = isHorizontalScroll ? scroller.scrollLeft : scroller.scrollTop;
+      const span = isHorizontalScroll ? scroller.clientWidth : scroller.clientHeight;
+      const resolved = resolveActivePdfPage(pageFrames.current, start, start + span, liveRef.current.visiblePage);
       if (resolved) retainNearbyPages(resolved);
       if (resolved && resolved !== liveRef.current.visiblePage) { liveRef.current.visiblePage = resolved; setVisiblePage(resolved); }
     };
     const onScroll = () => {
-      const nextTop = scroller.scrollTop;
-      if (Math.abs(nextTop - prevScrollTopRef.current) > 2) {
-        scrollDirectionRef.current = nextTop >= prevScrollTopRef.current ? 1 : -1;
-        prevScrollTopRef.current = nextTop;
+      const nextOffset = isHorizontalScroll ? scroller.scrollLeft : scroller.scrollTop;
+      if (Math.abs(nextOffset - prevScrollTopRef.current) > 2) {
+        scrollDirectionRef.current = nextOffset >= prevScrollTopRef.current ? 1 : -1;
+        prevScrollTopRef.current = nextOffset;
       }
       if (timer !== null) clearTimeout(timer);
       if (isZooming()) { timer = setTimeout(onScroll, 180); return; }
@@ -991,6 +1026,15 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
       }
       const target = e.target as HTMLElement | null;
       if (target?.closest('pre, .panvas-table-scroll, .tableWrapper, [data-panvas-horizontal-scroll]')) return;
+      if (isHorizontalScroll) {
+        // In horizontal reading mode, map standard vertical mouse wheel directly to horizontal page glide.
+        if (e.deltaY !== 0 && Math.abs(e.deltaX) < Math.abs(e.deltaY)) {
+          e.preventDefault();
+          const deltaScale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? scroller.clientWidth : 1;
+          scroller.scrollLeft += e.deltaY * deltaScale;
+        }
+        return;
+      }
       if (e.deltaX !== 0) {
         const fitsHorizontally = pdfFitsHorizontallyRef.current
           || doesContentFitHorizontally(scroller.scrollWidth, scroller.clientWidth, 2);
@@ -1014,7 +1058,7 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
       if (scrollFrameRef.current !== null) cancelAnimationFrame(scrollFrameRef.current);
       scrollFrameRef.current = null;
     };
-  }, [notebookEngine, activatePage, retainNearbyPages, pdfPageState.pageOrder, getZoomScale, setZoomStable, isZooming, geometryReady]);
+  }, [notebookEngine, activatePage, retainNearbyPages, pdfPageState.pageOrder, getZoomScale, setZoomStable, isZooming, geometryReady, isHorizontalScroll]);
 
   // Direction-aware idle lookahead pre-render into bounded PdfRenderCache.
   // Yields whenever active drawing, navigation gestures, or pinch-zoom is in flight.
@@ -1159,7 +1203,10 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
       const tk = KEY_TOOLS[key];
       if (key === 'arrowleft') navigateToPage(pdfPageState.pageOrder[Math.max(0, currentOrderIndex - 1)] ?? currentPage);
       else if (key === 'arrowright') navigateToPage(pdfPageState.pageOrder[Math.min(pdfPageState.pageOrder.length - 1, currentOrderIndex + 1)] ?? currentPage);
-      else if (tk) ([t.setMode, t.setDrawingTool, t.setShapeTool][tk[0]] as (x: any) => void)(tk[1]);
+      else if (tk) {
+        setIsAnnotateOpen(true);
+        ([t.setMode, t.setDrawingTool, t.setShapeTool][tk[0]] as (x: any) => void)(tk[1]);
+      }
       else if (key === 'delete' || key === 'backspace') s.deleteSelection();
       else if (key === 'escape') s.clearSelection();
     };
@@ -1505,8 +1552,8 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
   const rawScrollerWidth = scrollViewportSize.width > 0
     ? scrollViewportSize.width
     : Math.max(100, containerSize.width - (!useOverlaySidebar && isSidebarOpen && notPresent ? (sidebarWidth || pdfSidebarWidth) : 0));
-  const availableReadingWidth = Math.max(100, rawScrollerWidth - scrollerHorizPadding - (desktopInspectorDocked ? 288 : 0));
-  const pdfFitsHorizontally = containerSize.width <= 0 || doesContentFitHorizontally(maxScaledRowWidth, availableReadingWidth, 2);
+  const availableReadingWidth = Math.max(100, rawScrollerWidth - scrollerHorizPadding - (desktopInspectorDocked ? inspectorWidth : 0));
+  const pdfFitsHorizontally = !isHorizontalScroll && (containerSize.width <= 0 || doesContentFitHorizontally(maxScaledRowWidth, availableReadingWidth, 2));
   pdfFitsHorizontallyRef.current = pdfFitsHorizontally;
   useLayoutEffect(() => {
     if (pdfFitsHorizontally && documentScrollRef.current && documentScrollRef.current.scrollLeft !== 0) {
@@ -1549,6 +1596,180 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
     }
   }, [pdfDocCacheKey]);
 
+  // Dismiss the text-selection highlight menu on outside click, Escape, or scroll.
+  useEffect(() => {
+    if (!textSelectionMenu) return undefined;
+    const onPointerDown = (event: PointerEvent) => {
+      if (selectionMenuRef.current?.contains(event.target as Node)) return;
+      setTextSelectionMenu(null);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setTextSelectionMenu(null);
+    };
+    const scroller = documentScrollRef.current;
+    const onScroll = () => setTextSelectionMenu(null);
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    scroller?.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+      scroller?.removeEventListener('scroll', onScroll);
+    };
+  }, [textSelectionMenu]);
+
+  const openSelectionPopoverFromDom = useCallback(() => {
+    if (!isTextSelectable || typeof window === 'undefined') return;
+    const payload = extractPdfSelectionPayload(window.getSelection(), getZoomScale());
+    if (!payload) {
+      setTextSelectionMenu(null);
+      return;
+    }
+    const menuWidth = 286;
+    const x = Math.max(12, Math.min(window.innerWidth - menuWidth - 12, (payload.anchorRect.left + payload.anchorRect.right) / 2 - menuWidth / 2));
+    const preferBelow = payload.anchorRect.bottom + 54 < window.innerHeight - 16;
+    const y = preferBelow ? payload.anchorRect.bottom + 8 : Math.max(12, payload.anchorRect.top - 48);
+    setTextSelectionMenu({ mode: 'popover', payload, x, y });
+  }, [getZoomScale, isTextSelectable]);
+
+  const handleStageContextMenu = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
+    if (typeof window === 'undefined') return;
+    const payload = extractPdfSelectionPayload(window.getSelection(), getZoomScale());
+    if (!payload) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const menuWidth = 232;
+    const menuHeight = 196;
+    const x = Math.max(10, Math.min(window.innerWidth - menuWidth - 10, event.clientX));
+    const y = Math.max(10, Math.min(window.innerHeight - menuHeight - 10, event.clientY));
+    setTextSelectionMenu({ mode: 'context', payload, x, y });
+  }, [getZoomScale]);
+
+  const applyTextSelectionHighlight = useCallback((
+    payload: PdfTextSelectionPayload,
+    color: string,
+    options?: { addNote?: boolean },
+  ) => {
+    const meta = liveRef.current;
+    if (!meta.workspaceId || !meta.notebookId || !meta.pageId) return;
+    const targetPage = payload.sourcePage;
+    const desc = meta.descriptors[targetPage] ?? FALLBACK_DESC;
+    const pageRotation = pdfPageState.rotations[targetPage] ?? 0;
+    const pageNoteSpace = targetPage === currentPage && activeSceneReady ? noteSpace : desc.noteSpace;
+    const geom = pdfSurroundingGeometry(desc.source, pageRotation, pageNoteSpace);
+    const createdAt = Date.now();
+    const activeLayerId = notebookEngine.layers.getActiveLayerId();
+
+    const createdShapes: Shape[] = payload.visualRects.map(vRect => {
+      const sRect = visualRectToPdfSourceRect(vRect, geom.sheet, geom.offset, pageRotation);
+      return {
+        id: generateId('shape'),
+        type: 'shape',
+        shapeType: 'rectangle',
+        x: sRect.x,
+        y: sRect.y,
+        width: sRect.width,
+        height: sRect.height,
+        color,
+        strokeWidth: 0,
+        fill: color,
+        rotation: 0,
+        opacity: 0.36,
+        createdAt,
+        layerId: activeLayerId,
+        metadata: {
+          pdfAnnotationKind: 'text-highlight',
+          selectedText: payload.text.slice(0, 600),
+        },
+      };
+    });
+
+    let createdNote: TextObject | null = null;
+    if (options?.addNote && createdShapes.length > 0) {
+      const anchor = createdShapes[0];
+      const noteX = Math.max(12, Math.min(geom.source.width - 210, anchor.x + anchor.width + 12));
+      const noteY = Math.max(12, anchor.y);
+      const baseNote = createStickyNote({ id: generateId('txt'), x: noteX, y: noteY, color: DEFAULT_STICKY_NOTE_COLOR });
+      createdNote = {
+        ...baseNote,
+        layerId: activeLayerId,
+        content: {
+          type: 'doc',
+          content: [
+            {
+              type: 'paragraph',
+              content: [{ type: 'text', text: payload.text.slice(0, 180) }],
+            },
+          ],
+        },
+        metadata: { ...baseNote.metadata, pdfAnnotationKind: 'note' },
+      };
+    }
+
+    const storageId = pdfAnnotationStorageId(meta.pageId, targetPage);
+    const engineOwnsTarget = targetPage === currentPage && notebookEngine.getDrawingOwnership().pageId === storageId;
+
+    if (engineOwnsTarget) {
+      const applyMutation = (isUndo: boolean) => {
+        if (notebookEngine.getDrawingOwnership().pageId !== storageId) return;
+        for (const shape of createdShapes) {
+          if (isUndo) notebookEngine.shapes.removeShape(shape.id);
+          else if (!notebookEngine.shapes.getShape(shape.id)) notebookEngine.shapes.addShape(structuredClone(shape));
+        }
+        if (createdNote) {
+          if (isUndo) notebookEngine.texts.removeText(createdNote.id);
+          else if (!notebookEngine.texts.getTexts().some(t => t.id === createdNote!.id)) {
+            notebookEngine.texts.addText(structuredClone(createdNote));
+          }
+          setTextObjects([...notebookEngine.texts.getTexts()]);
+        }
+        if (isUndo) notebookEngine.selection.clearSelection();
+        notebookEngine.drawing.redraw();
+        const nextData = notebookEngine.getDrawingData();
+        patchDescriptor(targetPage, { drawing: nextData });
+        void savePdfPageDrawing(meta.workspaceId!, meta.notebookId!, meta.pageId!, targetPage, nextData);
+      };
+
+      const command: HistoryCommand = {
+        description: `Highlight text on PDF page ${targetPage}`,
+        execute: () => applyMutation(false),
+        undo: () => applyMutation(true),
+      };
+      notebookEngine.history.push(command);
+    } else {
+      const baseDrawing = desc.drawing ?? createEmptyDrawingData();
+      const nextObjects = [
+        ...(baseDrawing.objects ?? []),
+        ...createdShapes.map(s => structuredClone(s)),
+        ...(createdNote ? [structuredClone(createdNote)] : []),
+      ];
+      const nextDrawing: DrawingData = {
+        ...baseDrawing,
+        version: 2,
+        objects: nextObjects,
+      };
+      patchDescriptor(targetPage, { drawing: nextDrawing });
+      void savePdfPageDrawing(meta.workspaceId, meta.notebookId, meta.pageId, targetPage, nextDrawing);
+    }
+
+    setHighlightColor(color);
+    setTextSelectionMenu(null);
+    if (options?.addNote) setIsAnnotateOpen(true);
+    try {
+      window.getSelection()?.removeAllRanges();
+    } catch {
+      // Ignore selection clear failures.
+    }
+  }, [activeSceneReady, currentPage, noteSpace, notebookEngine, pdfPageState.rotations]);
+
+  const copySelectedPdfText = useCallback((text: string) => {
+    void navigator.clipboard?.writeText(text).then(
+      () => useUIStore.getState().showToast('Copied selected text', 'success'),
+      () => useUIStore.getState().showToast('Could not copy text', 'error'),
+    );
+    setTextSelectionMenu(null);
+  }, []);
+
   if (isLoading || error || !pdfDocument) {
     return (
       <main className="panvas-pdf-status-screen">
@@ -1570,25 +1791,26 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
     <NotebookPageUtilities engine={notebookEngine} workspaceId={workspace?.id} notebookId={notebook?.id} ownerId={ownerId} editable={editable} onPageDataPersisted={handlePageAudioPersisted} onChange={handleLayersChange} compact={compact} />
   );
   const effectiveFooterWidth = containerSize.width > 0
-    ? Math.max(240, containerSize.width - (desktopInspectorDocked ? 288 : 0))
+    ? Math.max(240, containerSize.width - (desktopInspectorDocked ? inspectorWidth : 0))
     : 0;
+  const pdfFullscreenToolbarAvailableWidth = containerSize.width > 0
+    ? Math.max(240, containerSize.width - (desktopInspectorDocked ? inspectorWidth : 0) - 180)
+    : null;
 
   const renderBottomNav = (isSheet?: boolean) => (
-    <BottomNavigation page={currentOrderIndex + 1} totalPages={numPages} onPageChange={goToOrderPage} engine={notebookEngine} zoom={viewport.scale} onZoom={setZoomStable} onFitWidth={handleFitWidth} onFitPage={handleFitPage} onExport={handleExport} isExporting={isExporting} onConvertToNotebook={page?.pdfDataId && canConvertToNotebook ? () => setConvertModalOpen(true) : undefined} onEditContent={page?.pdfDataId ? () => void handleOpenContentEditor() : undefined} onOpenPdfTools={page?.pdfDataId ? () => void handleOpenPdfStudio() : undefined} documentId={documentSessionId ?? undefined} currentPage={currentPage} workspaceId={workspace?.id} onToggleBookmark={handleToggleBookmark} onCollapse={isSheet ? undefined : () => setIsBottomNavCollapsed(true)} onToggleFullscreen={isSheet ? undefined : handleToggleFullscreen} isFullscreen={isFullscreenActive} variant={isSheet ? 'sheet' : 'footer'} containerWidth={effectiveFooterWidth} />
+    <BottomNavigation page={currentOrderIndex + 1} totalPages={numPages} onPageChange={goToOrderPage} engine={notebookEngine} zoom={viewport.scale} onZoom={setZoomStable} onFitWidth={handleFitWidth} onFitPage={handleFitPage} onExport={handleExport} isExporting={isExporting} onConvertToNotebook={page?.pdfDataId && canConvertToNotebook ? () => setConvertModalOpen(true) : undefined} onEditContent={page?.pdfDataId ? () => void handleOpenContentEditor() : undefined} onOpenPdfTools={page?.pdfDataId ? () => void handleOpenPdfStudio() : undefined} documentId={documentSessionId ?? undefined} currentPage={currentPage} workspaceId={workspace?.id} onToggleBookmark={handleToggleBookmark} onCollapse={isSheet ? undefined : () => setIsBottomNavCollapsed(true)} onToggleFullscreen={isSheet ? undefined : handleToggleFullscreen} isFullscreen={isFullscreenActive} scrollDirection={scrollDirection} onToggleScrollDirection={toggleScrollDirection} variant={isSheet ? 'sheet' : 'footer'} containerWidth={effectiveFooterWidth} />
   );
 
   return (
-    <main className={`panvas-pdf-workspace ${useToolDock ? 'panvas-mobile-docked' : ''}`} ref={containerRef}>
-      {!useToolDock && notPresent && isFocus && (
-        <div
-          className="panvas-pdf-fullpage-controls panvas-layer-toolbar panvas-floating-surface"
-          style={{ left: 'max(12px, env(safe-area-inset-left))', right: 'auto' }}
-        >
-          <button type="button" aria-label="PDF pages" className="panvas-icon-control" onClick={toggleSidebar}><PanelLeftOpen size={18} /></button>
-          <span className="panvas-pdf-header-fit-btn">{currentOrderIndex + 1} / {numPages}</span>
-          <button type="button" aria-label="Open page and view inspector" className="panvas-icon-control" onClick={togglePropertiesPanel}><PanelRight size={18} /></button>
-        </div>
-      )}
+    <main
+      className={`panvas-pdf-workspace ${useToolDock ? 'panvas-mobile-docked' : ''}`}
+      data-focus={isFocus ? 'true' : 'false'}
+      data-annotate={isAnnotateOpen ? 'true' : 'false'}
+      data-text-selectable={isTextSelectable ? 'true' : 'false'}
+      data-scroll-direction={scrollDirection}
+      data-toolbar-collapsed={isFocus && (isToolbarCollapsed || !isAnnotateOpen) ? 'true' : 'false'}
+      ref={containerRef}
+    >
       {useToolDock && mobileControlsOpen && (
         <div className="panvas-pdf-controls-sheet panvas-mobile-sheet panvas-overlay">
           <button type="button" className="panvas-sheet-close" onClick={() => setMobileControlsOpen(false)}>Done</button>
@@ -1612,7 +1834,7 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
       )}
 
       <div className="panvas-pdf-stage">
-        {!useOverlaySidebar && notPresent && (
+        {!useOverlaySidebar && notPresent && !isFocus && (
           <div
             ref={sidebarRef}
             data-open={isSidebarOpen ? 'true' : 'false'}
@@ -1651,26 +1873,32 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
           ref={documentScrollRef}
           data-panvas-scroll-viewport
           onPointerDownCapture={handleDockTapStart}
-          onPointerUp={handleDockTapEnd}
+          onPointerUp={e => {
+            handleDockTapEnd(e);
+            if (isTextSelectable) {
+              requestAnimationFrame(() => openSelectionPopoverFromDom());
+            }
+          }}
+          onContextMenu={handleStageContextMenu}
           style={{
             overscrollBehaviorX: 'none',
-            overflowX: pdfFitsHorizontally ? 'hidden' : 'auto',
-            ...(hasTouchInput ? { touchAction: pdfFitsHorizontally ? 'pan-y' : 'pan-x pan-y' } : {}),
+            overflowX: isHorizontalScroll || !pdfFitsHorizontally ? 'auto' : 'hidden',
+            ...(hasTouchInput ? { touchAction: isHorizontalScroll || !pdfFitsHorizontally ? 'pan-x pan-y' : 'pan-y' } : {}),
           }}
           className={useToolDock ? 'panvas-pdf-docked-viewport panvas-pdf-docked-scroll' : 'panvas-pdf-scroll-viewport'}
           aria-label="PDF document pages"
         >
           <div
-            className="panvas-pdf-pages-col"
+            className={`panvas-pdf-pages-col ${isHorizontalScroll ? 'panvas-pdf-pages-col--horizontal' : ''}`}
             style={{
               boxSizing: 'border-box',
               paddingBlock: 0,
               paddingBottom: '2rem',
-              paddingRight: desktopInspectorDocked ? 288 : undefined,
+              paddingRight: desktopInspectorDocked ? inspectorWidth : undefined,
             }}
           >
             {!geometryReady && <div className="panvas-pdf-preparing">Preparing stable page layout…</div>}
-            {geometryReady && pdfPageState.pageOrder.reduce<number[][]>((rows, sp, i) => (!isPhone && paneLayout === 'two-page' && i % 2 ? rows[rows.length - 1].push(sp) : rows.push([sp]), rows), []).map(row => (
+            {geometryReady && pdfPageState.pageOrder.reduce<number[][]>((rows, sp, i) => (!isPhone && !isHorizontalScroll && paneLayout === 'two-page' && i % 2 ? rows[rows.length - 1].push(sp) : rows.push([sp]), rows), []).map(row => (
               <div key={row.join('-')} className="panvas-pdf-pages-row">
                 {row.map(sourcePage => {
                   const descriptor = pageDescriptors[sourcePage] ?? FALLBACK_DESC;
@@ -1682,6 +1910,7 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
                     ref={el => { if (el) pageElementRefs.current.set(sourcePage, el); else pageElementRefs.current.delete(sourcePage); }}
                     data-pdf-source-page={sourcePage}
                     onPointerDownCapture={e => {
+                      if (isTextSelectable) return;
                       if (active || annotationGestureActive.current || notebookEngine.input.navigationGestures.active || isZooming()) return;
                       if (e.pointerType === 'touch' && toolState.mode === 'hand') return;
                       flushSync(() => activatePage(sourcePage));
@@ -1749,8 +1978,8 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
           ref={chromeLayerRef}
           className="panvas-layer-toolbar panvas-pdf-chrome-layer"
           style={{
-            left: !useOverlaySidebar && isSidebarOpen && notPresent ? pdfSidebarWidth : 0,
-            right: desktopInspectorDocked ? 288 : 0,
+            left: !useOverlaySidebar && isSidebarOpen && notPresent && !isFocus ? pdfSidebarWidth : 0,
+            right: desktopInspectorDocked ? inspectorWidth : 0,
           }}
         >
           {useOverlaySidebar && notPresent && (
@@ -1779,17 +2008,82 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
             </div>
           )}
 
-          {!useToolDock && !isSidebarOpen && notPresent && (
+          {!useToolDock && !isSidebarOpen && notPresent && !isFocus && (
             <div className="panvas-pdf-reopen-host">
               <button type="button" onClick={() => setIsSidebarOpen(true)} className="panvas-floating-surface panvas-pdf-reopen-btn" aria-label="Open Sidebar"><PanelLeftOpen size={18} /></button>
             </div>
           )}
 
-          {!useToolDock && (
+          {!useToolDock && notPresent && isFocus && (
             <div className="panvas-pdf-top-center">
-              <div className="panvas-pdf-top-toolbar-host">
-                {workspaceViewMode === 'edit' && <NotebookFloatingToolbar engine={notebookEngine} editor={activeEditor} saveKey={ownerId} workspaceId={workspace?.id} />}
-              </div>
+              {isToolbarCollapsed || !isAnnotateOpen ? (
+                <div className="panvas-floating-surface pointer-events-auto inline-flex h-8 items-center gap-1 rounded-full border border-panvas-border-default bg-panvas-bg-elevated/92 px-2 text-xs font-medium tabular-nums text-panvas-text-secondary backdrop-blur-md">
+                  <span className="px-1.5 select-none">{currentOrderIndex + 1} / {numPages}</span>
+                  <span className="h-3.5 w-px bg-panvas-border-subtle" aria-hidden="true" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (workspaceViewMode !== 'edit') setWorkspaceViewMode('edit');
+                      setIsAnnotateOpen(true);
+                      setToolbarCollapsed(false);
+                    }}
+                    data-testid="pdf-fullscreen-expand-toolbar"
+                    className="inline-flex h-6 items-center gap-1 rounded-full px-2 text-xs text-panvas-text-secondary transition-[background-color,color,transform] duration-150 ease-out hover:bg-panvas-bg-hover hover:text-panvas-text-primary active:scale-[0.97] focus-ring"
+                    title="Annotate PDF"
+                    aria-label="Show fullscreen tools"
+                  >
+                    <PenTool size={12} aria-hidden="true" />
+                    <span>Annotate</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={toggleScrollDirection}
+                    aria-pressed={isHorizontalScroll}
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-full text-panvas-text-secondary transition-[background-color,color,transform] duration-150 ease-out hover:bg-panvas-bg-hover hover:text-panvas-text-primary active:scale-[0.97] focus-ring"
+                    title={isHorizontalScroll ? 'Switch to vertical scrolling' : 'Switch to horizontal scrolling'}
+                    aria-label={isHorizontalScroll ? 'Switch to vertical scrolling' : 'Switch to horizontal scrolling'}
+                  >
+                    {isHorizontalScroll ? <ArrowUpDown size={12} /> : <ArrowLeftRight size={12} />}
+                  </button>
+                </div>
+              ) : (
+                <div className="panvas-floating-surface pointer-events-auto flex w-fit max-w-full items-center gap-1 rounded-2xl p-1" role="toolbar" aria-label="Fullscreen PDF tools">
+                  {workspaceViewMode === 'edit' && (
+                    <NotebookFloatingToolbar
+                      engine={notebookEngine}
+                      editor={activeEditor}
+                      saveKey={ownerId}
+                      workspaceId={workspace?.id}
+                      embedded
+                      hideCollapseButton
+                      fullscreenToolOnly
+                      availableWidth={pdfFullscreenToolbarAvailableWidth}
+                    />
+                  )}
+                  <span className="px-2 text-xs font-medium tabular-nums text-panvas-text-tertiary select-none whitespace-nowrap">
+                    {currentOrderIndex + 1} / {numPages}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => { setToolbarCollapsed(true); setIsAnnotateOpen(false); }}
+                    className="panvas-icon-control shrink-0 active:scale-[0.97] focus-ring"
+                    title="Hide fullscreen tools"
+                    aria-label="Hide fullscreen tools"
+                  >
+                    <PanelTopOpen size={15} className="rotate-180" />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {!useToolDock && !isFocus && (
+            <div className="panvas-pdf-top-center">
+              {workspaceViewMode === 'edit' && isAnnotateOpen && (
+                <div className="panvas-pdf-top-toolbar-host">
+                  <NotebookFloatingToolbar engine={notebookEngine} editor={activeEditor} saveKey={ownerId} workspaceId={workspace?.id} />
+                </div>
+              )}
               {undoSnapshot && (
                 <div className="mt-2" role="status" aria-live="polite">
                   <div className="panvas-pdf-undo-banner">
@@ -1825,11 +2119,49 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
             </div>
           )}
 
-          {!useToolDock && notPresent && (
+          {!useToolDock && notPresent && !isFocus && (
             <div className="panvas-pdf-top-right">
-              {renderPageUtils(containerSize.width < 900)}
-              <button type="button" onClick={togglePropertiesPanel} aria-pressed={isPropertiesPanelOpen} className={`${iconButtonClass} panvas-floating-surface ${isPropertiesPanelOpen ? 'panvas-pdf-btn--active' : ''}`} aria-label="Open page and view inspector"><PanelRight size={16} /></button>
-              {!isFocus && <NotebookWorkspaceControls focusOnly embedded />}
+              <div className="panvas-pdf-reader-pill panvas-floating-surface" role="toolbar" aria-label="PDF reader actions">
+                <button
+                  type="button"
+                  data-testid="pdf-annotate-toggle"
+                  onClick={() => {
+                    if (!isAnnotateOpen && workspaceViewMode !== 'edit') setWorkspaceViewMode('edit');
+                    setIsAnnotateOpen(v => !v);
+                  }}
+                  aria-pressed={isAnnotateOpen}
+                  className={`panvas-pdf-annotate-btn focus-ring ${isAnnotateOpen ? 'panvas-pdf-annotate-btn--active' : ''}`}
+                  title={isAnnotateOpen ? 'Return to calm reading mode (text selection enabled)' : 'Open ink and annotation tools'}
+                  aria-label={isAnnotateOpen ? 'Close annotation toolbar' : 'Annotate PDF'}
+                >
+                  <PenTool size={14} aria-hidden="true" />
+                  <span className="max-[960px]:hidden">{isAnnotateOpen ? 'Done' : 'Annotate'}</span>
+                </button>
+                <span className="panvas-pdf-divider my-0 mx-0.5" aria-hidden="true" />
+                <button
+                  type="button"
+                  data-testid="pdf-scroll-direction-toggle"
+                  onClick={toggleScrollDirection}
+                  aria-pressed={isHorizontalScroll}
+                  className={`${iconButtonClass} ${isHorizontalScroll ? 'panvas-pdf-btn--active' : ''}`}
+                  title={isHorizontalScroll ? 'Horizontal scrolling (click for vertical)' : 'Vertical scrolling (click for horizontal)'}
+                  aria-label={isHorizontalScroll ? 'Switch to vertical scrolling' : 'Switch to horizontal scrolling'}
+                >
+                  {isHorizontalScroll ? <ArrowLeftRight size={15} /> : <ArrowUpDown size={15} />}
+                </button>
+                {isAnnotateOpen && renderPageUtils(true)}
+                <button
+                  type="button"
+                  onClick={togglePropertiesPanel}
+                  aria-pressed={isPropertiesPanelOpen}
+                  className={`${iconButtonClass} ${isPropertiesPanelOpen ? 'panvas-pdf-btn--active' : ''}`}
+                  title="Page & view"
+                  aria-label="Open page and view inspector"
+                >
+                  <PanelRight size={15} />
+                </button>
+                <NotebookWorkspaceControls focusOnly embedded />
+              </div>
             </div>
           )}
         </div>
@@ -1868,6 +2200,134 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
           />
         </div>
       )}
+      {/* Floating Text-Selection Highlight Popover & Right-Click Highlight Context Menu */}
+      {textSelectionMenu && (
+        <div
+          ref={selectionMenuRef}
+          role={textSelectionMenu.mode === 'context' ? 'menu' : 'toolbar'}
+          aria-label="Selected PDF text actions"
+          data-testid={textSelectionMenu.mode === 'context' ? 'pdf-text-context-menu' : 'pdf-text-selection-popover'}
+          style={{ left: textSelectionMenu.x, top: textSelectionMenu.y }}
+          className={
+            textSelectionMenu.mode === 'context'
+              ? 'panvas-pdf-text-context-menu panvas-layer-popover fixed z-[10050] w-[232px] rounded-xl border border-panvas-border-default bg-panvas-bg-elevated/98 p-1.5 shadow-floating backdrop-blur-xl'
+              : 'panvas-pdf-selection-popover panvas-layer-popover fixed z-[10050] inline-flex items-center gap-1 rounded-full border border-panvas-border-default bg-panvas-bg-elevated/98 px-2 py-1 shadow-floating backdrop-blur-xl'
+          }
+          onMouseDown={e => e.preventDefault()}
+        >
+          {textSelectionMenu.mode === 'popover' ? (
+            <>
+              <div className="flex items-center gap-1 pr-0.5" role="group" aria-label="Highlight color">
+                {PDF_HIGHLIGHT_SWATCHES.map(swatch => (
+                  <button
+                    key={swatch.id}
+                    type="button"
+                    onClick={() => applyTextSelectionHighlight(textSelectionMenu.payload, swatch.hex)}
+                    aria-label={`Highlight ${swatch.label}`}
+                    title={`Highlight ${swatch.label}`}
+                    className={`panvas-pdf-hl-swatch ${highlightColor === swatch.hex ? 'panvas-pdf-hl-swatch--active' : ''}`}
+                    style={{ backgroundColor: swatch.hex }}
+                  />
+                ))}
+              </div>
+              <span className="h-4 w-px bg-panvas-border-subtle" aria-hidden="true" />
+              <button
+                type="button"
+                data-testid="pdf-selection-highlight-btn"
+                onClick={() => applyTextSelectionHighlight(textSelectionMenu.payload, highlightColor)}
+                className="panvas-pdf-pill-btn h-7 px-2 text-panvas-text-primary"
+                title="Highlight selected text"
+                aria-label="Highlight selected text"
+              >
+                <Highlighter size={13} />
+                <span>Highlight</span>
+              </button>
+              <button
+                type="button"
+                data-testid="pdf-selection-note-btn"
+                onClick={() => applyTextSelectionHighlight(textSelectionMenu.payload, highlightColor, { addNote: true })}
+                className="panvas-pdf-btn h-7 w-7"
+                title="Highlight and add note"
+                aria-label="Highlight and add note"
+              >
+                <MessageSquarePlus size={14} />
+              </button>
+              <button
+                type="button"
+                data-testid="pdf-selection-copy-btn"
+                onClick={() => copySelectedPdfText(textSelectionMenu.payload.text)}
+                className="panvas-pdf-btn h-7 w-7"
+                title="Copy selected text"
+                aria-label="Copy selected text"
+              >
+                <Copy size={13} />
+              </button>
+            </>
+          ) : (
+            <div className="flex flex-col gap-0.5">
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="pdf-context-highlight-btn"
+                onClick={() => applyTextSelectionHighlight(textSelectionMenu.payload, highlightColor)}
+                className="panvas-pdf-more-item"
+              >
+                <Highlighter size={14} />
+                <span className="flex-1">Highlight</span>
+                <span className="h-2.5 w-2.5 rounded-full border border-black/20" style={{ backgroundColor: highlightColor }} aria-hidden="true" />
+              </button>
+              <div className="flex items-center justify-between gap-1 px-2.5 py-1.5" role="group" aria-label="Quick highlight colors">
+                {PDF_HIGHLIGHT_SWATCHES.map(swatch => (
+                  <button
+                    key={swatch.id}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => applyTextSelectionHighlight(textSelectionMenu.payload, swatch.hex)}
+                    aria-label={`Highlight ${swatch.label}`}
+                    title={`Highlight ${swatch.label}`}
+                    className={`panvas-pdf-hl-swatch ${highlightColor === swatch.hex ? 'panvas-pdf-hl-swatch--active' : ''}`}
+                    style={{ backgroundColor: swatch.hex }}
+                  />
+                ))}
+              </div>
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="pdf-context-note-btn"
+                onClick={() => applyTextSelectionHighlight(textSelectionMenu.payload, highlightColor, { addNote: true })}
+                className="panvas-pdf-more-item"
+              >
+                <MessageSquarePlus size={14} />
+                <span>Highlight &amp; Add Note</span>
+              </button>
+              <div className="my-1 h-px bg-panvas-border-subtle" role="separator" />
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="pdf-context-copy-btn"
+                onClick={() => copySelectedPdfText(textSelectionMenu.payload.text)}
+                className="panvas-pdf-more-item"
+              >
+                <Copy size={14} />
+                <span>Copy text</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setTextSelectionMenu(null);
+                  try { window.getSelection()?.removeAllRanges(); } catch {}
+                }}
+                className="panvas-pdf-more-item text-panvas-text-tertiary"
+              >
+                <X size={14} />
+                <span>Clear selection</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       {isPropertiesPanelOpen && notPresent && <WorkspaceViewInspectorPanel onClose={togglePropertiesPanel}><PdfNoteSpaceControl engine={notebookEngine} /></WorkspaceViewInspectorPanel>}
       {!notPresent && <PresentationOverlay />}
       {convertModalOpen && page?.pdfDataId && proFeatures?.ConvertPdfToNotebookModalComponent && (
@@ -1948,13 +2408,15 @@ export interface BottomNavigationProps {
   onCollapse?: () => void;
   onToggleFullscreen?: () => void;
   isFullscreen?: boolean;
+  scrollDirection?: 'vertical' | 'horizontal';
+  onToggleScrollDirection?: () => void;
   variant?: 'footer' | 'sheet';
   containerWidth?: number;
 }
 
 export function BottomNavigation({
   page, totalPages, onPageChange, engine, zoom, onZoom, onFitWidth, onFitPage, onExport, isExporting,
-  onConvertToNotebook, onEditContent, onOpenPdfTools, documentId, currentPage, workspaceId, onToggleBookmark, onCollapse, onToggleFullscreen, isFullscreen = false, variant = 'footer',
+  onConvertToNotebook, onEditContent, onOpenPdfTools, documentId, currentPage, workspaceId, onToggleBookmark, onCollapse, onToggleFullscreen, isFullscreen = false, scrollDirection = 'vertical', onToggleScrollDirection, variant = 'footer',
   containerWidth,
 }: BottomNavigationProps) {
   const total = totalPages > 0 ? totalPages : 1;
@@ -2188,6 +2650,12 @@ export function BottomNavigation({
                 {onFitPage && (
                   <button type="button" role="menuitem" onClick={() => { setMoreOpen(false); onFitPage(); }} className="panvas-pdf-more-item">
                     <Scan size={14} /><span>Fit page</span>
+                  </button>
+                )}
+                {onToggleScrollDirection && (
+                  <button type="button" role="menuitem" onClick={() => { setMoreOpen(false); onToggleScrollDirection(); }} className="panvas-pdf-more-item">
+                    {scrollDirection === 'horizontal' ? <ArrowUpDown size={14} /> : <ArrowLeftRight size={14} />}
+                    <span>{scrollDirection === 'horizontal' ? 'Vertical Scrolling' : 'Horizontal Scrolling'}</span>
                   </button>
                 )}
                 <button type="button" role="menuitem" onClick={() => { setMoreOpen(false); engine.tools.setMode(isHandTool ? 'select' : 'hand'); }} className="panvas-pdf-more-item">

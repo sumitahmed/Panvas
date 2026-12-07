@@ -16,6 +16,7 @@ export type { DocumentTab } from './documentTabs';
 
 export type WorkspaceViewMode = 'edit' | 'read' | 'present';
 export type PaneLayoutMode = 'single' | 'vertical-split' | 'horizontal-split' | 'two-page';
+export type ScrollDirection = 'vertical' | 'horizontal';
 export type LaserMode = 'dot' | 'trail';
 
 function isPageSplitKind(target: SplitPaneTarget | null): boolean {
@@ -56,6 +57,9 @@ interface LayoutState {
   // undo history, export, or sync payload.
   workspaceViewMode: WorkspaceViewMode;
   setWorkspaceViewMode: (mode: WorkspaceViewMode) => void;
+  scrollDirection: ScrollDirection;
+  setScrollDirection: (direction: ScrollDirection) => void;
+  toggleScrollDirection: () => void;
   paneLayout: PaneLayoutMode;
   setPaneLayout: (layout: PaneLayoutMode) => void;
   secondaryPageId: string | null;
@@ -137,6 +141,11 @@ export const useLayoutStore = create<LayoutState>()(
       setToolbarCollapsed: collapsed => set({ isToolbarCollapsed: collapsed }),
       workspaceViewMode: 'edit',
       setWorkspaceViewMode: mode => set({ workspaceViewMode: mode }),
+      scrollDirection: 'vertical',
+      setScrollDirection: direction => set({ scrollDirection: direction }),
+      toggleScrollDirection: () => set(state => ({
+        scrollDirection: state.scrollDirection === 'horizontal' ? 'vertical' : 'horizontal',
+      })),
       paneLayout: 'single',
       setPaneLayout: layout => set({
         paneLayout: layout,
@@ -316,6 +325,7 @@ export const useLayoutStore = create<LayoutState>()(
     {
       name: 'panvas-layout-store',
       partialize: state => ({
+        scrollDirection: state.scrollDirection,
         paneLayout: state.paneLayout,
         secondaryPageId: state.secondaryPageId,
         secondaryTarget: state.secondaryTarget,

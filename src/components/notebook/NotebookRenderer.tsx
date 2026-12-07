@@ -509,18 +509,21 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
   const conversionRequestGenRef = useRef(0);
   const [activeEditor, setActiveEditor] = useState<Editor | null>(null);
   const [, setLayerRevision] = useState(0);
-  const { isPropertiesPanelOpen, isSidebarOpen } = useUIStore(useShallow(state => ({
+  const { isPropertiesPanelOpen, isSidebarOpen, inspectorWidth } = useUIStore(useShallow(state => ({
     isPropertiesPanelOpen: state.isPropertiesPanelOpen,
     isSidebarOpen: state.isSidebarOpen,
+    inspectorWidth: state.inspectorWidth,
   })));
-  const { notebookModeLevel, workspaceViewMode, setWorkspaceViewMode, isToolbarCollapsed, setToolbarCollapsed, isNotebookPaneVisible } = useLayoutStore(useShallow(state => ({
+  const { notebookModeLevel, workspaceViewMode, setWorkspaceViewMode, scrollDirection, isToolbarCollapsed, setToolbarCollapsed, isNotebookPaneVisible } = useLayoutStore(useShallow(state => ({
     notebookModeLevel: state.notebookModeLevel,
     workspaceViewMode: state.workspaceViewMode,
     setWorkspaceViewMode: state.setWorkspaceViewMode,
+    scrollDirection: state.scrollDirection,
     isToolbarCollapsed: state.isToolbarCollapsed,
     setToolbarCollapsed: state.setToolbarCollapsed,
     isNotebookPaneVisible: state.isNotebookPaneVisible,
   })));
+  const isHorizontalScroll = scrollDirection === 'horizontal';
   const setActivePage = useWorkspaceStore(s => s.setActivePage);
   useEffect(() => installNotebookReferenceNavigation(
     notebookEngine, () => useWorkspaceStore.getState().notebookPages,
@@ -930,7 +933,8 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
       };
     }),
     spreadMode,
-  ), [currentSectionPages, resolvedSectionProperties, spreadMode]);
+    scrollDirection,
+  ), [currentSectionPages, resolvedSectionProperties, spreadMode, scrollDirection]);
   layoutTotalRef.current = { width: layoutConfig.totalWidth, height: layoutConfig.totalHeight };
   const sectionAppearanceReady = currentSectionPages.every(sectionPage =>
     hasAuthoritativePageAppearance(sectionPage, sectionDataCacheRef.current[sectionPage.id]?.properties)
@@ -1147,6 +1151,14 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
 
       const target = e.target as HTMLElement | null;
       if (target?.closest('pre, .panvas-table-scroll, .tableWrapper, [data-panvas-horizontal-scroll]')) return;
+      if (isHorizontalScroll) {
+        if (e.deltaY !== 0 && Math.abs(e.deltaX) < Math.abs(e.deltaY)) {
+          e.preventDefault();
+          const deltaScale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? container.clientWidth : 1;
+          container.scrollLeft += e.deltaY * deltaScale;
+        }
+        return;
+      }
       if (e.deltaX !== 0) {
         const fitsHorizontally = doesContentFitHorizontally(container.scrollWidth, container.clientWidth, 1);
         const locked = lockScrollDelta(e.deltaX, e.deltaY, fitsHorizontally);
@@ -1162,7 +1174,7 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
       wheelContainerRectRef.current = null;
       container.removeEventListener('wheel', handleWheel);
     };
-  }, [applyZoom, schedulePinchFlush]);
+  }, [applyZoom, isHorizontalScroll, schedulePinchFlush]);
 
 
 
@@ -2662,9 +2674,9 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
       }, 160);
     };
 
-    const updateResidency = (top: number, height: number) => {
+    const updateResidency = (viewportStart: number, viewportSpan: number) => {
       const previous = residentIdsRef.current;
-      const next = reuseResidentPageIds(previous, residentPageIds(layoutConfig.positions, top, height));
+      const next = reuseResidentPageIds(previous, residentPageIds(layoutConfig.positions, viewportStart, viewportSpan, scrollDirection));
       if (next === previous) return;
       residentIdsRef.current = next;
       setResidentIds(next);
@@ -2679,14 +2691,14 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
       if (!container) return;
 
       const scale = notebookEngine.viewport.getState().scale;
-      const top = container.scrollTop / scale;
-      const height = container.clientHeight / scale;
-      updateResidency(top, height);
+      const viewportStart = (isHorizontalScroll ? container.scrollLeft : container.scrollTop) / scale;
+      const viewportSpan = (isHorizontalScroll ? container.clientWidth : container.clientHeight) / scale;
+      updateResidency(viewportStart, viewportSpan);
       // The newest scroll-derived claim wins: a pending handoff target counts as
       // current even if a render reset the ref from the (stale) store value.
       const claimedPageId = pendingPassiveActivationRef.current ?? (currentActivePageIdRef.current || '');
-      const dominantId = dominantPageId(layoutConfig.positions, top + height / 2,
-        claimedPageId, 24 / scale);
+      const dominantId = dominantPageId(layoutConfig.positions, viewportStart + viewportSpan / 2,
+        claimedPageId, 24 / scale, scrollDirection);
       const dominantPage = dominantId ? currentSectionPageById.get(dominantId) : undefined;
 
       if (isNavigatingRef.current || pageGeometryTransitionRef.current) return;
@@ -2770,7 +2782,10 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
     flushNavigationScrollRef.current = flushScroll;
 
     const liveScale = notebookEngine.viewport.getState().scale || 1;
-    updateResidency(container.scrollTop / liveScale, container.clientHeight / liveScale);
+    updateResidency(
+      (isHorizontalScroll ? container.scrollLeft : container.scrollTop) / liveScale,
+      (isHorizontalScroll ? container.clientWidth : container.clientHeight) / liveScale,
+    );
     container.addEventListener('scroll', onScroll, { passive: true });
     return () => {
       if (flushNavigationScrollRef.current === flushScroll) flushNavigationScrollRef.current = () => {};
@@ -2789,7 +2804,7 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
         syncSaveGestureActive();
       }
     };
-  }, [currentSectionPages, setActivePage, layoutConfig.positions, containerSize.height, notebookEngine, syncSaveGestureActive, flushPendingPosition]);
+  }, [currentSectionPages, setActivePage, layoutConfig.positions, containerSize.height, containerSize.width, isHorizontalScroll, scrollDirection, notebookEngine, syncSaveGestureActive, flushPendingPosition]);
 
   // Scroll to active page when activePageId changes from sidebar/navigator clicks
   useLayoutEffect(() => {
@@ -2874,10 +2889,12 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
         const pos = layoutConfig.positions.find(p => p.id === activePageId);
         if (pos && container) {
           const liveScale = notebookEngine.viewport.getState().scale;
-          const targetScrollTop = Math.max(0, pos.y * liveScale - 24);
-          const targetScrollLeft = spreadMode
-            ? Math.max(0, pos.x * liveScale - (container.clientWidth - pos.width * liveScale) / 2)
-            : container.scrollLeft;
+          const targetScrollTop = isHorizontalScroll ? container.scrollTop : Math.max(0, pos.y * liveScale - 24);
+          const targetScrollLeft = isHorizontalScroll
+            ? Math.max(0, pos.x * liveScale - 24)
+            : spreadMode
+              ? Math.max(0, pos.x * liveScale - (container.clientWidth - pos.width * liveScale) / 2)
+              : container.scrollLeft;
           isNavigatingRef.current = true;
           container.scrollTo({ left: targetScrollLeft, top: targetScrollTop, behavior: 'instant' });
           lastNavigatedPageIdRef.current = activePageId;
@@ -2896,7 +2913,7 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
       });
       return () => cancelAnimationFrame(raf);
     }
-  }, [activePageId, currentSectionPages, handleActivatePage, layoutConfig.positions, sectionAppearanceReady, spreadMode, notebookEngine]);
+  }, [activePageId, currentSectionPages, handleActivatePage, layoutConfig.positions, sectionAppearanceReady, spreadMode, isHorizontalScroll, notebookEngine]);
 
   // Context Menu State
   const [contextMenu, setContextMenu] = useState<ContextMenuState>({
@@ -4016,7 +4033,8 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
   // overlays the paper, so it never reserves header width. Mobile detection
   // is viewport-based (matching the max-[599px] styles) rather than pane
   // width, so narrow desktop split panes keep the desktop/tablet contract.
-  const reservedPropertiesWidth = isPropertiesPanelOpen && workspaceViewMode !== 'present' && !isMobileViewport ? 288 : 0;
+  const defaultPropertiesWidth = !isMobileViewport ? 288 : 0;
+  const reservedPropertiesWidth = isPropertiesPanelOpen && workspaceViewMode !== 'present' && !isMobileViewport ? (inspectorWidth || defaultPropertiesWidth) : 0;
   const effectiveHeaderWidth = containerSize.width > 0 ? containerSize.width - reservedPropertiesWidth : 0;
   const isConstrainedHeader = effectiveHeaderWidth > 0 && effectiveHeaderWidth < 560;
   const hasInlineNavigator = notebookModeLevel === 0 ? !isSidebarOpen : isNotebookPaneVisible;
@@ -4054,6 +4072,7 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
   return (
     <React.Profiler id="NotebookSurface" onRender={gate0OnRender}>
     <div
+      data-scroll-direction={scrollDirection}
       className={`panvas-notebook-workspace relative flex h-full w-full min-w-0 overflow-hidden bg-panvas-bg-primary ${isCompactWorkspace ? 'flex-col' : ''} ${useMobileDock ? 'panvas-mobile-docked' : ''}`}
       onPaste={workspaceViewMode === 'edit' ? handlePaste : undefined}
       onDrop={workspaceViewMode === 'edit' ? handleDrop : undefined}
@@ -4123,7 +4142,11 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
             <PanelTopOpen size={17} />
           </button>
         ) : (
-          <div ref={fullscreenToolbarHostRef} className="panvas-fullscreen-toolbar-host absolute left-3 right-3 top-3 z-40 flex min-w-0 justify-center overflow-visible pointer-events-none">
+          <div
+            ref={fullscreenToolbarHostRef}
+            style={reservedPropertiesWidth > 0 ? { right: reservedPropertiesWidth + 12 } : undefined}
+            className="panvas-fullscreen-toolbar-host absolute left-3 right-3 top-3 z-40 flex min-w-0 justify-center overflow-visible pointer-events-none"
+          >
             <div className="panvas-layer-toolbar panvas-floating-surface flex w-fit max-w-full items-center gap-1 overflow-visible rounded-2xl p-1 pointer-events-auto" role="toolbar" aria-label="Fullscreen notebook tools">
               {workspaceViewMode === 'edit' && <NotebookFloatingToolbar {...toolbarProps} embedded hideCollapseButton fullscreenToolOnly availableWidth={fullscreenToolbarHostWidth === null ? null : Math.max(0, fullscreenToolbarHostWidth - 104)} />}
               <button type="button" onClick={() => setToolbarCollapsed(true)} className="panvas-icon-control shrink-0 focus-ring" title="Hide fullscreen tools" aria-label="Hide fullscreen tools">
@@ -4155,7 +4178,13 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
             )}
           </div>
         ) : (
-          <div style={{ marginRight: isCompactWorkspace ? reservedPropertiesWidth : undefined }} className={`panvas-notebook-chrome panvas-layer-toolbar absolute top-0 left-0 right-0 p-4 flex justify-between items-start pointer-events-none gap-4 ${isPropertiesPanelOpen ? 'right-72 max-[599px]:right-0' : ''}`}>
+          <div
+            style={{
+              ...(isCompactWorkspace ? { marginRight: reservedPropertiesWidth } : {}),
+              ...(reservedPropertiesWidth > 0 && !isCompactWorkspace ? { right: reservedPropertiesWidth } : {}),
+            }}
+            className={`panvas-notebook-chrome panvas-layer-toolbar absolute top-0 left-0 right-0 p-4 flex justify-between items-start pointer-events-none gap-4 ${isPropertiesPanelOpen ? 'right-72 max-[599px]:right-0' : ''}`}
+          >
             {/* Below ~500px of notebook width the navigator's minimum footprint
                 (~116px even fully truncated) starves the toolbar cell below the
                 minimal tier and the bar overlaps the workspace controls. Tool
@@ -4187,7 +4216,7 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
         aria-label="Notebook pages"
         style={{
           overscrollBehaviorX: 'none',
-          overflowX: containerSize.width > 0 && !doesContentFitHorizontally(layoutConfig.totalWidth * notebookEngine.viewport.getState().scale, containerSize.width, 1) ? 'auto' : 'hidden',
+          overflowX: isHorizontalScroll || (containerSize.width > 0 && !doesContentFitHorizontally(layoutConfig.totalWidth * notebookEngine.viewport.getState().scale, containerSize.width, 1)) ? 'auto' : 'hidden',
           ...(hasTouchInput ? { touchAction: 'pan-x pan-y' } : {}),
           ...(containerToolCursor ? { cursor: containerToolCursor } : {}),
         }}

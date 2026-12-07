@@ -27,12 +27,34 @@ function readStoredTheme(): { theme: PanvasTheme; resolved: ResolvedTheme } {
 
 const initialTheme = readStoredTheme();
 
+import {
+  DEFAULT_INSPECTOR_WIDTH,
+  DEFAULT_SIDEBAR_WIDTH,
+  MAX_INSPECTOR_WIDTH,
+  MAX_SIDEBAR_WIDTH,
+  MIN_INSPECTOR_WIDTH,
+  MIN_SIDEBAR_WIDTH,
+} from '@/lib/panelResize';
+
+export {
+  DEFAULT_INSPECTOR_WIDTH,
+  DEFAULT_SIDEBAR_WIDTH,
+  MAX_INSPECTOR_WIDTH,
+  MAX_SIDEBAR_WIDTH,
+  MIN_INSPECTOR_WIDTH,
+  MIN_SIDEBAR_WIDTH,
+};
+
 interface UIState {
   // Sidebar
   isSidebarOpen: boolean;
   sidebarWidth: number;
   toggleSidebar: () => void;
   setSidebarWidth: (width: number) => void;
+
+  // Right inspector (Page & view / Properties)
+  inspectorWidth: number;
+  setInspectorWidth: (width: number) => void;
 
   // Command palette
   isCommandPaletteOpen: boolean;
@@ -112,9 +134,13 @@ export const useUIStore = create<UIState>()(
     (set, get) => ({
   // Sidebar
   isSidebarOpen: true,
-  sidebarWidth: 286,
+  sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
   toggleSidebar: () => set(s => ({ isSidebarOpen: !s.isSidebarOpen })),
-  setSidebarWidth: (width) => set({ sidebarWidth: Math.max(220, Math.min(480, width)) }),
+  setSidebarWidth: (width) => set({ sidebarWidth: Math.round(Math.max(MIN_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, width))) }),
+
+  // Right inspector
+  inspectorWidth: DEFAULT_INSPECTOR_WIDTH,
+  setInspectorWidth: (width) => set({ inspectorWidth: Math.round(Math.max(MIN_INSPECTOR_WIDTH, Math.min(MAX_INSPECTOR_WIDTH, width))) }),
 
   // Command palette
   isCommandPaletteOpen: false,
@@ -224,6 +250,7 @@ export const useUIStore = create<UIState>()(
   partialize: (state) => ({
     isSidebarOpen: state.isSidebarOpen,
     sidebarWidth: state.sidebarWidth,
+    inspectorWidth: state.inspectorWidth,
     isPropertiesPanelOpen: state.isPropertiesPanelOpen,
     isToolbarExpanded: state.isToolbarExpanded,
   }),

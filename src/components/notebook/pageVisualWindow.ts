@@ -41,19 +41,28 @@ export function reuseResidentPageIds(previous: Set<string>, next: Set<string>): 
   return previous.size === next.size && [...next].every(id => previous.has(id)) ? previous : next;
 }
 
-/** Geometry is in document coordinates. Retain the visible rows and one row
- * on either side; focus never removes a visible page from this window. */
-export function residentPageIds(positions: PagePosition[], top: number, height: number): Set<string> {
-  const bottom = top + height;
+/** Geometry is in document coordinates. Retain the visible rows/columns and one
+ * neighbor on either side; focus never removes a visible page from this window. */
+export function residentPageIds(
+  positions: PagePosition[],
+  viewportStart: number,
+  viewportSpan: number,
+  axis: 'vertical' | 'horizontal' = 'vertical',
+): Set<string> {
+  const viewportEnd = viewportStart + viewportSpan;
+  const startOf = (p: PagePosition) => (axis === 'horizontal' ? p.x : p.y);
+  const sizeOf = (p: PagePosition) => (axis === 'horizontal' ? p.width : p.height);
   let first = Infinity;
   let last = -Infinity;
   let hasVisible = false;
   for (let i = 0; i < positions.length; i += 1) {
     const p = positions[i];
-    if (p.y + p.height >= top && p.y <= bottom) {
+    const pStart = startOf(p);
+    const pSize = sizeOf(p);
+    if (pStart + pSize >= viewportStart && pStart <= viewportEnd) {
       hasVisible = true;
-      if (p.y < first) first = p.y;
-      if (p.y > last) last = p.y;
+      if (pStart < first) first = pStart;
+      if (pStart > last) last = pStart;
     }
   }
   if (!hasVisible) return new Set();
@@ -61,28 +70,43 @@ export function residentPageIds(positions: PagePosition[], top: number, height: 
   let before = -Infinity;
   let after = Infinity;
   for (let i = 0; i < positions.length; i += 1) {
-    const y = positions[i].y;
-    if (y < first && y > before) before = y;
-    if (y > last && y < after) after = y;
+    const coord = startOf(positions[i]);
+    if (coord < first && coord > before) before = coord;
+    if (coord > last && coord < after) after = coord;
   }
 
   const resident = new Set<string>();
   for (let i = 0; i < positions.length; i += 1) {
     const p = positions[i];
-    if (p.y >= before && p.y <= after) resident.add(p.id);
+    const coord = startOf(p);
+    if (coord >= before && coord <= after) resident.add(p.id);
   }
   return resident;
 }
 
-export function dominantPageId(positions: PagePosition[], center: number, currentId: string, deadband: number): string | undefined {
+export function dominantPageId(
+  positions: PagePosition[],
+  center: number,
+  currentId: string,
+  deadband: number,
+  axis: 'vertical' | 'horizontal' = 'vertical',
+): string | undefined {
+  const startOf = (p: PagePosition) => (axis === 'horizontal' ? p.x : p.y);
+  const sizeOf = (p: PagePosition) => (axis === 'horizontal' ? p.width : p.height);
   const current = positions.find(p => p.id === currentId);
-  if (current && center >= current.y - deadband && center <= current.y + current.height + deadband) return current.id;
+  if (current) {
+    const cStart = startOf(current);
+    const cSize = sizeOf(current);
+    if (center >= cStart - deadband && center <= cStart + cSize + deadband) return current.id;
+  }
   let nearest: PagePosition | undefined;
   let distance = Infinity;
   for (const page of positions) {
-    const next = Math.abs(page.y + page.height / 2 - center);
+    const pStart = startOf(page);
+    const pSize = sizeOf(page);
+    const next = Math.abs(pStart + pSize / 2 - center);
     if (next < distance) { nearest = page; distance = next; }
-    if (center >= page.y && center <= page.y + page.height) return page.id;
+    if (center >= pStart && center <= pStart + pSize) return page.id;
   }
   return nearest?.id;
 }

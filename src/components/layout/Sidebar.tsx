@@ -250,7 +250,7 @@ export function Sidebar() {
             <ChevronDown size={13} className="ml-0.5 text-panvas-text-tertiary" />
           </button>
           {isNewMenuOpen && (
-            <div role="menu" aria-label="Create new item" className="panvas-overlay panvas-menu absolute left-0 right-0 top-[calc(100%+0.25rem)] w-64 max-h-[calc(100vh-5rem)] overflow-y-auto p-1.5">
+            <div role="menu" aria-label="Create new item" className="panvas-overlay panvas-menu absolute left-0 top-[calc(100%+0.25rem)] z-50 w-64 max-w-[min(18rem,calc(100vw-1rem))] max-h-[calc(100vh-5rem)] overflow-y-auto p-1.5">
               <NewItemAction icon={<Folder size={14} />} label="New Folder" description="Organize related work" onClick={() => openCreateDialog('folder')} close={() => setIsNewMenuOpen(false)} />
               <NewItemAction icon={<BookOpen size={14} />} label="New Notebook" description="Pages, sections, and handwriting" onClick={() => openCreateDialog('notebook')} close={() => setIsNewMenuOpen(false)} />
               <NewItemAction icon={<ListTree size={14} />} label="New Section" description="Add a section to this notebook" onClick={() => activeNotebookId ? openCreateDialog('section', activeNotebookId) : showToast('Select a notebook first', 'info')} close={() => setIsNewMenuOpen(false)} />

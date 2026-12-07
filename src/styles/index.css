@@ -1569,13 +1569,72 @@ html[data-panvas-compact-touch='true'] .panvas-local-mode-prompt,
 .panvas-app-shell[data-touch-input='true'] ~ .panvas-local-mode-prompt {
   bottom: calc(var(--panvas-tool-dock-height, 0px) + 12px);
 }
+/* Resizable panel handle (main workspace sidebar & right Page & view inspectors) */
+html[data-panvas-panel-resizing='true'],
+html[data-panvas-panel-resizing='true'] * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+
+.panvas-panel-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 9px;
+  z-index: 35;
+  cursor: col-resize;
+  touch-action: none;
+  background: transparent;
+}
+
+.panvas-panel-resizer--right {
+  right: -4px;
+}
+
+.panvas-panel-resizer--left {
+  left: -4px;
+}
+
+.panvas-panel-resizer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  border-radius: 9999px;
+  background: transparent;
+  transition: background-color 140ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .panvas-panel-resizer:hover::after {
+    background: rgb(var(--accent-blue) / 0.55);
+  }
+}
+
+.panvas-panel-resizer:focus-visible {
+  outline: none;
+}
+
+.panvas-panel-resizer:focus-visible::after,
+.panvas-panel-resizer--active::after {
+  background: rgb(var(--accent-blue) / 0.85);
+}
+
+/* Keep fixed overlay drawers below Electron Windows native titleBarOverlay (- [] X) */
+html[data-electron-win='true'] .panvas-ai-docked-panel.fixed:not(.inset-x-0) {
+  top: 44px;
+}
+
+/* Prevent Web/tablet floating Exit Fullscreen pill from colliding with centered fullscreen toolbar */
+html[data-electron-win='false'] .panvas-app-shell[data-fullscreen='true'] .panvas-fullscreen-toolbar-host {
+  padding-right: clamp(0px, calc(120px - (100vw - 760px) * 0.3), 132px);
+}
+
 .panvas-compact-toolbar { width: 100%; max-width: 100%; gap: 0; padding-inline: 4px; }
 .panvas-compact-toolbar > button { min-width: 0; max-width: 44px; flex: 1 1 0; }
-.panvas-pdf-fullpage-controls {
-  top: max(8px, env(safe-area-inset-top)); right: max(8px, env(safe-area-inset-right));
-  max-width: calc(100% - 16px);
-}
-.panvas-pdf-fullpage-controls button { min-height: 44px; }
 .panvas-pdf-docked-viewport {
   padding-left: max(8px, env(safe-area-inset-left)); padding-right: max(8px, env(safe-area-inset-right));
   padding-top: max(8px, env(safe-area-inset-top));

@@ -55,7 +55,26 @@
   overflow: auto;
   overflow-anchor: none;
   overscroll-behavior-x: none;
-  padding: 6.25rem 2rem 2.5rem;
+  padding: 5.5rem 2rem 2.5rem;
+}
+
+/* Calm reading-first default (no floating drawing toolbar over page 1): tighter breathing space */
+.panvas-pdf-workspace[data-annotate='false'] .panvas-pdf-scroll-viewport {
+  padding-top: 2.25rem;
+}
+
+.panvas-pdf-workspace[data-focus='true'] .panvas-pdf-scroll-viewport {
+  padding-top: 4.25rem;
+}
+
+.panvas-pdf-workspace[data-focus='true'][data-toolbar-collapsed='true'] .panvas-pdf-scroll-viewport {
+  padding-top: 2.5rem;
+}
+
+@media (max-width: 1023px) {
+  .panvas-pdf-scroll-viewport {
+    padding-inline: 1rem;
+  }
 }
 
 .panvas-pdf-pages-col {
@@ -66,6 +85,105 @@
   flex-direction: column;
   align-items: center;
   gap: 2rem;
+}
+
+/* Horizontal Scrolling Mode (Zen-inspired side-by-side page flow) */
+.panvas-pdf-pages-col--horizontal {
+  flex-direction: row;
+  align-items: flex-start;
+  min-width: max-content;
+  min-height: 100%;
+  gap: 1.75rem;
+  padding-inline: 2rem;
+}
+
+/* Zen-inspired quiet top-right Reader Pill */
+.panvas-pdf-reader-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.25rem;
+  border-radius: 0.875rem;
+  border: 1px solid rgb(var(--border-default) / 0.85);
+  background: rgb(var(--bg-elevated) / 0.88);
+  backdrop-filter: blur(16px) saturate(150%);
+  box-shadow: var(--shadow-surface);
+}
+
+.panvas-pdf-annotate-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  height: 2rem;
+  padding-inline: 0.625rem;
+  border-radius: 0.625rem;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: rgb(var(--text-secondary));
+  transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1), color 150ms cubic-bezier(0.23, 1, 0.32, 1), transform 120ms ease-out;
+}
+
+.panvas-pdf-annotate-btn:active {
+  transform: scale(0.97);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .panvas-pdf-annotate-btn:hover {
+    background: rgb(var(--bg-hover));
+    color: rgb(var(--text-primary));
+  }
+}
+
+.panvas-pdf-annotate-btn--active {
+  background: rgb(var(--accent-blue) / 0.14);
+  color: rgb(var(--accent-blue));
+}
+
+/* Select-text-to-highlight & right-click highlight swatches */
+.panvas-pdf-workspace[data-text-selectable='true'] .panvas-pdf-anno-wrap,
+.panvas-pdf-workspace[data-text-selectable='true'] .panvas-pdf-anno-canvas {
+  pointer-events: none !important;
+}
+
+.panvas-pdf-workspace[data-text-selectable='true'] .panvas-pdf-text-layer,
+.panvas-pdf-workspace[data-text-selectable='true'] .panvas-pdf-text-layer span {
+  user-select: text;
+  -webkit-user-select: text;
+  pointer-events: auto;
+  cursor: text;
+}
+
+.panvas-pdf-text-layer ::selection {
+  background: rgb(var(--accent-blue) / 0.28);
+}
+
+.panvas-pdf-selection-popover,
+.panvas-pdf-text-context-menu {
+  transform-origin: top center;
+  animation: panvasPopoverEnter 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.panvas-pdf-hl-swatch {
+  width: 1.25rem;
+  height: 1.25rem;
+  border-radius: 9999px;
+  border: 1.5px solid rgb(0 0 0 / 0.16);
+  flex-shrink: 0;
+  transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 120ms ease;
+}
+
+.panvas-pdf-hl-swatch:active {
+  transform: scale(0.92);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .panvas-pdf-hl-swatch:hover {
+    transform: scale(1.12);
+  }
+}
+
+.panvas-pdf-hl-swatch--active {
+  box-shadow: 0 0 0 2px rgb(var(--bg-elevated)), 0 0 0 3.5px rgb(var(--text-primary));
 }
 
 .panvas-pdf-page-loading {
@@ -238,14 +356,13 @@
 .panvas-pdf-sidebar-resizer {
   position: absolute;
   top: 0;
-  right: 0;
+  right: -3px;
   bottom: 0;
-  width: 6px;
+  width: 8px;
   cursor: col-resize;
   touch-action: none;
   z-index: 12;
   background: transparent;
-  transition: background-color 140ms ease;
 }
 
 .panvas-pdf-sidebar-resizer::after {
@@ -253,16 +370,23 @@
   position: absolute;
   top: 0;
   bottom: 0;
-  right: 0;
+  left: 50%;
   width: 2px;
+  transform: translateX(-50%);
+  border-radius: 9999px;
   background: transparent;
-  transition: background-color 140ms ease;
+  transition: background-color 140ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
-.panvas-pdf-sidebar-resizer:hover::after,
+@media (hover: hover) and (pointer: fine) {
+  .panvas-pdf-sidebar-resizer:hover::after {
+    background: rgb(var(--accent-blue) / 0.55);
+  }
+}
+
 .panvas-pdf-sidebar-resizer:focus-visible::after,
 .panvas-pdf-sidebar--resizing .panvas-pdf-sidebar-resizer::after {
-  background: rgb(var(--accent-blue) / 0.65);
+  background: rgb(var(--accent-blue) / 0.85);
 }
 
 .panvas-pdf-sidebar-resizer:focus-visible {
@@ -720,11 +844,11 @@
   font-size: 0.75rem;
 }
 
-/* Keep the docked footer clear of the right 18rem (w-72) Page & view inspector panel on desktop */
+/* Keep the docked footer clear of the resizable right Page & view inspector panel on desktop/tablet */
 @media (min-width: 600px) {
   .panvas-pdf-footer--inspector-open {
-    width: calc(100% - 18rem);
-    margin-right: 18rem;
+    width: calc(100% - var(--panvas-inspector-width, 18rem));
+    margin-right: var(--panvas-inspector-width, 18rem);
   }
 }
 

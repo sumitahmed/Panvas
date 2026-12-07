@@ -111,10 +111,36 @@ export function resolvePageDimensions(properties: PagePropertySet): PageDimensio
 export function resolveNotebookPageLayout(
   pages: ReadonlyArray<{ id: string; properties: PagePropertySet }>,
   spreadMode = false,
+  scrollDirection: 'vertical' | 'horizontal' = 'vertical',
 ): NotebookPageLayout {
   const gap = 32;
   const paddingY = 32;
+  const paddingX = 32;
   const sizedPages = pages.map(page => ({ ...page, ...resolvePageDimensions(page.properties) }));
+
+  if (scrollDirection === 'horizontal') {
+    const tallest = sizedPages.reduce((maxH, page) => Math.max(maxH, page.height), 0);
+    let nextX = paddingX;
+    const positions = sizedPages.map(page => {
+      const position = {
+        id: page.id,
+        x: nextX,
+        y: paddingY + Math.max(0, (tallest - page.height) / 2),
+        width: page.width,
+        height: page.height,
+      };
+      nextX += page.width + gap;
+      return position;
+    });
+    const contentWidth = sizedPages.length > 0 ? nextX - gap : paddingX;
+    return {
+      positions,
+      totalWidth: contentWidth + paddingX,
+      totalHeight: tallest + paddingY * 2,
+      gap,
+      paddingY,
+    };
+  }
 
   if (!spreadMode) {
     const totalWidth = sizedPages.reduce((widest, page) => Math.max(widest, page.width), 0);

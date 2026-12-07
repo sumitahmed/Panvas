@@ -262,8 +262,20 @@ const TopBarBreadcrumbs = React.memo(function TopBarBreadcrumbs({ navigate }: { 
     </React.Fragment>
   );
 
+  const currentLeafCrumb = breadcrumbs[breadcrumbs.length - 1];
+
   return (
-    <nav aria-label="Breadcrumb" className="min-w-0 items-center gap-1.5 text-xs text-panvas-text-secondary hidden lg:flex">
+    <>
+      {currentLeafCrumb && (
+        <span
+          className="hidden md:inline-flex lg:hidden items-center gap-1 min-w-0 max-w-[11rem] text-xs text-panvas-text-primary font-medium truncate"
+          title={currentLeafCrumb.name}
+        >
+          <ChevronRight size={13} className="flex-shrink-0 text-panvas-text-tertiary" />
+          <span className="truncate">{currentLeafCrumb.name}</span>
+        </span>
+      )}
+      <nav aria-label="Breadcrumb" className="min-w-0 items-center gap-1.5 text-xs text-panvas-text-secondary hidden lg:flex">
       <ChevronRight size={13} className={`${breadcrumbs.length > 0 ? 'hidden xl:block ' : ''}flex-shrink-0 text-panvas-text-tertiary`} />
       <button
         type="button"
@@ -328,6 +340,7 @@ const TopBarBreadcrumbs = React.memo(function TopBarBreadcrumbs({ navigate }: { 
       )}
       {trailing.map((crumb, index) => renderCrumb(crumb, index === trailing.length - 1))}
     </nav>
+    </>
   );
 });
 
@@ -456,13 +469,13 @@ export function TopBar() {
         <TopBarBreadcrumbs navigate={navigate} />
       </div>
 
-      {/* CENTER ZONE: Search Panvas. Shrinks responsively when unmaximized so generous drag gaps remain on both sides. */}
-      <div className="flex items-center justify-center flex-shrink min-w-0 px-3 w-[clamp(180px,28vw,380px)] max-[599px]:w-auto max-[599px]:px-0">
+      {/* CENTER ZONE: Search Panvas. Shrinks responsively across phone, tablet, laptop, and ultrawide. */}
+      <div className="flex items-center justify-center flex-shrink min-w-0 px-2 sm:px-3 w-[clamp(148px,26vw,380px)] max-[599px]:w-auto max-[599px]:px-0">
         <button
           onClick={openCommandPalette}
           aria-label="Search Panvas"
           title="Search Panvas (Ctrl K)"
-          className="flex h-8 sm:h-9 w-full items-center gap-2 rounded-lg border border-panvas-border-default bg-panvas-bg-secondary px-3 text-xs text-panvas-text-tertiary shadow-sm transition-colors hover:bg-panvas-bg-hover hover:border-panvas-border-strong focus-ring max-[599px]:h-8 max-[599px]:w-9 max-[599px]:justify-center max-[599px]:px-0"
+          className="flex h-8 sm:h-9 w-full items-center gap-2 rounded-lg border border-panvas-border-default bg-panvas-bg-secondary px-3 text-xs text-panvas-text-tertiary shadow-sm transition-[background-color,border-color,transform] duration-150 ease-out hover:bg-panvas-bg-hover hover:border-panvas-border-strong active:scale-[0.98] focus-ring max-[599px]:h-8 max-[599px]:w-9 max-[599px]:justify-center max-[599px]:px-0"
           style={noDragStyle}
         >
           <Search size={14} className="flex-shrink-0" />
@@ -546,7 +559,7 @@ function IconButton({ children, label, onClick }: { children: React.ReactNode; l
   return (
     <button
       onClick={onClick}
-      className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-md text-panvas-text-secondary transition-colors hover:bg-panvas-bg-hover hover:text-panvas-text-primary active:bg-panvas-bg-active focus-ring"
+      className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-md text-panvas-text-secondary transition-[background-color,color,transform] duration-150 ease-out hover:bg-panvas-bg-hover hover:text-panvas-text-primary active:bg-panvas-bg-active active:scale-[0.96] focus-ring"
       style={noDragStyle}
       aria-label={label}
       title={label}

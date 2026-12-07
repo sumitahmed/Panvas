@@ -2,7 +2,7 @@
 // Panvas — Notebook Tool Properties Panel
 // ============================================
 
-import React, { Suspense, lazy, useState, useRef, useEffect } from 'react';
+import React, { Suspense, lazy, useState, useRef, useEffect, useCallback } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import type { ViewportManager } from './engine/ViewportManager';
 import {
@@ -23,7 +23,13 @@ const TemplateGalleryModal = lazy(() =>
 const CustomTemplateBuilderModal = lazy(() =>
   import('./templates/CustomTemplateBuilderModal').then((module) => ({ default: module.CustomTemplateBuilderModal })),
 );
-import { useUIStore } from '@/stores/uiStore';
+import {
+  DEFAULT_INSPECTOR_WIDTH,
+  MAX_INSPECTOR_WIDTH,
+  MIN_INSPECTOR_WIDTH,
+  useUIStore,
+} from '@/stores/uiStore';
+import { PanelResizeHandle } from '@/components/ui/PanelResizeHandle';
 import type { NotebookPropertyBatchSnapshot } from '@/types/notebook';
 import { WorkspaceViewInspector } from '@/components/workspace/WorkspaceViewControls';
 import { NoteSpaceControl } from './NoteSpaceControl';
@@ -85,10 +91,19 @@ export const NotebookToolPropertiesPanel: React.FC<NotebookToolPropertiesPanelPr
     activeNotebookId: state.activeNotebookId,
     notebookPages: state.notebookPages,
   })));
-  const { showToast, togglePropertiesPanel } = useUIStore(useShallow(state => ({
+  const { showToast, togglePropertiesPanel, inspectorWidth, setInspectorWidth } = useUIStore(useShallow(state => ({
     showToast: state.showToast,
     togglePropertiesPanel: state.togglePropertiesPanel,
+    inspectorWidth: state.inspectorWidth,
+    setInspectorWidth: state.setInspectorWidth,
   })));
+  const asideRef = useRef<HTMLElement>(null);
+  const handleInspectorResize = useCallback((nextWidth: number, commit: boolean) => {
+    if (asideRef.current) {
+      asideRef.current.style.width = `${nextWidth}px`;
+    }
+    if (commit) setInspectorWidth(nextWidth);
+  }, [setInspectorWidth]);
 
   const customTemplates = useCustomTemplates();
   const [recentColors, setRecentColors] = useState<string[]>([]);
@@ -159,10 +174,26 @@ export const NotebookToolPropertiesPanel: React.FC<NotebookToolPropertiesPanelPr
         onClick={togglePropertiesPanel}
         aria-label="Close Page Properties"
       />
-      <aside className="panvas-properties-panel panvas-layer-sheet panvas-pp-aside shadow-2xl max-[599px]:fixed max-[599px]:inset-x-0 max-[599px]:top-auto max-[599px]:bottom-0 max-[599px]:h-auto max-[599px]:max-h-[70vh] max-[599px]:w-full max-[599px]:rounded-t-2xl max-[599px]:border-l-0 max-[599px]:border-t">
+      <aside
+        ref={asideRef}
+        style={{ '--panvas-panel-width': `${inspectorWidth}px` } as React.CSSProperties}
+        className="panvas-properties-panel panvas-layer-sheet panvas-pp-aside shadow-2xl max-[599px]:fixed max-[599px]:inset-x-0 max-[599px]:top-auto max-[599px]:bottom-0 max-[599px]:h-auto max-[599px]:max-h-[70vh] max-[599px]:w-full max-[599px]:rounded-t-2xl max-[599px]:border-l-0 max-[599px]:border-t"
+      >
+        <PanelResizeHandle
+          side="left"
+          width={inspectorWidth}
+          minWidth={MIN_INSPECTOR_WIDTH}
+          maxWidth={MAX_INSPECTOR_WIDTH}
+          defaultWidth={DEFAULT_INSPECTOR_WIDTH}
+          getMaxWidth={() => Math.max(MIN_INSPECTOR_WIDTH, Math.min(MAX_INSPECTOR_WIDTH, Math.floor(window.innerWidth * 0.42)))}
+          ariaLabel="Resize page properties panel"
+          testId="properties-resize-handle"
+          onResize={handleInspectorResize}
+          className="max-[599px]:hidden"
+        />
         <div className="panvas-pp-top">
           <div className="panvas-pp-title">Page &amp; view</div>
-          <button type="button" onClick={togglePropertiesPanel} className="panvas-pp-close hover:bg-panvas-bg-hover hover:text-panvas-text-primary" aria-label="Close Page Properties" title="Close Page Properties"><X size={15} /></button>
+          <button type="button" onClick={togglePropertiesPanel} className="panvas-pp-close hover:bg-panvas-bg-hover hover:text-panvas-text-primary active:scale-[0.97] focus-ring" aria-label="Close Page Properties" title="Close Page Properties"><X size={15} /></button>
         </div>
 
         <div className="panvas-pp-sec"><WorkspaceViewInspector /></div>

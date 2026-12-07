@@ -2,17 +2,23 @@
 // Panvas — App Shell (Main Layout)
 // ============================================
 
-import React, { useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { Minimize2 } from 'lucide-react';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
+import { PanelResizeHandle, clampPanelWidth } from '@/components/ui/PanelResizeHandle';
 import { applyFullDarkViewClass } from '@/lib/theme';
 import { isAnyWorkspaceFullscreen } from '@/lib/splitScreenState';
 import { useLocation } from 'wouter';
 import { Sidebar } from './Sidebar';
 import { TopBar } from './TopBar';
 import { StatusBar } from './StatusBar';
-import { useUIStore } from '@/stores/uiStore';
+import {
+  DEFAULT_SIDEBAR_WIDTH,
+  MAX_SIDEBAR_WIDTH,
+  MIN_SIDEBAR_WIDTH,
+  useUIStore,
+} from '@/stores/uiStore';
 import { useLayoutStore } from '@/stores/layoutStore';
 import { useWorkspaceStore } from '@/stores/workspaceStore';
 import { exitFullscreenSession } from '@/components/workspace/workspaceFullscreenActions';
@@ -35,12 +41,52 @@ interface AppShellProps {
 }
 
 export function AppShell({ children }: AppShellProps) {
-  const { isSidebarOpen, sidebarWidth, isFullDarkViewChoiceOpen, setFullDarkView } = useUIStore(useShallow(state => ({
+  const {
+    isSidebarOpen,
+    sidebarWidth,
+    setSidebarWidth,
+    inspectorWidth,
+    isPropertiesPanelOpen,
+    isFullDarkViewChoiceOpen,
+    setFullDarkView,
+  } = useUIStore(useShallow(state => ({
     isSidebarOpen: state.isSidebarOpen,
     sidebarWidth: state.sidebarWidth,
+    setSidebarWidth: state.setSidebarWidth,
+    inspectorWidth: state.inspectorWidth,
+    isPropertiesPanelOpen: state.isPropertiesPanelOpen,
     isFullDarkViewChoiceOpen: state.isFullDarkViewChoiceOpen,
     setFullDarkView: state.setFullDarkView,
   })));
+  const sidebarHostRef = useRef<HTMLDivElement>(null);
+  const [viewportWidth, setViewportWidth] = useState(() => (typeof window !== 'undefined' ? window.innerWidth : 1280));
+  const [isSidebarResizing, setIsSidebarResizing] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener('resize', onResize, { passive: true });
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const maxResponsiveSidebarWidth =
+    viewportWidth <= 1023
+      ? 224
+      : Math.max(
+          MIN_SIDEBAR_WIDTH,
+          Math.min(MAX_SIDEBAR_WIDTH, Math.floor(viewportWidth * 0.42)),
+        );
+  const effectiveSidebarWidth = clampPanelWidth(sidebarWidth, MIN_SIDEBAR_WIDTH, maxResponsiveSidebarWidth);
+
+  const handleSidebarResize = useCallback((nextWidth: number, commit: boolean) => {
+    setIsSidebarResizing(!commit);
+    if (sidebarHostRef.current) {
+      sidebarHostRef.current.style.width = `${nextWidth}px`;
+    }
+    if (commit) {
+      setSidebarWidth(nextWidth);
+    }
+  }, [setSidebarWidth]);
   const { notebookModeLevel, workspaceViewMode, splitFullscreenSnapshot, isBrowserFullscreen } = useLayoutStore(useShallow(state => ({
     notebookModeLevel: state.notebookModeLevel,
     workspaceViewMode: state.workspaceViewMode,
@@ -59,6 +105,7 @@ export function AppShell({ children }: AppShellProps) {
   // dock, sheets, and status bar rules follow the device, not just the width.
   useEffect(() => {
     document.documentElement.dataset.panvasCompactTouch = compactTouchViewport ? 'true' : 'false';
+    document.documentElement.dataset.electronWin = isElectronOnWindows ? 'true' : 'false';
   }, [compactTouchViewport]);
 
   const [location, setLocation] = useLocation();
@@ -185,29 +232,96 @@ export function AppShell({ children }: AppShellProps) {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [useLibraryDrawer, isSidebarOpen]);
 
+  const showShellExitPill =
+    isFullscreenActive &&
+    (typeof document === 'undefined' || !document.fullscreenElement || document.fullscreenElement === document.documentElement);
+  // On Electron Windows in app-level fullscreen (focus/present), the native
+  // titleBarOverlay (- [] X) stays painted in the top-right 44x148px corner.
+  // Reserving a sleek 44px flex-flow top strip keeps every inspector, toolbar,
+  // and close button structurally clear of the native window caption controls.
+  const useElectronFullscreenBar = showShellExitPill && hideAppChrome && isElectronOnWindows && !isBrowserFullscreen;
+  const shiftFloatingExitForInspector = !useElectronFullscreenBar && isPropertiesPanelOpen && !isMobileViewport && workspaceViewMode !== 'present';
+
   return (
-    <div data-touch-input={hasTouchInput} data-viewport-tier={viewportTier} className="panvas-app-shell h-[100dvh] w-full min-w-0 flex flex-col overflow-hidden bg-panvas-bg-primary">
+    <div
+      data-touch-input={hasTouchInput}
+      data-viewport-tier={viewportTier}
+      data-electron-win={isElectronOnWindows ? 'true' : 'false'}
+      data-fullscreen={isFullscreenActive ? 'true' : 'false'}
+      style={{ '--panvas-inspector-width': `${inspectorWidth}px` } as React.CSSProperties}
+      className="panvas-app-shell h-[100dvh] w-full min-w-0 flex flex-col overflow-hidden bg-panvas-bg-primary"
+    >
       <ConfirmDialog open={isFullDarkViewChoiceOpen} title="Enable Full Dark View?" description="Darken notebook pages and PDFs too for easier low-light reading. Your original files, page colors and ink are not changed." confirmLabel="Full Dark View" cancelLabel="Standard Dark" tone="neutral" onConfirm={() => setFullDarkView(true)} onCancel={() => setFullDarkView(false)} />
       {/* Top Bar */}
       <div className={hideAppChrome ? 'hidden' : ''}>
         <TopBar />
       </div>
 
+      {/* Electron Windows caption-safe fullscreen bar: zero clutter, draggable window region,
+          single Exit Fullscreen pill cleanly separated from native - [] X caption buttons. */}
+      {useElectronFullscreenBar && (
+        <div
+          className="panvas-fullscreen-winbar flex h-11 w-full flex-shrink-0 items-center justify-end border-b border-panvas-border-subtle/70 bg-panvas-bg-primary/95 px-2 select-none"
+          style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}
+        >
+          <button
+            type="button"
+            data-testid="exit-fullscreen-pill"
+            onClick={() => exitFullscreenSession(setLocation)}
+            aria-label="Exit Fullscreen"
+            title={splitFullscreenSnapshot ? 'Exit Fullscreen and restore Split View (Esc)' : 'Exit Fullscreen (Esc)'}
+            data-electron-caption-safe-width={ELECTRON_CAPTION_SAFE_WIDTH}
+            style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+            className="inline-flex h-7 max-w-[calc(100vw-11rem)] truncate items-center gap-1.5 rounded-full border border-panvas-border-default bg-panvas-bg-elevated/95 px-3 text-xs font-medium text-panvas-text-primary shadow-sm transition-[background-color,border-color,transform] duration-150 ease-out hover:bg-panvas-bg-hover hover:border-panvas-border-strong active:scale-[0.97] motion-reduce:active:scale-100 focus-ring"
+          >
+            <Minimize2 size={13} className="shrink-0 text-panvas-text-secondary" aria-hidden="true" />
+            <span className="truncate">{splitFullscreenSnapshot ? 'Exit Fullscreen · Return to Split' : 'Exit Fullscreen'}</span>
+          </button>
+          <div
+            className="flex-shrink-0 pointer-events-none"
+            style={{ width: ELECTRON_CAPTION_SAFE_WIDTH, minWidth: ELECTRON_CAPTION_SAFE_WIDTH }}
+            aria-hidden="true"
+          />
+        </div>
+      )}
+
       {/* Main Content */}
       <div className="flex-1 flex overflow-hidden relative">
-        {/* Mobile scrim: phones only; desktop/tablet never render it visible. */}
+        {/* Mobile scrim: phones & narrow tablets only; desktop never renders it visible. */}
         {isSidebarOpen && !hideAppChrome && (
           <button
             type="button"
             onClick={() => useUIStore.getState().toggleSidebar()}
             aria-label="Close library sidebar"
-            className="fixed inset-0 z-30 bg-black/20 hidden max-[819px]:block"
+            className="fixed inset-0 z-30 bg-black/25 backdrop-blur-[1px] hidden max-[819px]:block"
           />
         )}
-        {/* Main Sidebar. On phones it overlays the full-width content row
-            instead of squeezing it, so document layout never changes. */}
-        <div className={(hideAppChrome || !isSidebarOpen) ? 'hidden' : 'h-full flex-shrink-0 overflow-hidden max-[1023px]:max-w-[14rem] max-[599px]:absolute max-[819px]:absolute max-[819px]:inset-y-0 max-[819px]:left-0 max-[819px]:z-40 max-[819px]:h-full max-[819px]:shadow-2xl'} style={{ width: sidebarWidth }}>
+        {/* Main Sidebar. Draggable/resizable on desktop/tablet; overlays content as a drawer on <820px. */}
+        <div
+          ref={sidebarHostRef}
+          data-resizing={isSidebarResizing ? 'true' : 'false'}
+          className={(hideAppChrome || !isSidebarOpen) ? 'hidden' : 'panvas-sidebar-host relative h-full flex-shrink-0 overflow-visible max-[1023px]:max-w-[14rem] max-[599px]:absolute max-[819px]:absolute max-[819px]:inset-y-0 max-[819px]:left-0 max-[819px]:z-40 max-[819px]:h-full max-[819px]:max-w-[min(20rem,86vw)] max-[819px]:shadow-2xl'}
+          style={{ width: useLibraryDrawer ? Math.min(effectiveSidebarWidth, 300) : effectiveSidebarWidth }}
+        >
           <Sidebar />
+          {!useLibraryDrawer && (
+            <PanelResizeHandle
+              side="right"
+              width={effectiveSidebarWidth}
+              minWidth={MIN_SIDEBAR_WIDTH}
+              maxWidth={MAX_SIDEBAR_WIDTH}
+              defaultWidth={DEFAULT_SIDEBAR_WIDTH}
+              getMaxWidth={() =>
+                window.innerWidth <= 1023
+                  ? 224
+                  : Math.max(MIN_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, Math.floor(window.innerWidth * 0.42)))
+              }
+              ariaLabel="Resize library sidebar"
+              testId="sidebar-resize-handle"
+              onResize={handleSidebarResize}
+              className="max-[819px]:hidden"
+            />
+          )}
         </div>
 
         {/* Canvas Area */}
@@ -224,8 +338,8 @@ export function AppShell({ children }: AppShellProps) {
         <StatusBar />
       </div>
 
-      {/* Always-visible Exit Fullscreen floating pill across Focus, Present, Browser Fullscreen, and Promoted Split Panes */}
-      {isFullscreenActive && (typeof document === 'undefined' || !document.fullscreenElement || document.fullscreenElement === document.documentElement) && (
+      {/* Always-visible Exit Fullscreen floating pill for Web, macOS, Browser Fullscreen, and Promoted Split Panes */}
+      {showShellExitPill && !useElectronFullscreenBar && (
         <button
           type="button"
           data-testid="exit-fullscreen-pill"
@@ -233,13 +347,16 @@ export function AppShell({ children }: AppShellProps) {
           aria-label="Exit Fullscreen"
           title={splitFullscreenSnapshot ? 'Exit Fullscreen and restore Split View (Esc)' : 'Exit Fullscreen (Esc)'}
           data-electron-caption-safe-width={ELECTRON_CAPTION_SAFE_WIDTH}
-          style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
-          className={`panvas-layer-sheet fixed z-50 inline-flex h-8 max-w-[calc(100vw-1.5rem)] truncate items-center gap-1.5 rounded-full border border-panvas-border-default bg-panvas-bg-elevated/95 px-3 text-xs font-medium text-panvas-text-primary shadow-floating backdrop-blur-md transition-colors hover:bg-panvas-bg-hover active:scale-[0.97] motion-reduce:active:scale-100 focus-ring ${
-            hideAppChrome && isElectronOnWindows
-              ? 'right-[156px] top-[6px]'
-              : hideAppChrome
-                ? 'right-[max(0.75rem,env(safe-area-inset-right))] top-[max(0.75rem,env(safe-area-inset-top))]'
-                : 'right-[max(0.75rem,env(safe-area-inset-right))] top-[calc(3rem+env(safe-area-inset-top))]'
+          style={{
+            WebkitAppRegion: 'no-drag',
+            ...(shiftFloatingExitForInspector
+              ? { right: `calc(${inspectorWidth}px + 0.75rem)` }
+              : {}),
+          } as React.CSSProperties}
+          className={`panvas-layer-sheet fixed z-50 inline-flex h-8 max-w-[calc(100vw-1.5rem)] truncate items-center gap-1.5 rounded-full border border-panvas-border-default bg-panvas-bg-elevated/95 px-3 text-xs font-medium text-panvas-text-primary shadow-floating backdrop-blur-md transition-[background-color,border-color,transform,right] duration-150 ease-out hover:bg-panvas-bg-hover hover:border-panvas-border-strong active:scale-[0.97] motion-reduce:active:scale-100 focus-ring ${
+            hideAppChrome
+              ? 'right-[max(0.75rem,env(safe-area-inset-right))] top-[max(0.75rem,env(safe-area-inset-top))]'
+              : 'right-[max(0.75rem,env(safe-area-inset-right))] top-[calc(3.25rem+env(safe-area-inset-top))]'
           }`}
         >
           <Minimize2 size={13} className="shrink-0 text-panvas-text-secondary" aria-hidden="true" />

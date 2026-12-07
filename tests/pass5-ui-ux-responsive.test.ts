@@ -67,7 +67,11 @@ test('Bug 3: Exit Fullscreen pills in AppShell and CanvasView respect Windows El
   ] as const) {
     assert.match(src, /isElectronOnWindows/, `${name} must detect Windows Electron`);
     assert.match(src, /ELECTRON_CAPTION_SAFE_WIDTH\s*=\s*156/, `${name} must define ELECTRON_CAPTION_SAFE_WIDTH = 156`);
-    assert.match(src, /right-\[156px\]\s+top-\[6px\]/, `${name} must clear Windows caption controls`);
+    assert.match(
+      src,
+      /(?:right-\[156px\]\s+top-\[6px\]|panvas-fullscreen-winbar[\s\S]*ELECTRON_CAPTION_SAFE_WIDTH)/,
+      `${name} must clear Windows caption controls`,
+    );
     assert.match(src, /WebkitAppRegion:\s*'no-drag'/, `${name} must set WebkitAppRegion: 'no-drag'`);
     assert.match(src, /env\(safe-area-inset-top\)/, `${name} must respect safe-area-inset-top`);
     assert.match(src, /env\(safe-area-inset-right\)/, `${name} must respect safe-area-inset-right`);

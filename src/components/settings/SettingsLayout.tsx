@@ -11,6 +11,11 @@ import { WorkspaceSection } from './sections/WorkspaceSection';
 import { AboutSection } from './sections/AboutSection';
 import { useProExtensionRegistry } from '@/lib/proExtensionRegistry';
 
+const isElectronOnWindows =
+  typeof window !== 'undefined' &&
+  Boolean(window.panvas) &&
+  !/Mac|iPhone|iPod|iPad/i.test(navigator.userAgent || navigator.platform);
+
 const BASE_SETTINGS_TABS = [
   { id: 'account', label: 'Account', icon: User },
   { id: 'appearance', label: 'Appearance', icon: Palette },
@@ -83,11 +88,21 @@ export function SettingsLayout() {
 
       {/* Main Content Area */}
       <main className="relative flex min-w-0 flex-1 flex-col overflow-y-auto bg-panvas-bg-primary">
-        <div className="absolute right-4 top-4 sm:right-6 sm:top-6">
+        {isElectronOnWindows && (
+          <div
+            className="h-11 w-full flex-shrink-0"
+            style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}
+            aria-hidden="true"
+          />
+        )}
+        <div
+          style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+          className={isElectronOnWindows ? 'fixed right-[156px] top-1.5 z-20' : 'absolute right-4 top-4 sm:right-6 sm:top-6'}
+        >
           <button 
             type="button"
             onClick={() => navigate('/app')}
-            className="panvas-icon-control focus-ring"
+            className="panvas-icon-control active:scale-[0.97] focus-ring"
             title="Close Settings (Esc)"
             aria-label="Close settings"
           >

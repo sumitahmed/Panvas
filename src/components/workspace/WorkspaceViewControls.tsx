@@ -1,11 +1,17 @@
-import React from 'react';
+import React, { useCallback, useRef } from 'react';
 import { useLocation } from 'wouter';
 import { useShallow } from 'zustand/react/shallow';
-import { ArrowLeftRight, BookOpen, Columns2, Maximize2, MousePointer2, Pencil, Presentation, Rows2, X } from 'lucide-react';
+import { ArrowLeftRight, ArrowUpDown, BookOpen, Columns2, Maximize2, MousePointer2, Pencil, Presentation, Rows2, X } from 'lucide-react';
 import { isAnyWorkspaceFullscreen, planSplitPaneSwap, type SplitPaneTarget } from '@/lib/splitScreenState';
 import { useLayoutStore, type PaneLayoutMode } from '@/stores/layoutStore';
-import { useUIStore } from '@/stores/uiStore';
+import {
+  DEFAULT_INSPECTOR_WIDTH,
+  MAX_INSPECTOR_WIDTH,
+  MIN_INSPECTOR_WIDTH,
+  useUIStore,
+} from '@/stores/uiStore';
 import { useWorkspaceStore } from '@/stores/workspaceStore';
+import { PanelResizeHandle } from '@/components/ui/PanelResizeHandle';
 import { enterPrimaryWorkspaceFullscreen } from './workspaceFullscreenActions';
 
 const layouts: Array<{ value: PaneLayoutMode; label: string }> = [
@@ -22,6 +28,8 @@ export function WorkspaceViewInspector() {
   const {
     workspaceViewMode,
     setWorkspaceViewMode,
+    scrollDirection,
+    setScrollDirection,
     notebookModeLevel,
     splitFullscreenSnapshot,
     isBrowserFullscreen,
@@ -37,6 +45,8 @@ export function WorkspaceViewInspector() {
   } = useLayoutStore(useShallow(s => ({
     workspaceViewMode: s.workspaceViewMode,
     setWorkspaceViewMode: s.setWorkspaceViewMode,
+    scrollDirection: s.scrollDirection,
+    setScrollDirection: s.setScrollDirection,
     notebookModeLevel: s.notebookModeLevel,
     splitFullscreenSnapshot: s.splitFullscreenSnapshot,
     isBrowserFullscreen: s.isBrowserFullscreen,
@@ -130,6 +140,39 @@ export function WorkspaceViewInspector() {
             {layouts.map(layout => <option key={layout.value} value={layout.value}>{layout.label}</option>)}
           </select>
         </div>
+        <div className="mt-2.5">
+          <span className="mb-1.5 block text-[11px] font-medium text-panvas-text-secondary">Scrolling</span>
+          <div className="grid grid-cols-2 gap-1 rounded-lg border border-panvas-border-subtle bg-panvas-bg-secondary p-1" role="group" aria-label="Scroll direction">
+            <button
+              type="button"
+              onClick={() => setScrollDirection('vertical')}
+              aria-pressed={scrollDirection === 'vertical'}
+              data-testid="scroll-direction-vertical"
+              className={`flex h-7 items-center justify-center gap-1.5 rounded-md px-2 text-xs transition-[background-color,color,transform] duration-150 ease-out active:scale-[0.97] focus-ring ${
+                scrollDirection === 'vertical'
+                  ? 'bg-panvas-bg-active font-medium text-panvas-text-primary shadow-sm'
+                  : 'text-panvas-text-secondary hover:bg-panvas-bg-hover hover:text-panvas-text-primary'
+              }`}
+            >
+              <ArrowUpDown size={13} aria-hidden="true" />
+              <span>Vertical</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setScrollDirection('horizontal')}
+              aria-pressed={scrollDirection === 'horizontal'}
+              data-testid="scroll-direction-horizontal"
+              className={`flex h-7 items-center justify-center gap-1.5 rounded-md px-2 text-xs transition-[background-color,color,transform] duration-150 ease-out active:scale-[0.97] focus-ring ${
+                scrollDirection === 'horizontal'
+                  ? 'bg-panvas-bg-active font-medium text-panvas-text-primary shadow-sm'
+                  : 'text-panvas-text-secondary hover:bg-panvas-bg-hover hover:text-panvas-text-primary'
+              }`}
+            >
+              <ArrowLeftRight size={13} aria-hidden="true" />
+              <span>Horizontal</span>
+            </button>
+          </div>
+        </div>
         {isSplit && <div className="mt-2 space-y-2">
           <div>
             <label className="mb-1 block text-[11px] text-panvas-text-secondary" htmlFor="reference-page">Reference page</label>
@@ -210,14 +253,45 @@ export function WorkspaceViewInspector() {
 
 /** A side inspector for document types without the notebook page-properties controls. */
 export function WorkspaceViewInspectorPanel({ onClose, children }: { onClose: () => void; children?: React.ReactNode }) {
+  const { inspectorWidth, setInspectorWidth } = useUIStore(useShallow(s => ({
+    inspectorWidth: s.inspectorWidth,
+    setInspectorWidth: s.setInspectorWidth,
+  })));
+  const asideRef = useRef<HTMLElement>(null);
+  const handleResize = useCallback((nextWidth: number, commit: boolean) => {
+    if (asideRef.current) {
+      asideRef.current.style.width = `${nextWidth}px`;
+    }
+    if (commit) setInspectorWidth(nextWidth);
+  }, [setInspectorWidth]);
+
   return (
-    <aside className="panvas-view-inspector panvas-layer-sheet absolute inset-y-0 right-0 flex w-72 max-w-[calc(100%-1rem)] flex-col overflow-y-auto border-l border-panvas-border-subtle bg-panvas-bg-primary shadow-2xl max-[599px]:fixed max-[599px]:inset-x-0 max-[599px]:top-auto max-[599px]:bottom-0 max-[599px]:h-auto max-[599px]:max-h-[70vh] max-[599px]:w-full max-[599px]:rounded-t-2xl max-[599px]:border-l-0 max-[599px]:border-t" role="dialog" aria-modal="false" aria-labelledby="workspace-view-inspector-title">
-      <div className="flex items-center justify-between border-b border-panvas-border-subtle p-4">
-        <div>
+    <aside
+      ref={asideRef}
+      style={{ '--panvas-panel-width': `${inspectorWidth}px` } as React.CSSProperties}
+      className="panvas-view-inspector panvas-layer-sheet absolute inset-y-0 right-0 flex w-[var(--panvas-panel-width,18rem)] max-w-[calc(100%-1rem)] flex-col overflow-y-auto border-l border-panvas-border-subtle bg-panvas-bg-primary shadow-2xl max-[599px]:fixed max-[599px]:inset-x-0 max-[599px]:top-auto max-[599px]:bottom-0 max-[599px]:h-auto max-[599px]:max-h-[70vh] max-[599px]:w-full max-[599px]:rounded-t-2xl max-[599px]:border-l-0 max-[599px]:border-t"
+      role="dialog"
+      aria-modal="false"
+      aria-labelledby="workspace-view-inspector-title"
+    >
+      <PanelResizeHandle
+        side="left"
+        width={inspectorWidth}
+        minWidth={MIN_INSPECTOR_WIDTH}
+        maxWidth={MAX_INSPECTOR_WIDTH}
+        defaultWidth={DEFAULT_INSPECTOR_WIDTH}
+        getMaxWidth={() => Math.max(MIN_INSPECTOR_WIDTH, Math.min(MAX_INSPECTOR_WIDTH, Math.floor(window.innerWidth * 0.42)))}
+        ariaLabel="Resize page and view inspector"
+        testId="inspector-resize-handle"
+        onResize={handleResize}
+        className="max-[599px]:hidden"
+      />
+      <div className="flex items-center justify-between gap-2 border-b border-panvas-border-subtle p-4">
+        <div className="min-w-0">
           <h2 id="workspace-view-inspector-title" className="text-sm font-semibold text-panvas-text-primary">Page &amp; view</h2>
-          <p className="mt-1 text-2xs text-panvas-text-tertiary">Mode and layout for this document</p>
+          <p className="mt-0.5 text-2xs text-panvas-text-tertiary">Mode and layout for this document</p>
         </div>
-        <button type="button" onClick={onClose} className="panvas-icon-control focus-ring" aria-label="Close page and view inspector" title="Close page and view inspector"><X size={15} /></button>
+        <button type="button" onClick={onClose} className="panvas-icon-control shrink-0 active:scale-[0.97] focus-ring" aria-label="Close page and view inspector" title="Close page and view inspector"><X size={15} /></button>
       </div>
       <div className="p-4"><WorkspaceViewInspector />{children && <div className="mt-4 border-t border-panvas-border-subtle pt-4">{children}</div>}</div>
     </aside>
