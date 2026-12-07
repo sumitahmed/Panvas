@@ -229,9 +229,10 @@ test('toolbar exposes one Shapes family trigger backed by the complete existing 
 });
 
 test('fullscreen notebook chrome is one hideable drawing-tool header (Contract A)', async () => {
-  const [renderer, toolbar] = await Promise.all([
+  const [renderer, toolbar, appShell] = await Promise.all([
     readFile(new URL('../src/components/notebook/NotebookRenderer.tsx', import.meta.url), 'utf8'),
     readFile(new URL('../src/components/notebook/NotebookFloatingToolbar.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../src/components/layout/AppShell.tsx', import.meta.url), 'utf8'),
   ]);
   const start = renderer.indexOf('aria-label="Fullscreen notebook tools"');
   // Stop before the normal-mode utility header so the assertions only inspect
@@ -242,9 +243,12 @@ test('fullscreen notebook chrome is one hideable drawing-tool header (Contract A
   assert.match(renderer, /aria-label="Fullscreen notebook tools"/);
   assert.match(fullscreen, /<NotebookFloatingToolbar[^>]+embedded[^>]+hideCollapseButton[^>]+fullscreenToolOnly/);
   assert.doesNotMatch(fullscreen, /<NotebookPageUtilities/);
-  assert.match(fullscreen, /<NotebookWorkspaceControls focusOnly embedded/);
   assert.match(fullscreen, /aria-label="Hide fullscreen tools"/);
-  assert.match(renderer, /aria-label="Show fullscreen tools and exit control"/);
+  // Collapsed fullscreen renders zero blocking button; AppShell owns the auto-hide hover pill.
+  assert.match(renderer, /setFullscreenSurfaceControls/);
+  assert.match(appShell, /data-testid="fullscreen-hover-bar"/);
+  assert.match(appShell, /data-testid="fullscreen-annotate-toggle"/);
+  assert.match(appShell, /data-testid="exit-fullscreen-pill"/);
   assert.match(toolbar, /embedded \? 'px-1 py-1' : 'panvas-toolbar-surface panvas-floating-surface px-3 py-2 max-\[599px\]:px-1\.5 max-\[599px\]:py-1'/);
   assert.match(toolbar, /resolveFullscreenToolbarLayout/);
   assert.match(toolbar, /WritingPresetStrip/);
@@ -294,15 +298,19 @@ test('fullscreen measurement host is full-width but the painted toolbar surface 
   assert.match(toolbar, /fullscreenToolOnly \? 'w-auto max-w-full' : 'w-full'/);
 });
 
-test('fullscreen exit remains beside the expanded toolbar and reachable after restore (Contract A)', async () => {
-  const renderer = await readFile(new URL('../src/components/notebook/NotebookRenderer.tsx', import.meta.url), 'utf8');
+test('fullscreen exit and tool restore remain reachable via auto-hide top-edge hover bar (Contract A)', async () => {
+  const [renderer, appShell] = await Promise.all([
+    readFile(new URL('../src/components/notebook/NotebookRenderer.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../src/components/layout/AppShell.tsx', import.meta.url), 'utf8'),
+  ]);
   const start = renderer.indexOf("!useCompactDocumentChrome && workspaceViewMode !== 'present' && notebookModeLevel === 2");
   const end = renderer.indexOf("!useCompactDocumentChrome && workspaceViewMode !== 'present' && notebookModeLevel !== 2", start);
   assert.ok(start > -1 && end > start, 'inspect the desktop fullscreen branch, independently of the mobile header');
   const fullscreen = renderer.slice(start, end);
-  assert.match(fullscreen, /NotebookWorkspaceControls focusOnly embedded/);
   assert.match(fullscreen, /aria-label="Hide fullscreen tools"/);
-  assert.match(fullscreen, /aria-label="Show fullscreen tools and exit control"/);
+  assert.match(renderer, /setFullscreenSurfaceControls/);
+  assert.match(appShell, /data-testid="fullscreen-top-edge-sensor"/);
+  assert.match(appShell, /data-testid="exit-fullscreen-pill"/);
 });
 
 test('writing presets are outside the primary toolbar flex flow and prevent swatch ring clipping', async () => {

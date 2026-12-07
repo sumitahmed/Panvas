@@ -68,7 +68,7 @@
 }
 
 .panvas-pdf-workspace[data-focus='true'][data-toolbar-collapsed='true'] .panvas-pdf-scroll-viewport {
-  padding-top: 2.5rem;
+  padding-top: 1.5rem;
 }
 
 @media (max-width: 1023px) {

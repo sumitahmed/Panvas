@@ -74,6 +74,19 @@ contextBridge.exposeInMainWorld('panvas', {
     set: (wsId: string | null, key: string, value: any) => ipcRenderer.invoke('settings:set', wsId, key, value),
     setTheme: (theme: string) => ipcRenderer.invoke('theme:set', theme),
   },
+  windowControls: {
+    setFullScreen: (enabled: boolean) => ipcRenderer.invoke('window:setFullScreen', enabled),
+    isFullScreen: () => ipcRenderer.invoke('window:isFullScreen'),
+    onFullScreenChange: (listener: (isFullScreen: boolean) => void) => {
+      const wrapped = (_event: unknown, isFullScreen: unknown) => {
+        if (typeof isFullScreen === 'boolean') listener(isFullScreen);
+      };
+      ipcRenderer.on('window:fullScreenChanged', wrapped);
+      return () => {
+        ipcRenderer.removeListener('window:fullScreenChanged', wrapped);
+      };
+    },
+  },
   migration: {
     importWorkspace: (bundle: import('../src/lib/migration-core.js').WorkspaceMigrationBundle) => ipcRenderer.invoke('migration:importWorkspace', bundle),
   },

@@ -1,7 +1,7 @@
 import React, { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState, useMemo, useCallback } from 'react';
 import { flushSync } from 'react-dom';
 import { useLocation } from 'wouter';
-import { ArrowLeftRight, ArrowUpDown, Bookmark, BookOpen, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Copy, Download, FileEdit, Hand, Highlighter, Maximize2, MessageSquarePlus, Minus, MoreHorizontal, PanelLeftOpen, PanelRight, PanelTopOpen, Pencil, PenTool, Plus, RotateCcw, Scan, Wrench, X } from 'lucide-react';
+import { ArrowLeftRight, ArrowUpDown, Bookmark, BookOpen, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Copy, Download, FileEdit, Hand, Highlighter, Maximize2, MessageSquarePlus, Minus, MoreHorizontal, PanelLeftOpen, PanelRight, Pencil, PenTool, Plus, RotateCcw, Scan, Wrench, X } from 'lucide-react';
 import '@/styles/pdf-reader.css';
 
 const LazyPdfContentEditorModal = lazy(() => import('./studio/PdfContentEditorModal'));
@@ -1770,6 +1770,38 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
     setTextSelectionMenu(null);
   }, []);
 
+  // Entering fullscreen starts in pure unobstructed reading mode (zero floating toolbars).
+  useEffect(() => {
+    if (notebookModeLevel === 2) {
+      setIsAnnotateOpen(false);
+    }
+  }, [notebookModeLevel]);
+
+  // Publish compact fullscreen controls to AppShell's single auto-hide top-edge hover pill.
+  const isPdfFullscreenAnnotateOpen = notebookModeLevel === 2 && !isToolbarCollapsed && isAnnotateOpen;
+  useEffect(() => {
+    if (notebookModeLevel !== 2 || workspaceViewMode === 'present' || useToolDock) {
+      useLayoutStore.getState().setFullscreenSurfaceControls(null);
+      return;
+    }
+    useLayoutStore.getState().setFullscreenSurfaceControls({
+      pageLabel: numPages > 0 ? `${currentOrderIndex + 1} / ${numPages}` : null,
+      isAnnotateOpen: isPdfFullscreenAnnotateOpen,
+      onToggleAnnotate: () => {
+        if (useLayoutStore.getState().workspaceViewMode !== 'edit') {
+          useLayoutStore.getState().setWorkspaceViewMode('edit');
+        }
+        setIsAnnotateOpen(true);
+        setToolbarCollapsed(false);
+      },
+      showScrollDirection: true,
+      showInspector: true,
+    });
+    return () => {
+      useLayoutStore.getState().setFullscreenSurfaceControls(null);
+    };
+  }, [notebookModeLevel, workspaceViewMode, useToolDock, numPages, currentOrderIndex, isPdfFullscreenAnnotateOpen, setToolbarCollapsed]);
+
   if (isLoading || error || !pdfDocument) {
     return (
       <main className="panvas-pdf-status-screen">
@@ -2014,66 +2046,32 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
             </div>
           )}
 
-          {!useToolDock && notPresent && isFocus && (
+          {!useToolDock && notPresent && isFocus && !isToolbarCollapsed && isAnnotateOpen && (
             <div className="panvas-pdf-top-center">
-              {isToolbarCollapsed || !isAnnotateOpen ? (
-                <div className="panvas-floating-surface pointer-events-auto inline-flex h-8 items-center gap-1 rounded-full border border-panvas-border-default bg-panvas-bg-elevated/92 px-2 text-xs font-medium tabular-nums text-panvas-text-secondary backdrop-blur-md">
-                  <span className="px-1.5 select-none">{currentOrderIndex + 1} / {numPages}</span>
-                  <span className="h-3.5 w-px bg-panvas-border-subtle" aria-hidden="true" />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (workspaceViewMode !== 'edit') setWorkspaceViewMode('edit');
-                      setIsAnnotateOpen(true);
-                      setToolbarCollapsed(false);
-                    }}
-                    data-testid="pdf-fullscreen-expand-toolbar"
-                    className="inline-flex h-6 items-center gap-1 rounded-full px-2 text-xs text-panvas-text-secondary transition-[background-color,color,transform] duration-150 ease-out hover:bg-panvas-bg-hover hover:text-panvas-text-primary active:scale-[0.97] focus-ring"
-                    title="Annotate PDF"
-                    aria-label="Show fullscreen tools"
-                  >
-                    <PenTool size={12} aria-hidden="true" />
-                    <span>Annotate</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={toggleScrollDirection}
-                    aria-pressed={isHorizontalScroll}
-                    className="inline-flex h-6 w-6 items-center justify-center rounded-full text-panvas-text-secondary transition-[background-color,color,transform] duration-150 ease-out hover:bg-panvas-bg-hover hover:text-panvas-text-primary active:scale-[0.97] focus-ring"
-                    title={isHorizontalScroll ? 'Switch to vertical scrolling' : 'Switch to horizontal scrolling'}
-                    aria-label={isHorizontalScroll ? 'Switch to vertical scrolling' : 'Switch to horizontal scrolling'}
-                  >
-                    {isHorizontalScroll ? <ArrowUpDown size={12} /> : <ArrowLeftRight size={12} />}
-                  </button>
-                </div>
-              ) : (
-                <div className="panvas-floating-surface pointer-events-auto flex w-fit max-w-full items-center gap-1 rounded-2xl p-1" role="toolbar" aria-label="Fullscreen PDF tools">
-                  {workspaceViewMode === 'edit' && (
-                    <NotebookFloatingToolbar
-                      engine={notebookEngine}
-                      editor={activeEditor}
-                      saveKey={ownerId}
-                      workspaceId={workspace?.id}
-                      embedded
-                      hideCollapseButton
-                      fullscreenToolOnly
-                      availableWidth={pdfFullscreenToolbarAvailableWidth}
-                    />
-                  )}
-                  <span className="px-2 text-xs font-medium tabular-nums text-panvas-text-tertiary select-none whitespace-nowrap">
-                    {currentOrderIndex + 1} / {numPages}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => { setToolbarCollapsed(true); setIsAnnotateOpen(false); }}
-                    className="panvas-icon-control shrink-0 active:scale-[0.97] focus-ring"
-                    title="Hide fullscreen tools"
-                    aria-label="Hide fullscreen tools"
-                  >
-                    <PanelTopOpen size={15} className="rotate-180" />
-                  </button>
-                </div>
-              )}
+              <div className="panvas-floating-surface pointer-events-auto flex w-fit max-w-full items-center gap-1 rounded-2xl p-1" role="toolbar" aria-label="Fullscreen PDF tools">
+                {workspaceViewMode === 'edit' && (
+                  <NotebookFloatingToolbar
+                    engine={notebookEngine}
+                    editor={activeEditor}
+                    saveKey={ownerId}
+                    workspaceId={workspace?.id}
+                    embedded
+                    hideCollapseButton
+                    fullscreenToolOnly
+                    availableWidth={pdfFullscreenToolbarAvailableWidth}
+                  />
+                )}
+                <button
+                  type="button"
+                  data-testid="pdf-fullscreen-close-annotate"
+                  onClick={() => { setToolbarCollapsed(true); setIsAnnotateOpen(false); }}
+                  className="panvas-icon-control shrink-0 active:scale-[0.97] focus-ring"
+                  title="Close annotation tools"
+                  aria-label="Close annotation tools"
+                >
+                  <X size={15} />
+                </button>
+              </div>
             </div>
           )}
 

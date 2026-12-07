@@ -121,6 +121,9 @@ export function CanvasView() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isCanvasExitVisible, setIsCanvasExitVisible] = useState(false);
+  const canvasExitHideTimerRef = useRef<number | null>(null);
+  const isHoveringCanvasExitRef = useRef(false);
   // The resolved app theme keeps the canvas editor in step. The editor's own
   // local mode may still follow the OS, while public app appearance exposes
   // only Light, Ink, and Dark.
@@ -560,6 +563,41 @@ export function CanvasView() {
     return () => document.removeEventListener('fullscreenchange', updateFullscreen);
   }, []);
 
+  useEffect(() => {
+    if (!isFullscreen) {
+      if (canvasExitHideTimerRef.current !== null) {
+        window.clearTimeout(canvasExitHideTimerRef.current);
+        canvasExitHideTimerRef.current = null;
+      }
+      isHoveringCanvasExitRef.current = false;
+      setIsCanvasExitVisible(false);
+      return undefined;
+    }
+    const scheduleHide = (delayMs = 650) => {
+      if (canvasExitHideTimerRef.current !== null) window.clearTimeout(canvasExitHideTimerRef.current);
+      canvasExitHideTimerRef.current = window.setTimeout(() => {
+        if (!isHoveringCanvasExitRef.current) setIsCanvasExitVisible(false);
+      }, delayMs);
+    };
+    const handlePointerMove = (event: PointerEvent) => {
+      if (event.pointerType === 'touch') return;
+      if (event.clientY <= 18) {
+        if (canvasExitHideTimerRef.current !== null) window.clearTimeout(canvasExitHideTimerRef.current);
+        setIsCanvasExitVisible(true);
+      } else if (event.clientY > 72 && !isHoveringCanvasExitRef.current) {
+        setIsCanvasExitVisible((visible) => {
+          if (visible) scheduleHide(600);
+          return visible;
+        });
+      }
+    };
+    window.addEventListener('pointermove', handlePointerMove, { passive: true });
+    return () => {
+      if (canvasExitHideTimerRef.current !== null) window.clearTimeout(canvasExitHideTimerRef.current);
+      window.removeEventListener('pointermove', handlePointerMove);
+    };
+  }, [isFullscreen]);
+
   const handleEditorThemeModeChange = useCallback((mode: CanvasEditorThemeMode) => {
     setEditorThemeMode(mode);
     try { window.localStorage.setItem(CANVAS_EDITOR_THEME_KEY, mode); } catch { /* best effort */ }
@@ -860,25 +898,57 @@ export function CanvasView() {
         // We'll let it be, but Excalidraw's container is full width/height anyway.
       }}
     >
-      {/* Custom Panvas Toolbar */}
+      {/* Auto-hide top-edge hover reveal Exit Fullscreen control in Canvas element fullscreen */}
       {isFullscreen && (
-        <button
-          type="button"
-          data-testid="canvas-exit-fullscreen-pill"
-          onClick={() => exitFullscreenSession()}
-          aria-label="Exit Fullscreen"
-          title="Exit Fullscreen (Esc)"
-          data-electron-caption-safe-width={ELECTRON_CAPTION_SAFE_WIDTH}
-          style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
-          className={`panvas-layer-sheet fixed z-50 inline-flex h-8 max-w-[calc(100vw-1.5rem)] truncate items-center gap-1.5 rounded-full border border-panvas-border-default bg-panvas-bg-elevated/95 px-3 text-xs font-medium text-panvas-text-primary shadow-floating backdrop-blur-md transition-colors hover:bg-panvas-bg-hover active:scale-[0.97] motion-reduce:active:scale-100 focus-ring ${
-            isElectronOnWindows
-              ? 'right-[156px] top-[6px]'
-              : 'right-[max(0.75rem,env(safe-area-inset-right))] top-[max(0.75rem,env(safe-area-inset-top))]'
-          }`}
-        >
-          <Minimize2 size={13} className="shrink-0 text-panvas-text-secondary" aria-hidden="true" />
-          <span className="truncate">Exit Fullscreen</span>
-        </button>
+        <>
+          <div
+            aria-hidden="true"
+            onMouseEnter={() => {
+              if (canvasExitHideTimerRef.current !== null) window.clearTimeout(canvasExitHideTimerRef.current);
+              setIsCanvasExitVisible(true);
+            }}
+            onPointerDown={(event) => {
+              if (event.pointerType === 'touch') {
+                setIsCanvasExitVisible(true);
+                if (canvasExitHideTimerRef.current !== null) window.clearTimeout(canvasExitHideTimerRef.current);
+                canvasExitHideTimerRef.current = window.setTimeout(() => setIsCanvasExitVisible(false), 4000);
+              }
+            }}
+            className="fixed top-0 left-0 right-0 z-50 h-4 touch-manipulation"
+          />
+          <button
+            type="button"
+            data-testid="canvas-exit-fullscreen-pill"
+            data-visible={isCanvasExitVisible ? 'true' : 'false'}
+            onMouseEnter={() => {
+              isHoveringCanvasExitRef.current = true;
+              if (canvasExitHideTimerRef.current !== null) window.clearTimeout(canvasExitHideTimerRef.current);
+              setIsCanvasExitVisible(true);
+            }}
+            onMouseLeave={() => {
+              isHoveringCanvasExitRef.current = false;
+              if (canvasExitHideTimerRef.current !== null) window.clearTimeout(canvasExitHideTimerRef.current);
+              canvasExitHideTimerRef.current = window.setTimeout(() => setIsCanvasExitVisible(false), 650);
+            }}
+            onFocus={() => setIsCanvasExitVisible(true)}
+            onBlur={() => setIsCanvasExitVisible(false)}
+            onClick={() => exitFullscreenSession()}
+            aria-label="Exit Fullscreen"
+            title="Exit Fullscreen (Esc)"
+            data-electron-caption-safe-width={ELECTRON_CAPTION_SAFE_WIDTH}
+            style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+            className={`panvas-layer-sheet fixed z-50 inline-flex h-8 w-8 max-w-[calc(100vw-1.5rem)] items-center justify-center rounded-full border border-panvas-border-default/90 bg-panvas-bg-elevated/92 text-panvas-text-secondary shadow-floating backdrop-blur-xl transition-[transform,opacity,background-color,color] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] hover:bg-panvas-bg-hover hover:text-panvas-text-primary active:scale-[0.95] motion-reduce:active:scale-100 focus-ring ${
+              isElectronOnWindows
+                ? 'right-[156px] top-[6px]'
+                : 'right-[max(0.75rem,env(safe-area-inset-right))] top-[max(0.625rem,env(safe-area-inset-top))]'
+            } ${
+              isCanvasExitVisible ? 'opacity-100 translate-y-0 pointer-events-auto' : 'opacity-0 -translate-y-3 pointer-events-none'
+            }`}
+          >
+            <Minimize2 size={14} className="shrink-0" aria-hidden="true" />
+            <span className="sr-only truncate">Exit Fullscreen</span>
+          </button>
+        </>
       )}
       {excalidrawAPI && (
         <CanvasToolbar

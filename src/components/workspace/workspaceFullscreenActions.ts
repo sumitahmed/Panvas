@@ -7,6 +7,29 @@ import type { SplitPaneTarget } from '@/lib/splitScreenState';
 import { useLayoutStore } from '@/stores/layoutStore';
 import { useWorkspaceStore } from '@/stores/workspaceStore';
 
+function requestNativeFullscreen(): void {
+  if (typeof window !== 'undefined' && window.panvas?.windowControls?.setFullScreen) {
+    void window.panvas.windowControls.setFullScreen(true).catch(() => {});
+    return;
+  }
+  if (
+    typeof document !== 'undefined' &&
+    !document.fullscreenElement &&
+    typeof document.documentElement?.requestFullscreen === 'function'
+  ) {
+    void document.documentElement.requestFullscreen().catch(() => {});
+  }
+}
+
+function releaseNativeFullscreen(): void {
+  if (typeof window !== 'undefined' && window.panvas?.windowControls?.setFullScreen) {
+    void window.panvas.windowControls.setFullScreen(false).catch(() => {});
+  }
+  if (typeof document !== 'undefined' && document.fullscreenElement && typeof document.exitFullscreen === 'function') {
+    void document.exitFullscreen().catch(() => {});
+  }
+}
+
 /** Enter full-page / focus mode on the primary pane while preserving any active Split View. */
 export function enterPrimaryWorkspaceFullscreen(currentRoute = '/app'): void {
   const ws = useWorkspaceStore.getState();
@@ -16,6 +39,7 @@ export function enterPrimaryWorkspaceFullscreen(currentRoute = '/app'): void {
     primaryRoute: currentRoute,
     maximizedPane: 'primary',
   });
+  requestNativeFullscreen();
 }
 
 /**
@@ -33,6 +57,7 @@ export function promoteSplitTargetFullscreen(
     primaryCanvasId: ws.activeCanvasId,
     primaryRoute: currentRoute,
   });
+  requestNativeFullscreen();
 
   if (target.kind === 'notebook-page' || target.kind === 'pdf') {
     void ws.setActivePage(target.id);
@@ -56,13 +81,11 @@ export function promoteSplitTargetFullscreen(
 }
 
 /**
- * Exit all active fullscreen/focus/presentation states (including browser DOM
+ * Exit all active fullscreen/focus/presentation states (including OS / browser
  * fullscreen if active) and cleanly restore any pre-fullscreen Split View.
  */
 export function exitFullscreenSession(navigate?: (to: string) => void): void {
-  if (typeof document !== 'undefined' && document.fullscreenElement && typeof document.exitFullscreen === 'function') {
-    void document.exitFullscreen().catch(() => {});
-  }
+  releaseNativeFullscreen();
   const snapshot = useLayoutStore.getState().exitWorkspaceFullscreen();
   if (!snapshot) return;
 

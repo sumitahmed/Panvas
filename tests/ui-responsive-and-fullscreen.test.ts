@@ -41,7 +41,7 @@ test('clampPanelWidth clamps panel widths cleanly within dynamic min/max bounds'
   assert.equal(resolveMaxInspectorWidthForViewport(1440), MAX_INSPECTOR_WIDTH);
 });
 
-test('PDF fullscreen removes double header bar, hides voice/utility clutter, and uses collapsible tool-only bar', async () => {
+test('PDF fullscreen removes double header bar, hides always-visible pills, and uses on-demand tool-only bar', async () => {
   const [pdfWorkspace, pdfCss, indexCss] = await Promise.all([
     read('../src/components/pdf/PdfWorkspace.tsx'),
     read('../src/styles/pdf-reader.css'),
@@ -50,7 +50,9 @@ test('PDF fullscreen removes double header bar, hides voice/utility clutter, and
 
   assert.doesNotMatch(pdfWorkspace, /panvas-pdf-fullpage-controls/);
   assert.doesNotMatch(indexCss, /\.panvas-pdf-fullpage-controls/);
-  assert.match(pdfWorkspace, /data-testid="pdf-fullscreen-expand-toolbar"/);
+  assert.doesNotMatch(pdfWorkspace, /data-testid="pdf-fullscreen-expand-toolbar"/);
+  assert.match(pdfWorkspace, /setFullscreenSurfaceControls/);
+  assert.match(pdfWorkspace, /data-testid="pdf-fullscreen-close-annotate"/);
   assert.match(pdfWorkspace, /fullscreenToolOnly/);
   // Top-right utilities (Voice/Layers/Elements/Bookmarks) and left reopen icon stay hidden in fullscreen.
   assert.match(pdfWorkspace, /\{!useToolDock && !isSidebarOpen && notPresent && !isFocus && \(/);
@@ -58,17 +60,29 @@ test('PDF fullscreen removes double header bar, hides voice/utility clutter, and
   assert.match(pdfCss, /var\(--panvas-inspector-width, 18rem\)/);
 });
 
-test('Electron Windows fullscreen reserves caption-safe flex bar and Web shifts Exit Fullscreen clear of Inspector', async () => {
-  const [appShell, settingsLayout, indexCss] = await Promise.all([
+test('True OS/browser fullscreen removes horizontal winbar and uses auto-hide top-edge hover reveal pill', async () => {
+  const [appShell, actions, mainTs, domainHandlers, settingsLayout, indexCss] = await Promise.all([
     read('../src/components/layout/AppShell.tsx'),
+    read('../src/components/workspace/workspaceFullscreenActions.ts'),
+    read('../electron/main.ts'),
+    read('../electron/ipc/domain-handlers.ts'),
     read('../src/components/settings/SettingsLayout.tsx'),
     read('../src/styles/index.css'),
   ]);
 
-  assert.match(appShell, /panvas-fullscreen-winbar/);
-  assert.match(appShell, /useElectronFullscreenBar/);
-  assert.match(appShell, /shiftFloatingExitForInspector/);
+  // No permanent full-width top bar in fullscreen.
+  assert.doesNotMatch(appShell, /panvas-fullscreen-winbar/);
+  assert.match(appShell, /data-testid="fullscreen-top-edge-sensor"/);
+  assert.match(appShell, /data-testid="fullscreen-hover-bar"/);
+  assert.match(appShell, /data-testid="fullscreen-annotate-toggle"/);
+  assert.match(appShell, /shiftFullscreenHoverForInspector/);
+  assert.match(appShell, /needsWindowsCaptionClearance/);
   assert.match(appShell, /testId="sidebar-resize-handle"/);
+  // Real OS fullscreen wired on Electron + requestFullscreen on Web.
+  assert.match(actions, /windowControls\?\.setFullScreen/);
+  assert.match(actions, /requestFullscreen/);
+  assert.match(mainTs, /window:fullScreenChanged/);
+  assert.match(domainHandlers, /registerHandler\('window:setFullScreen'/);
   assert.match(settingsLayout, /isElectronOnWindows/);
   assert.match(indexCss, /html\[data-electron-win='true'\] \.panvas-ai-docked-panel\.fixed/);
 });

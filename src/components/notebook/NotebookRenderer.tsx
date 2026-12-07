@@ -51,7 +51,7 @@ import { getHandwritingBounds, type HandwritingToolPreferences } from '@/service
 import type { ReviewedHandwritingLine } from '@/services/recognition/bulkConversion';
 import { getEligibleSelectedHandwritingStrokes } from '@/services/recognition/bulkConversion';
 import { getHandwritingRecognitionProvider } from '@/services/recognition';
-import { BookOpen, PanelTopOpen, PanelRight, Pencil, Plus } from 'lucide-react';
+import { BookOpen, PanelRight, Pencil, Plus, X } from 'lucide-react';
 import { pageAudioPersistence } from '@/services/audio/pageAudioPersistenceInstance';
 import { drawingSnapshotJson, rememberDrawingSnapshotJson } from '@/services/storage/drawingSnapshotJson';
 import { changeVoiceNote, type VoiceState } from '@/services/audio/voiceNoteCommands';
@@ -4037,6 +4037,31 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
   const reservedPropertiesWidth = isPropertiesPanelOpen && workspaceViewMode !== 'present' && !isMobileViewport ? (inspectorWidth || defaultPropertiesWidth) : 0;
   const effectiveHeaderWidth = containerSize.width > 0 ? containerSize.width - reservedPropertiesWidth : 0;
   const isConstrainedHeader = effectiveHeaderWidth > 0 && effectiveHeaderWidth < 560;
+  // Publish compact fullscreen controls to AppShell's single auto-hide top-edge hover pill.
+  useEffect(() => {
+    if (notebookModeLevel !== 2 || workspaceViewMode === 'present' || useCompactDocumentChrome) {
+      useLayoutStore.getState().setFullscreenSurfaceControls(null);
+      return;
+    }
+    useLayoutStore.getState().setFullscreenSurfaceControls({
+      pageLabel: currentSectionPages.length > 0 && focusedPageIdx >= 0
+        ? `${focusedPageIdx + 1} / ${currentSectionPages.length}`
+        : null,
+      isAnnotateOpen: !isToolbarCollapsed,
+      onToggleAnnotate: () => {
+        if (useLayoutStore.getState().workspaceViewMode !== 'edit') {
+          useLayoutStore.getState().setWorkspaceViewMode('edit');
+        }
+        setToolbarCollapsed(false);
+      },
+      showScrollDirection: true,
+      showInspector: true,
+    });
+    return () => {
+      useLayoutStore.getState().setFullscreenSurfaceControls(null);
+    };
+  }, [notebookModeLevel, workspaceViewMode, useCompactDocumentChrome, currentSectionPages.length, focusedPageIdx, isToolbarCollapsed, setToolbarCollapsed]);
+
   const hasInlineNavigator = notebookModeLevel === 0 ? !isSidebarOpen : isNotebookPaneVisible;
   const useTwoTierHeader = (hasInlineNavigator && effectiveHeaderWidth > 0 && effectiveHeaderWidth < 1120)
     || (effectiveHeaderWidth > 0 && effectiveHeaderWidth < 680);
@@ -4130,32 +4155,25 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
         <NotebookPageUtilities {...pageUtilProps} compact />
         <NotebookWorkspaceControls focusOnly embedded />
       </div>}
-      {!useCompactDocumentChrome && workspaceViewMode !== 'present' && notebookModeLevel === 2 && (
-        isToolbarCollapsed ? (
-          <button
-            type="button"
-            onClick={() => setToolbarCollapsed(false)}
-            className="panvas-floating-surface panvas-icon-control absolute left-1/2 top-3 z-40 h-8 w-8 -translate-x-1/2 rounded-full pointer-events-auto focus-ring"
-            title="Show fullscreen tools and exit control"
-            aria-label="Show fullscreen tools and exit control"
-          >
-            <PanelTopOpen size={17} />
-          </button>
-        ) : (
-          <div
-            ref={fullscreenToolbarHostRef}
-            style={reservedPropertiesWidth > 0 ? { right: reservedPropertiesWidth + 12 } : undefined}
-            className="panvas-fullscreen-toolbar-host absolute left-3 right-3 top-3 z-40 flex min-w-0 justify-center overflow-visible pointer-events-none"
-          >
-            <div className="panvas-layer-toolbar panvas-floating-surface flex w-fit max-w-full items-center gap-1 overflow-visible rounded-2xl p-1 pointer-events-auto" role="toolbar" aria-label="Fullscreen notebook tools">
-              {workspaceViewMode === 'edit' && <NotebookFloatingToolbar {...toolbarProps} embedded hideCollapseButton fullscreenToolOnly availableWidth={fullscreenToolbarHostWidth === null ? null : Math.max(0, fullscreenToolbarHostWidth - 104)} />}
-              <button type="button" onClick={() => setToolbarCollapsed(true)} className="panvas-icon-control shrink-0 focus-ring" title="Hide fullscreen tools" aria-label="Hide fullscreen tools">
-                <PanelTopOpen size={16} className="rotate-180" />
-              </button>
-              <NotebookWorkspaceControls focusOnly embedded />
-            </div>
+      {!useCompactDocumentChrome && workspaceViewMode !== 'present' && notebookModeLevel === 2 && !isToolbarCollapsed && (
+        <div
+          ref={fullscreenToolbarHostRef}
+          style={reservedPropertiesWidth > 0 ? { right: reservedPropertiesWidth + 12 } : undefined}
+          className="panvas-fullscreen-toolbar-host absolute left-3 right-3 top-3 z-40 flex min-w-0 justify-center overflow-visible pointer-events-none"
+        >
+          <div className="panvas-layer-toolbar panvas-floating-surface flex w-fit max-w-full items-center gap-1 overflow-visible rounded-2xl p-1 pointer-events-auto" role="toolbar" aria-label="Fullscreen notebook tools">
+            {workspaceViewMode === 'edit' && <NotebookFloatingToolbar {...toolbarProps} embedded hideCollapseButton fullscreenToolOnly availableWidth={fullscreenToolbarHostWidth === null ? null : Math.max(0, fullscreenToolbarHostWidth - 64)} />}
+            <button
+              type="button"
+              onClick={() => setToolbarCollapsed(true)}
+              className="panvas-icon-control shrink-0 active:scale-[0.97] focus-ring"
+              title="Close annotation tools"
+              aria-label="Hide fullscreen tools"
+            >
+              <X size={15} />
+            </button>
           </div>
-        )
+        </div>
       )}
       {!useCompactDocumentChrome && workspaceViewMode !== 'present' && notebookModeLevel !== 2 && (
         useTwoTierHeader ? (

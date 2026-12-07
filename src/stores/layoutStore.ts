@@ -19,6 +19,14 @@ export type PaneLayoutMode = 'single' | 'vertical-split' | 'horizontal-split' | 
 export type ScrollDirection = 'vertical' | 'horizontal';
 export type LaserMode = 'dot' | 'trail';
 
+export interface FullscreenSurfaceControls {
+  pageLabel?: string | null;
+  isAnnotateOpen?: boolean;
+  onToggleAnnotate?: (() => void) | null;
+  showScrollDirection?: boolean;
+  showInspector?: boolean;
+}
+
 function isPageSplitKind(target: SplitPaneTarget | null): boolean {
   return Boolean(target && (target.kind === 'notebook-page' || target.kind === 'pdf'));
 }
@@ -81,6 +89,10 @@ interface LayoutState {
   splitFullscreenSnapshot: SplitFullscreenSnapshot | null;
   isBrowserFullscreen: boolean;
   setBrowserFullscreen: (active: boolean) => void;
+  isElectronFullScreen: boolean;
+  setElectronFullScreen: (active: boolean) => void;
+  fullscreenSurfaceControls: FullscreenSurfaceControls | null;
+  setFullscreenSurfaceControls: (controls: FullscreenSurfaceControls | null) => void;
   enterFocusFullscreen: (context?: {
     primaryPageId?: string | null;
     primaryCanvasId?: string | null;
@@ -209,6 +221,10 @@ export const useLayoutStore = create<LayoutState>()(
       splitFullscreenSnapshot: null,
       isBrowserFullscreen: false,
       setBrowserFullscreen: active => set({ isBrowserFullscreen: active }),
+      isElectronFullScreen: false,
+      setElectronFullScreen: active => set({ isElectronFullScreen: active }),
+      fullscreenSurfaceControls: null,
+      setFullscreenSurfaceControls: controls => set({ fullscreenSurfaceControls: controls }),
       enterFocusFullscreen: (context) => {
         const state = get();
         const ui = useUIStore.getState();
@@ -241,6 +257,7 @@ export const useLayoutStore = create<LayoutState>()(
           previousPanelState: prevPanels,
           notebookModeLevel: 2,
           isNotebookPaneVisible: false,
+          isToolbarCollapsed: true,
           paneLayout: snapshot ? 'single' : state.paneLayout,
           ...(snapshot ? { splitFullscreenSnapshot: snapshot } : {}),
         });
@@ -263,6 +280,7 @@ export const useLayoutStore = create<LayoutState>()(
           notebookModeLevel: 0,
           isNotebookPaneVisible: false,
           previousPanelState: null,
+          fullscreenSurfaceControls: null,
           workspaceViewMode: state.workspaceViewMode === 'present' ? 'edit' : state.workspaceViewMode,
           ...(snapshot
             ? {

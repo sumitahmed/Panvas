@@ -170,6 +170,17 @@ function createWindow() {
   win.webContents.on('will-navigate', (event, url) => {
     if (!isTrustedAppUrl(url)) event.preventDefault();
   });
+
+  win.on('enter-full-screen', () => {
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('window:fullScreenChanged', true);
+    }
+  });
+  win.on('leave-full-screen', () => {
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('window:fullScreenChanged', false);
+    }
+  });
 }
 
 if (!gotSingleInstanceLock) {

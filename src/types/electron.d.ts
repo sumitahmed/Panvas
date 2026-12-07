@@ -238,6 +238,11 @@ export interface PanvasDomainAPI {
       bytes: Uint8Array;
     }>;
   };
+  windowControls?: {
+    setFullScreen: (enabled: boolean) => Promise<boolean>;
+    isFullScreen: () => Promise<boolean>;
+    onFullScreenChange: (listener: (isFullScreen: boolean) => void) => () => void;
+  };
 }
 
 declare global {

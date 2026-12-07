@@ -1623,14 +1623,14 @@ html[data-panvas-panel-resizing='true'] * {
   background: rgb(var(--accent-blue) / 0.85);
 }
 
-/* Keep fixed overlay drawers below Electron Windows native titleBarOverlay (- [] X) */
+/* Keep fixed overlay drawers below Electron Windows native titleBarOverlay (- [] X) when windowed;
+   in true OS fullscreen native caption controls disappear so docked overlays reach top: 0 cleanly. */
 html[data-electron-win='true'] .panvas-ai-docked-panel.fixed:not(.inset-x-0) {
   top: 44px;
 }
 
-/* Prevent Web/tablet floating Exit Fullscreen pill from colliding with centered fullscreen toolbar */
-html[data-electron-win='false'] .panvas-app-shell[data-fullscreen='true'] .panvas-fullscreen-toolbar-host {
-  padding-right: clamp(0px, calc(120px - (100vw - 760px) * 0.3), 132px);
+html[data-electron-win='true'] .panvas-app-shell[data-electron-fullscreen='true'] .panvas-ai-docked-panel.fixed:not(.inset-x-0) {
+  top: 0;
 }
 
 .panvas-compact-toolbar { width: 100%; max-width: 100%; gap: 0; padding-inline: 4px; }

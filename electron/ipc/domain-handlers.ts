@@ -126,6 +126,7 @@ async function validateArguments(channel: string, args: unknown[]): Promise<void
   for (const index of idArguments[channel] ?? []) requireId(args[index], 'identifier');
 
   if (channel === 'workspace:create') requireName(args[0], 'workspace name');
+  if (channel === 'window:setFullScreen' && typeof args[0] !== 'boolean') throw new Error('Invalid fullscreen state.');
   if (channel === 'storage:getOverview' && args[0] !== undefined && typeof args[0] !== 'boolean') throw new Error('Invalid storage refresh option.');
   if (channel === 'storage:setRoot' && (typeof args[0] !== 'string' || args[0].length > 4096)) throw new Error('Invalid storage folder.');
   if (channel === 'folder:create' || channel === 'canvasFile:create' || channel === 'notebook:create') {
@@ -1293,6 +1294,23 @@ export function registerDomainHandlers() {
       });
     }
     return true;
+  });
+
+  // ---- WINDOW FULLSCREEN ----
+  registerHandler('window:setFullScreen', async (event, enabled: boolean) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (win && !win.isDestroyed()) {
+      if (win.isFullScreen() !== enabled) {
+        win.setFullScreen(enabled);
+      }
+      return win.isFullScreen();
+    }
+    return false;
+  });
+
+  registerHandler('window:isFullScreen', async (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    return Boolean(win && !win.isDestroyed() && win.isFullScreen());
   });
 
   // ---- BINARY ASSETS (PDF) ----
