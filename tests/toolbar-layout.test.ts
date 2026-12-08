@@ -228,7 +228,7 @@ test('toolbar exposes one Shapes family trigger backed by the complete existing 
   }
 });
 
-test('fullscreen notebook chrome is one hideable drawing-tool header (Contract A)', async () => {
+test('fullscreen notebook chrome unifies collapsible floating toolbar and quiet top-right pill', async () => {
   const [renderer, toolbar, appShell] = await Promise.all([
     readFile(new URL('../src/components/notebook/NotebookRenderer.tsx', import.meta.url), 'utf8'),
     readFile(new URL('../src/components/notebook/NotebookFloatingToolbar.tsx', import.meta.url), 'utf8'),
@@ -241,13 +241,14 @@ test('fullscreen notebook chrome is one hideable drawing-tool header (Contract A
   assert.ok(start >= 0 && end > start, 'fullscreen toolbar block should be present');
   const fullscreen = renderer.slice(start, end);
   assert.match(renderer, /aria-label="Fullscreen notebook tools"/);
-  assert.match(fullscreen, /<NotebookFloatingToolbar[^>]+embedded[^>]+hideCollapseButton[^>]+fullscreenToolOnly/);
+  assert.match(fullscreen, /<NotebookFloatingToolbar[\s\S]*fullscreenToolOnly[\s\S]*availableWidth=\{fullscreenToolbarHostWidth/);
   assert.doesNotMatch(fullscreen, /<NotebookPageUtilities/);
-  assert.match(fullscreen, /aria-label="Hide fullscreen tools"/);
-  // Collapsed fullscreen renders zero blocking button; AppShell owns the auto-hide hover pill.
-  assert.match(renderer, /setFullscreenSurfaceControls/);
-  assert.match(appShell, /data-testid="fullscreen-hover-bar"/);
-  assert.match(appShell, /data-testid="fullscreen-annotate-toggle"/);
+  assert.doesNotMatch(fullscreen, /aria-label="Hide fullscreen tools"/);
+  assert.match(fullscreen, /aria-label="Fullscreen workspace controls"/);
+  assert.match(fullscreen, /data-testid="exit-fullscreen-pill"/);
+  // Desktop fullscreen registers its own Exit Fullscreen pill so AppShell yields its fallback pill cleanly.
+  assert.match(renderer, /registerSurfaceFullscreenExit\(\)/);
+  assert.doesNotMatch(appShell, /data-testid="fullscreen-hover-bar"/);
   assert.match(appShell, /data-testid="exit-fullscreen-pill"/);
   assert.match(toolbar, /embedded \? 'px-1 py-1' : 'panvas-toolbar-surface panvas-floating-surface px-3 py-2 max-\[599px\]:px-1\.5 max-\[599px\]:py-1'/);
   assert.match(toolbar, /resolveFullscreenToolbarLayout/);
@@ -287,19 +288,21 @@ test('fullscreen desktop host exposes all writing tools from available host widt
   assert.doesNotMatch(renderer, /aria-label="Fullscreen notebook tools"[^>]+left-1\/2/);
 });
 
-test('fullscreen measurement host is full-width but the painted toolbar surface is content-width', async () => {
+test('fullscreen measurement host is flex-1 within full header while the painted toolbar surface stays content-width', async () => {
   const [renderer, toolbar] = await Promise.all([
     readFile(new URL('../src/components/notebook/NotebookRenderer.tsx', import.meta.url), 'utf8'),
     readFile(new URL('../src/components/notebook/NotebookFloatingToolbar.tsx', import.meta.url), 'utf8'),
   ]);
-  assert.match(renderer, /panvas-fullscreen-toolbar-host[^\"]*left-3 right-3[^\"]*justify-center/);
-  assert.match(renderer, /panvas-layer-toolbar panvas-floating-surface flex w-fit max-w-full/);
+  assert.match(renderer, /panvas-fullscreen-toolbar-host[^\"]*left-3 right-3[^\"]*items-start/);
+  assert.match(renderer, /ref=\{fullscreenToolbarHostRef\}[\s\S]*min-w-0 flex-1 flex justify-center/);
   assert.doesNotMatch(renderer, /panvas-layer-toolbar panvas-floating-surface absolute left-3 right-3/);
   assert.match(toolbar, /fullscreenToolOnly \? 'w-auto max-w-full' : 'w-full'/);
 });
 
-test('fullscreen exit and tool restore remain reachable via auto-hide top-edge hover bar (Contract A)', async () => {
-  const [renderer, appShell] = await Promise.all([
+test('fullscreen keeps floating toolbar expanded with native < / ... collapse and clean top-right utility pill', async () => {
+  const [layoutStore, toolbar, renderer, appShell] = await Promise.all([
+    readFile(new URL('../src/stores/layoutStore.ts', import.meta.url), 'utf8'),
+    readFile(new URL('../src/components/notebook/NotebookFloatingToolbar.tsx', import.meta.url), 'utf8'),
     readFile(new URL('../src/components/notebook/NotebookRenderer.tsx', import.meta.url), 'utf8'),
     readFile(new URL('../src/components/layout/AppShell.tsx', import.meta.url), 'utf8'),
   ]);
@@ -307,9 +310,17 @@ test('fullscreen exit and tool restore remain reachable via auto-hide top-edge h
   const end = renderer.indexOf("!useCompactDocumentChrome && workspaceViewMode !== 'present' && notebookModeLevel !== 2", start);
   assert.ok(start > -1 && end > start, 'inspect the desktop fullscreen branch, independently of the mobile header');
   const fullscreen = renderer.slice(start, end);
-  assert.match(fullscreen, /aria-label="Hide fullscreen tools"/);
-  assert.match(renderer, /setFullscreenSurfaceControls/);
-  assert.match(appShell, /data-testid="fullscreen-top-edge-sensor"/);
+  // Entering fullscreen preserves expanded toolbar by default and re-observes width when uncollapsing from ...
+  assert.doesNotMatch(layoutStore, /enterFocusFullscreen[\s\S]*?isToolbarCollapsed:\s*true/);
+  assert.match(toolbar, /data-testid="floating-toolbar-expand"/);
+  assert.match(toolbar, /data-testid="floating-toolbar-collapse"/);
+  assert.match(toolbar, /\[isToolbarCollapsed,\s*imageSelected,\s*compactTools\]/);
+  // Fullscreen Notebook uses unified collapsible toolbar (zero separate Close X) + top-right Page & view + Exit Fullscreen pill
+  assert.doesNotMatch(fullscreen, /aria-label="Hide fullscreen tools"/);
+  assert.doesNotMatch(renderer, /setFullscreenSurfaceControls/);
+  assert.match(renderer, /registerSurfaceFullscreenExit\(\)/);
+  assert.match(fullscreen, /data-testid="exit-fullscreen-pill"/);
+  assert.doesNotMatch(appShell, /data-testid="fullscreen-top-edge-sensor"/);
   assert.match(appShell, /data-testid="exit-fullscreen-pill"/);
 });
 

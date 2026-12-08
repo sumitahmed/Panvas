@@ -9,6 +9,7 @@ import { useAuthStore } from '@/stores/authStore';
 import { UniversalDropRouter } from '@/services/drop/UniversalDropRouter';
 import { useLayoutStore } from '@/stores/layoutStore';
 import { useWorkspaceStore } from '@/stores/workspaceStore';
+import { useLocation } from 'wouter';
 import { useShallow } from 'zustand/react/shallow';
 import { NotebookToolPropertiesPanel } from './NotebookToolPropertiesPanel';
 import { NotebookFloatingToolbar } from './NotebookFloatingToolbar';
@@ -51,7 +52,7 @@ import { getHandwritingBounds, type HandwritingToolPreferences } from '@/service
 import type { ReviewedHandwritingLine } from '@/services/recognition/bulkConversion';
 import { getEligibleSelectedHandwritingStrokes } from '@/services/recognition/bulkConversion';
 import { getHandwritingRecognitionProvider } from '@/services/recognition';
-import { BookOpen, PanelRight, Pencil, Plus, X } from 'lucide-react';
+import { BookOpen, Minimize2, PanelRight, Pencil, Plus } from 'lucide-react';
 import { pageAudioPersistence } from '@/services/audio/pageAudioPersistenceInstance';
 import { drawingSnapshotJson, rememberDrawingSnapshotJson } from '@/services/storage/drawingSnapshotJson';
 import { changeVoiceNote, type VoiceState } from '@/services/audio/voiceNoteCommands';
@@ -514,7 +515,7 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
     isSidebarOpen: state.isSidebarOpen,
     inspectorWidth: state.inspectorWidth,
   })));
-  const { notebookModeLevel, workspaceViewMode, setWorkspaceViewMode, scrollDirection, isToolbarCollapsed, setToolbarCollapsed, isNotebookPaneVisible } = useLayoutStore(useShallow(state => ({
+  const { notebookModeLevel, workspaceViewMode, setWorkspaceViewMode, scrollDirection, isToolbarCollapsed, setToolbarCollapsed, isNotebookPaneVisible, isElectronFullScreen, isBrowserFullscreen } = useLayoutStore(useShallow(state => ({
     notebookModeLevel: state.notebookModeLevel,
     workspaceViewMode: state.workspaceViewMode,
     setWorkspaceViewMode: state.setWorkspaceViewMode,
@@ -522,7 +523,12 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
     isToolbarCollapsed: state.isToolbarCollapsed,
     setToolbarCollapsed: state.setToolbarCollapsed,
     isNotebookPaneVisible: state.isNotebookPaneVisible,
+    isElectronFullScreen: state.isElectronFullScreen,
+    isBrowserFullscreen: state.isBrowserFullscreen,
   })));
+  const [, setLocation] = useLocation();
+  const isElectronOnWindows = typeof window !== 'undefined' && Boolean(window.panvas) && !/Mac|iPhone|iPod|iPad/i.test(navigator.userAgent || navigator.platform);
+  const needsWindowsCaptionClearance = isElectronOnWindows && !isElectronFullScreen && !isBrowserFullscreen;
   const isHorizontalScroll = scrollDirection === 'horizontal';
   const setActivePage = useWorkspaceStore(s => s.setActivePage);
   useEffect(() => installNotebookReferenceNavigation(
@@ -795,7 +801,7 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
 
   useLayoutEffect(() => {
     const host = fullscreenToolbarHostRef.current;
-    if (!host || notebookModeLevel !== 2 || isToolbarCollapsed) return;
+    if (!host || notebookModeLevel !== 2) return;
     let rafId = 0;
     let pendingWidth = host.getBoundingClientRect().width;
     const updateWidth = (width: number) => setFullscreenToolbarHostWidth(previous =>
@@ -818,7 +824,7 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
       if (rafId !== 0) cancelAnimationFrame(rafId);
       observer.disconnect();
     };
-  }, [isToolbarCollapsed, notebookModeLevel]);
+  }, [isToolbarCollapsed, notebookModeLevel, workspaceViewMode]);
 
   // Below this notebook width the pinned chrome cannot hold the properties
   // drawer (288px) + workspace controls (~141px) + even the minimal toolbar
@@ -4037,30 +4043,14 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
   const reservedPropertiesWidth = isPropertiesPanelOpen && workspaceViewMode !== 'present' && !isMobileViewport ? (inspectorWidth || defaultPropertiesWidth) : 0;
   const effectiveHeaderWidth = containerSize.width > 0 ? containerSize.width - reservedPropertiesWidth : 0;
   const isConstrainedHeader = effectiveHeaderWidth > 0 && effectiveHeaderWidth < 560;
-  // Publish compact fullscreen controls to AppShell's single auto-hide top-edge hover pill.
+  // Desktop Notebook fullscreen owns a quiet top-right utility & Exit Fullscreen pill
+  // beside the unified collapsible floating toolbar, suppressing AppShell's fallback pill.
   useEffect(() => {
     if (notebookModeLevel !== 2 || workspaceViewMode === 'present' || useCompactDocumentChrome) {
-      useLayoutStore.getState().setFullscreenSurfaceControls(null);
-      return;
+      return undefined;
     }
-    useLayoutStore.getState().setFullscreenSurfaceControls({
-      pageLabel: currentSectionPages.length > 0 && focusedPageIdx >= 0
-        ? `${focusedPageIdx + 1} / ${currentSectionPages.length}`
-        : null,
-      isAnnotateOpen: !isToolbarCollapsed,
-      onToggleAnnotate: () => {
-        if (useLayoutStore.getState().workspaceViewMode !== 'edit') {
-          useLayoutStore.getState().setWorkspaceViewMode('edit');
-        }
-        setToolbarCollapsed(false);
-      },
-      showScrollDirection: true,
-      showInspector: true,
-    });
-    return () => {
-      useLayoutStore.getState().setFullscreenSurfaceControls(null);
-    };
-  }, [notebookModeLevel, workspaceViewMode, useCompactDocumentChrome, currentSectionPages.length, focusedPageIdx, isToolbarCollapsed, setToolbarCollapsed]);
+    return useLayoutStore.getState().registerSurfaceFullscreenExit();
+  }, [notebookModeLevel, workspaceViewMode, useCompactDocumentChrome]);
 
   const hasInlineNavigator = notebookModeLevel === 0 ? !isSidebarOpen : isNotebookPaneVisible;
   const useTwoTierHeader = (hasInlineNavigator && effectiveHeaderWidth > 0 && effectiveHeaderWidth < 1120)
@@ -4155,22 +4145,55 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
         <NotebookPageUtilities {...pageUtilProps} compact />
         <NotebookWorkspaceControls focusOnly embedded />
       </div>}
-      {!useCompactDocumentChrome && workspaceViewMode !== 'present' && notebookModeLevel === 2 && !isToolbarCollapsed && (
+      {!useCompactDocumentChrome && workspaceViewMode !== 'present' && notebookModeLevel === 2 && (
         <div
-          ref={fullscreenToolbarHostRef}
-          style={reservedPropertiesWidth > 0 ? { right: reservedPropertiesWidth + 12 } : undefined}
-          className="panvas-fullscreen-toolbar-host absolute left-3 right-3 top-3 z-40 flex min-w-0 justify-center overflow-visible pointer-events-none"
+          style={{
+            right: reservedPropertiesWidth + (needsWindowsCaptionClearance ? 156 : 12),
+          }}
+          className="panvas-fullscreen-toolbar-host absolute left-3 right-3 top-3 z-40 flex min-w-0 items-start gap-3 overflow-visible pointer-events-none"
         >
-          <div className="panvas-layer-toolbar panvas-floating-surface flex w-fit max-w-full items-center gap-1 overflow-visible rounded-2xl p-1 pointer-events-auto" role="toolbar" aria-label="Fullscreen notebook tools">
-            {workspaceViewMode === 'edit' && <NotebookFloatingToolbar {...toolbarProps} embedded hideCollapseButton fullscreenToolOnly availableWidth={fullscreenToolbarHostWidth === null ? null : Math.max(0, fullscreenToolbarHostWidth - 64)} />}
+          <div
+            ref={fullscreenToolbarHostRef}
+            className="min-w-0 flex-1 flex justify-center overflow-visible pointer-events-none"
+            aria-label="Fullscreen notebook tools"
+          >
+            {workspaceViewMode === 'edit' && (
+              <NotebookFloatingToolbar
+                {...toolbarProps}
+                fullscreenToolOnly
+                availableWidth={fullscreenToolbarHostWidth === null ? null : Math.max(0, fullscreenToolbarHostWidth - 48)}
+              />
+            )}
+          </div>
+          <div
+            className="panvas-workspace-controls panvas-floating-surface pointer-events-auto shrink-0 flex items-center gap-1 p-1.5"
+            style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+            role="toolbar"
+            aria-label="Fullscreen workspace controls"
+          >
             <button
               type="button"
-              onClick={() => setToolbarCollapsed(true)}
-              className="panvas-icon-control shrink-0 active:scale-[0.97] focus-ring"
-              title="Close annotation tools"
-              aria-label="Hide fullscreen tools"
+              onClick={() => useUIStore.getState().togglePropertiesPanel()}
+              aria-pressed={isPropertiesPanelOpen}
+              className={`panvas-icon-control shrink-0 focus-ring ${
+                isPropertiesPanelOpen
+                  ? 'bg-panvas-bg-hover text-panvas-text-primary'
+                  : 'text-panvas-text-secondary hover:text-panvas-text-primary hover:bg-panvas-bg-hover'
+              }`}
+              title="Page & view"
+              aria-label="Open page and view inspector"
             >
-              <X size={15} />
+              <PanelRight size={16} />
+            </button>
+            <button
+              type="button"
+              data-testid="exit-fullscreen-pill"
+              onClick={() => exitFullscreenSession(setLocation)}
+              className="panvas-icon-control shrink-0 focus-ring text-panvas-text-secondary hover:text-panvas-text-primary hover:bg-panvas-bg-hover active:scale-[0.97]"
+              title="Exit Fullscreen (Esc)"
+              aria-label="Exit Fullscreen"
+            >
+              <Minimize2 size={15} />
             </button>
           </div>
         </div>

@@ -370,22 +370,26 @@ test('Bug 4 regression: BottomNavigation adapts across wide, medium (Sidebar + P
       onCollapse: () => {},
     };
 
-    // Wide container (>= 960px): full labels rendered
+    // Wide container (>= 960px): full Fit labels + single compact Tools dropdown trigger
     const wideHtml = renderToStaticMarkup(React.createElement(BottomNavigation, { ...baseProps, containerWidth: 1080 }));
     assert.match(wideHtml, /data-footer-tier="wide"/);
     assert.match(wideHtml, /Fit width/);
-    assert.match(wideHtml, /Export/);
+    assert.match(wideHtml, /data-testid="pdf-bottom-tools-button"/);
+    assert.match(wideHtml, />Tools</);
+    assert.doesNotMatch(wideHtml, /pdf-footer-fullscreen-button/);
 
-    // Medium container (560–859px, e.g., Sidebar + Page & view open): compact icon buttons with full aria-labels & tooltips
+    // Medium container (560–859px, e.g., Sidebar + Page & view open): compact Fit icons + Tools dropdown trigger
     const mediumHtml = renderToStaticMarkup(React.createElement(BottomNavigation, { ...baseProps, containerWidth: 700 }));
     assert.match(mediumHtml, /data-footer-tier="medium"/);
-    assert.match(mediumHtml, /aria-label="Export annotated PDF"/);
+    assert.match(mediumHtml, /aria-label="Fit PDF width"/);
+    assert.match(mediumHtml, /data-testid="pdf-bottom-tools-button"/);
     assert.doesNotMatch(mediumHtml, />Fit width</);
 
-    // Narrow container (< 560px): secondary utilities tucked cleanly behind More popover button
+    // Narrow container (< 560px): icon-only Tools & secondary controls trigger cleanly tucked
     const narrowHtml = renderToStaticMarkup(React.createElement(BottomNavigation, { ...baseProps, containerWidth: 460 }));
     assert.match(narrowHtml, /data-footer-tier="narrow"/);
-    assert.match(narrowHtml, /aria-label="More PDF controls"/);
+    assert.match(narrowHtml, /aria-label="PDF document tools"/);
+    assert.doesNotMatch(narrowHtml, />Tools</);
   } finally {
     await server.close();
   }

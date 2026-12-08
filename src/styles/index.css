@@ -1439,12 +1439,15 @@
 .panvas-notebook-chrome--two-tier { grid-column: 1; grid-row: 1; }
 .panvas-text-formatting-strip > button { width: 34px; height: 36px; min-height: 36px; border-radius: 8px; }
 .panvas-notebook-chrome:has(.panvas-text-formatting-strip) {
-  position: relative; inset: auto; flex-shrink: 0;
+  position: relative; inset: auto; left: auto !important; right: auto !important; flex-shrink: 0;
   grid-column: 1; grid-row: 1;
   background: rgb(var(--bg-primary)); border-bottom: 1px solid rgb(var(--border-subtle));
 }
 .panvas-fullscreen-toolbar-host:has(.panvas-text-formatting-strip) {
-  position: relative; inset: auto; flex-shrink: 0; padding: 12px; grid-column: 1; grid-row: 1;
+  position: relative; inset: auto; left: auto !important; right: auto !important; flex-shrink: 0; padding: 12px; grid-column: 1; grid-row: 1;
+}
+html[data-electron-win='true'][data-electron-fullscreen='false'] .panvas-fullscreen-toolbar-host:has(.panvas-text-formatting-strip) {
+  padding-right: 156px;
 }
 .panvas-transparent-swatch { border: 1px solid rgb(var(--border-default)); background: linear-gradient(135deg, transparent 40%, currentColor 45%, currentColor 55%, transparent 60%); }
 .panvas-mobile-document-header button { min-height: 44px; }

@@ -200,9 +200,13 @@ interface NotebookFloatingToolbarProps {
   /** Keeps the mobile dock on screen while a host-owned surface (sheet,
       inspector) is open, so it never slides away underneath one. */
   holdDockVisible?: boolean;
+  /** Document surface tuning (PDF adds a Text vs Lasso sub-option on Select). */
+  surfaceKind?: 'notebook' | 'pdf';
+  pdfSelectionMode?: 'text' | 'lasso';
+  onPdfSelectionModeChange?: (mode: 'text' | 'lasso') => void;
 }
 
-export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = ({ editor, engine, saveKey, workspaceId, onConvertHandwriting, onConvertHandwritingToMath, onTidyHandwriting, embedded = false, hideCollapseButton = false, fullscreenToolOnly = false, availableWidth, pageUtilities, overflowActions, holdDockVisible = false }) => {
+export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = ({ editor, engine, saveKey, workspaceId, onConvertHandwriting, onConvertHandwritingToMath, onTidyHandwriting, embedded = false, hideCollapseButton = false, fullscreenToolOnly = false, availableWidth, pageUtilities, overflowActions, holdDockVisible = false, surfaceKind = 'notebook', pdfSelectionMode = 'text', onPdfSelectionModeChange }) => {
   const isPhone = useIsMobileViewport();
   const compactTouchViewport = useIsCompactTouchViewport();
   const viewportTier = useViewportTier();
@@ -253,6 +257,7 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
   const [showPopup, setShowPopup] = useState(false);
   const [showHandwritingPalette, setShowHandwritingPalette] = useState(false);
   const [showOverflow, setShowOverflow] = useState(false);
+  const [showPdfSelectStrip, setShowPdfSelectStrip] = useState(false);
   const [showGesturePopup, setShowGesturePopup] = useState(false);
   const dockMenusOpen = showPopup || showHandwritingPalette || showOverflow || showGesturePopup;
   const dockIdleReading = inMobileDock
@@ -510,6 +515,8 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
     if (!toolState.handwritingToTextEnabled) setShowHandwritingPalette(false);
   }, [toolState.handwritingToTextEnabled]);
 
+  const imageSelected = engine.selection.getSelectedElements().length === 1 && engine.selection.getSelectedElements()[0].type === 'image';
+
   useEffect(() => {
     const node = containerRef.current;
     if (!node) return;
@@ -519,6 +526,9 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
       frame = 0;
       setContainerWidth(prev => (prev !== null && Math.abs(prev - pendingWidth) < 0.5 ? prev : pendingWidth));
     };
+    if (pendingWidth > 0) {
+      commit();
+    }
     const observer = new ResizeObserver((entries) => {
       if (entries[0]) {
         pendingWidth = entries[0].contentRect.width;
@@ -530,7 +540,13 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
       if (frame !== 0) cancelAnimationFrame(frame);
       observer.disconnect();
     };
-  }, []);
+  }, [isToolbarCollapsed, imageSelected, compactTools]);
+
+  useEffect(() => {
+    if (activeTool !== 'select') {
+      setShowPdfSelectStrip(false);
+    }
+  }, [activeTool]);
 
 
 
@@ -568,6 +584,13 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
         if (!toolState.handwritingToTextEnabled) engine.tools.toggleHandwritingToText();
       }
     } else if (toolId === 'select') {
+      if (surfaceKind === 'pdf') {
+        if (activeTool === 'select') {
+          setShowPdfSelectStrip(prev => !prev);
+        } else {
+          setShowPdfSelectStrip(false);
+        }
+      }
       engine.tools.setMode('select');
     } else if (toolId === 'hand') {
       engine.tools.setMode('hand');
@@ -668,19 +691,20 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
 
   const currentSettings = isConfigurableDrawingTool(activeTool) ? toolSettings[activeTool] : null;
 
-  const imageSelected = engine.selection.getSelectedElements().length === 1 && engine.selection.getSelectedElements()[0].type === 'image';
   if (isToolbarCollapsed && !imageSelected && !compactTools) {
     return (
       <div
-        className="pointer-events-auto flex items-start justify-center shadow-2xl rounded-xl"
+        className="pointer-events-auto flex items-start justify-center"
       >
         <button
           type="button"
+          data-testid="floating-toolbar-expand"
           onClick={() => setToolbarCollapsed(false)}
-          className="flex h-10 w-10 items-center justify-center rounded-xl bg-panvas-bg-primary text-panvas-text-secondary hover:text-panvas-text-primary hover:bg-panvas-bg-hover transition-colors shadow-lg border border-panvas-border-strong"
-          title="Expand Toolbar"
+          className="panvas-layer-toolbar panvas-floating-surface flex h-10 w-10 items-center justify-center rounded-2xl text-panvas-text-secondary hover:text-panvas-text-primary hover:bg-panvas-bg-hover/70 active:scale-[0.97] transition-[transform,background-color,color] duration-150 focus-ring"
+          title="Show toolbar"
+          aria-label="Expand toolbar"
         >
-          <MoreHorizontal size={20} />
+          <MoreHorizontal size={18} />
         </button>
       </div>
     );
@@ -935,7 +959,7 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
     ? engine.images.getImages().find(image => image.id === selectedElements[0].id)
     : undefined;
   const selectedLine = activeTool === 'select' && selectedElements.length === 1 && selectedElements[0].type === 'shape' ? engine.shapes.getShapes().find(shape => shape.id === selectedElements[0].id && isLinearShapeType(shape.shapeType)) : undefined;
-  const showSelectionGuide = !isPhone && activeTool === 'select' && !selectedImage && !selectedLine;
+  const showSelectionGuide = !isPhone && activeTool === 'select' && !selectedImage && !selectedLine && (surfaceKind !== 'pdf' || showPdfSelectStrip);
 
   return (
     <div
@@ -1217,7 +1241,7 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
         )}
 
         {!compactTools && !hideCollapseButton && <><Divider />
-          <button type="button" onClick={() => setToolbarCollapsed(true)} className="panvas-icon-control focus-ring" title="Hide Toolbar" aria-label="Hide toolbar">
+          <button type="button" data-testid="floating-toolbar-collapse" onClick={() => setToolbarCollapsed(true)} className="panvas-icon-control focus-ring active:scale-[0.97]" title="Hide toolbar" aria-label="Hide toolbar">
             <ChevronLeft size={16} />
           </button></>}
       </div>
@@ -1312,34 +1336,61 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
 
       {showSelectionGuide && (
         <div
-          className="panvas-writing-preset-host pointer-events-auto absolute left-1/2 top-full mt-2 -translate-x-1/2 max-[599px]:mt-1.5 flex items-center gap-2 whitespace-nowrap px-3 py-2 text-xs text-panvas-text-secondary"
+          className="panvas-writing-preset-host panvas-floating-surface panvas-toolbar-surface pointer-events-auto absolute left-1/2 top-full mt-2 -translate-x-1/2 max-[599px]:mt-1.5 flex items-center gap-2 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs text-panvas-text-secondary"
           aria-label="Select tool options"
         >
           <span className="flex items-center gap-1.5 font-medium text-panvas-text-primary">
             <LassoSelect size={14} className="text-panvas-accent-blue" aria-hidden="true" />
-            Lasso Select
+            {surfaceKind === 'pdf' && pdfSelectionMode === 'text' ? 'PDF Select' : 'Lasso Select'}
           </span>
           <div className="flex items-center gap-0.5 rounded-md bg-panvas-bg-secondary p-0.5" role="group" aria-label="Selection shape">
+            {surfaceKind === 'pdf' && (
+              <button
+                type="button"
+                data-testid="pdf-select-mode-text"
+                onClick={() => {
+                  onPdfSelectionModeChange?.('text');
+                  engine.tools.setMode('select');
+                }}
+                aria-pressed={pdfSelectionMode === 'text'}
+                title="Select PDF text and click links"
+                className={`flex h-6 items-center gap-1 rounded px-2 text-2xs font-medium transition-colors focus-ring ${pdfSelectionMode === 'text' ? 'bg-panvas-bg-primary text-panvas-text-primary shadow-sm' : 'text-panvas-text-tertiary hover:text-panvas-text-secondary'}`}
+              >
+                <MousePointer2 size={12} aria-hidden="true" /> Text
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => engine.tools.setSelectionShape('freeform')}
-              aria-pressed={(toolState.selectionShape ?? 'freeform') === 'freeform'}
+              onClick={() => {
+                onPdfSelectionModeChange?.('lasso');
+                engine.tools.setSelectionShape('freeform');
+              }}
+              aria-pressed={(surfaceKind !== 'pdf' || pdfSelectionMode === 'lasso') && (toolState.selectionShape ?? 'freeform') === 'freeform'}
               title="Freeform lasso (hold Shift while dragging a rectangle for a square)"
-              className={`flex h-6 items-center gap-1 rounded px-2 text-2xs font-medium transition-colors focus-ring ${(toolState.selectionShape ?? 'freeform') === 'freeform' ? 'bg-panvas-bg-primary text-panvas-text-primary shadow-sm' : 'text-panvas-text-tertiary hover:text-panvas-text-secondary'}`}
+              className={`flex h-6 items-center gap-1 rounded px-2 text-2xs font-medium transition-colors focus-ring ${(surfaceKind !== 'pdf' || pdfSelectionMode === 'lasso') && (toolState.selectionShape ?? 'freeform') === 'freeform' ? 'bg-panvas-bg-primary text-panvas-text-primary shadow-sm' : 'text-panvas-text-tertiary hover:text-panvas-text-secondary'}`}
             >
               <LassoSelect size={12} aria-hidden="true" /> Freeform
             </button>
             <button
               type="button"
-              onClick={() => engine.tools.setSelectionShape('rectangle')}
-              aria-pressed={toolState.selectionShape === 'rectangle'}
+              onClick={() => {
+                onPdfSelectionModeChange?.('lasso');
+                engine.tools.setSelectionShape('rectangle');
+              }}
+              aria-pressed={(surfaceKind !== 'pdf' || pdfSelectionMode === 'lasso') && toolState.selectionShape === 'rectangle'}
               title="Rectangular selection — hold Shift for a square"
-              className={`flex h-6 items-center gap-1 rounded px-2 text-2xs font-medium transition-colors focus-ring ${toolState.selectionShape === 'rectangle' ? 'bg-panvas-bg-primary text-panvas-text-primary shadow-sm' : 'text-panvas-text-tertiary hover:text-panvas-text-secondary'}`}
+              className={`flex h-6 items-center gap-1 rounded px-2 text-2xs font-medium transition-colors focus-ring ${(surfaceKind !== 'pdf' || pdfSelectionMode === 'lasso') && toolState.selectionShape === 'rectangle' ? 'bg-panvas-bg-primary text-panvas-text-primary shadow-sm' : 'text-panvas-text-tertiary hover:text-panvas-text-secondary'}`}
             >
               <Square size={12} aria-hidden="true" /> Rectangle
             </button>
           </div>
-          <span>{toolState.selectionShape === 'rectangle' ? 'Drag a rectangle around content' : 'Click an object, or drag a freeform boundary'}</span>
+          <span>
+            {surfaceKind === 'pdf' && pdfSelectionMode === 'text'
+              ? 'Drag text to highlight, or click links'
+              : toolState.selectionShape === 'rectangle'
+              ? 'Drag a rectangle around content'
+              : 'Click an object, or drag a freeform boundary'}
+          </span>
         </div>
       )}
 

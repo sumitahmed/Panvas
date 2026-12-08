@@ -4,7 +4,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { ArrowLeftRight, ArrowUpDown, Minimize2, PanelRight, PenTool } from 'lucide-react';
+import { Minimize2 } from 'lucide-react';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { PanelResizeHandle, clampPanelWidth } from '@/components/ui/PanelResizeHandle';
 import { applyFullDarkViewClass } from '@/lib/theme';
@@ -93,18 +93,14 @@ export function AppShell({ children }: AppShellProps) {
     splitFullscreenSnapshot,
     isBrowserFullscreen,
     isElectronFullScreen,
-    scrollDirection,
-    toggleScrollDirection,
-    fullscreenSurfaceControls,
+    surfaceFullscreenExitCount,
   } = useLayoutStore(useShallow(state => ({
     notebookModeLevel: state.notebookModeLevel,
     workspaceViewMode: state.workspaceViewMode,
     splitFullscreenSnapshot: state.splitFullscreenSnapshot,
     isBrowserFullscreen: state.isBrowserFullscreen,
     isElectronFullScreen: state.isElectronFullScreen,
-    scrollDirection: state.scrollDirection,
-    toggleScrollDirection: state.toggleScrollDirection,
-    fullscreenSurfaceControls: state.fullscreenSurfaceControls,
+    surfaceFullscreenExitCount: state.surfaceFullscreenExitCount,
   })));
   const isMobileViewport = useIsMobileViewport();
   const hasTouchInput = useHasTouchInput();
@@ -279,85 +275,13 @@ export function AppShell({ children }: AppShellProps) {
 
   const showShellExitPill =
     isFullscreenActive &&
+    surfaceFullscreenExitCount === 0 &&
     (typeof document === 'undefined' || !document.fullscreenElement || document.fullscreenElement === document.documentElement);
-  const isFullscreenAnnotateOpen = Boolean(fullscreenSurfaceControls?.isAnnotateOpen);
-  const showAutoHideHoverBar = showShellExitPill && !isFullscreenAnnotateOpen;
   // When Electron OS fullscreen is active, native Windows caption buttons (- [] X)
-  // are completely hidden. Only reserve caption clearance in the rare fallback case
+  // are completely hidden. Only reserve caption clearance in the fallback case
   // where a Windows Electron window stays non-OS-fullscreen during focus mode.
   const needsWindowsCaptionClearance = isElectronOnWindows && !isElectronFullScreen && !isBrowserFullscreen;
-  const shiftFullscreenHoverForInspector = isPropertiesPanelOpen && !isMobileViewport && workspaceViewMode !== 'present';
-
-  const [isFullscreenBarVisible, setIsFullscreenBarVisible] = useState(false);
-  const fullscreenHideTimerRef = useRef<number | null>(null);
-  const isHoveringFullscreenPillRef = useRef(false);
-
-  const clearFullscreenHideTimer = useCallback(() => {
-    if (fullscreenHideTimerRef.current !== null) {
-      window.clearTimeout(fullscreenHideTimerRef.current);
-      fullscreenHideTimerRef.current = null;
-    }
-  }, []);
-
-  const revealFullscreenBar = useCallback((autoHideAfterMs?: number) => {
-    clearFullscreenHideTimer();
-    setIsFullscreenBarVisible(true);
-    if (autoHideAfterMs && autoHideAfterMs > 0) {
-      fullscreenHideTimerRef.current = window.setTimeout(() => {
-        if (!isHoveringFullscreenPillRef.current) {
-          setIsFullscreenBarVisible(false);
-        }
-      }, autoHideAfterMs);
-    }
-  }, [clearFullscreenHideTimer]);
-
-  const scheduleHideFullscreenBar = useCallback((delayMs = 650) => {
-    clearFullscreenHideTimer();
-    fullscreenHideTimerRef.current = window.setTimeout(() => {
-      if (!isHoveringFullscreenPillRef.current) {
-        setIsFullscreenBarVisible(false);
-      }
-    }, delayMs);
-  }, [clearFullscreenHideTimer]);
-
-  useEffect(() => {
-    if (!showAutoHideHoverBar) {
-      clearFullscreenHideTimer();
-      isHoveringFullscreenPillRef.current = false;
-      setIsFullscreenBarVisible(false);
-      return undefined;
-    }
-    const handlePointerMove = (event: PointerEvent) => {
-      if (event.pointerType === 'touch') return;
-      if (event.clientY <= 18) {
-        revealFullscreenBar();
-      } else if (event.clientY > 72 && !isHoveringFullscreenPillRef.current) {
-        setIsFullscreenBarVisible((visible) => {
-          if (visible) scheduleHideFullscreenBar(600);
-          return visible;
-        });
-      }
-    };
-    const handleScrollOrWheel = () => {
-      if (isHoveringFullscreenPillRef.current) return;
-      clearFullscreenHideTimer();
-      setIsFullscreenBarVisible(false);
-    };
-    window.addEventListener('pointermove', handlePointerMove, { passive: true });
-    window.addEventListener('wheel', handleScrollOrWheel, { passive: true });
-    return () => {
-      clearFullscreenHideTimer();
-      window.removeEventListener('pointermove', handlePointerMove);
-      window.removeEventListener('wheel', handleScrollOrWheel);
-    };
-  }, [showAutoHideHoverBar, clearFullscreenHideTimer, revealFullscreenBar, scheduleHideFullscreenBar]);
-
-  const hasFullscreenSurfaceActions = Boolean(
-    fullscreenSurfaceControls?.pageLabel ||
-    fullscreenSurfaceControls?.onToggleAnnotate ||
-    fullscreenSurfaceControls?.showScrollDirection ||
-    fullscreenSurfaceControls?.showInspector,
-  );
+  const shiftFallbackExitForInspector = isPropertiesPanelOpen && !isMobileViewport && workspaceViewMode !== 'present';
 
   return (
     <div
@@ -428,150 +352,35 @@ export function AppShell({ children }: AppShellProps) {
         <StatusBar />
       </div>
 
-      {/* Auto-hide top-edge hover reveal pill in fullscreen:
-          100% pure unobstructed document while reading/scrolling; glides down smoothly
-          when moving the pointer to the top edge (or tapping top edge on touch). */}
-      {showAutoHideHoverBar && (
-        <>
-          <div
-            aria-hidden="true"
-            data-testid="fullscreen-top-edge-sensor"
-            onMouseEnter={() => revealFullscreenBar()}
-            onPointerDown={(event) => {
-              if (event.pointerType === 'touch') {
-                revealFullscreenBar(4000);
-              }
-            }}
-            style={{
-              right: shiftFullscreenHoverForInspector
-                ? `${inspectorWidth}px`
-                : needsWindowsCaptionClearance
-                  ? `${ELECTRON_CAPTION_SAFE_WIDTH}px`
-                  : '0px',
-            }}
-            className="fixed top-0 left-0 z-50 h-4 touch-manipulation"
-          />
-          <div
-            data-testid="fullscreen-hover-bar"
-            data-visible={isFullscreenBarVisible ? 'true' : 'false'}
-            style={{
-              right: shiftFullscreenHoverForInspector
-                ? `${inspectorWidth}px`
-                : needsWindowsCaptionClearance
-                  ? `${ELECTRON_CAPTION_SAFE_WIDTH}px`
-                  : 'max(0px, env(safe-area-inset-right))',
-              top: 'max(0.625rem, env(safe-area-inset-top))',
-            }}
-            className={`panvas-layer-sheet fixed left-0 z-50 flex justify-center px-3 transition-[transform,opacity] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-opacity pointer-events-none ${
-              isFullscreenBarVisible ? 'opacity-100 translate-y-0' : 'opacity-0 -translate-y-3'
-            }`}
-          >
-            <div
-              role="toolbar"
-              aria-label="Fullscreen quick controls"
-              onMouseEnter={() => {
-                isHoveringFullscreenPillRef.current = true;
-                revealFullscreenBar();
-              }}
-              onMouseLeave={() => {
-                isHoveringFullscreenPillRef.current = false;
-                scheduleHideFullscreenBar(650);
-              }}
-              onFocusCapture={() => revealFullscreenBar()}
-              onBlurCapture={(event) => {
-                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-                  scheduleHideFullscreenBar(400);
-                }
-              }}
-              style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
-              className={`inline-flex max-w-[calc(100vw-1.5rem)] items-center gap-0.5 rounded-full border border-panvas-border-default/90 bg-panvas-bg-elevated/92 p-1 text-panvas-text-primary shadow-floating backdrop-blur-xl ${
-                isFullscreenBarVisible ? 'pointer-events-auto' : 'pointer-events-none'
-              }`}
-            >
-              {fullscreenSurfaceControls?.pageLabel && (
-                <>
-                  <span className="px-2.5 text-[11px] font-medium tabular-nums text-panvas-text-secondary select-none whitespace-nowrap">
-                    {fullscreenSurfaceControls.pageLabel}
-                  </span>
-                  <span className="h-3.5 w-px bg-panvas-border-subtle shrink-0" aria-hidden="true" />
-                </>
-              )}
-
-              {fullscreenSurfaceControls?.onToggleAnnotate && (
-                <button
-                  type="button"
-                  data-testid="fullscreen-annotate-toggle"
-                  onClick={() => {
-                    isHoveringFullscreenPillRef.current = false;
-                    setIsFullscreenBarVisible(false);
-                    fullscreenSurfaceControls.onToggleAnnotate?.();
-                  }}
-                  title="Annotate"
-                  aria-label="Annotate"
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-full text-panvas-text-secondary transition-[background-color,color,transform] duration-150 ease-out hover:bg-panvas-bg-hover hover:text-panvas-text-primary active:scale-[0.95] motion-reduce:active:scale-100 focus-ring"
-                >
-                  <PenTool size={14} aria-hidden="true" />
-                </button>
-              )}
-
-              {fullscreenSurfaceControls?.showScrollDirection && (
-                <button
-                  type="button"
-                  data-testid="fullscreen-scroll-direction-toggle"
-                  onClick={toggleScrollDirection}
-                  aria-pressed={scrollDirection === 'horizontal'}
-                  title={scrollDirection === 'horizontal' ? 'Switch to vertical scrolling' : 'Switch to horizontal scrolling'}
-                  aria-label={scrollDirection === 'horizontal' ? 'Switch to vertical scrolling' : 'Switch to horizontal scrolling'}
-                  className={`inline-flex h-7 w-7 items-center justify-center rounded-full transition-[background-color,color,transform] duration-150 ease-out active:scale-[0.95] motion-reduce:active:scale-100 focus-ring ${
-                    scrollDirection === 'horizontal'
-                      ? 'bg-panvas-accent-blue/15 text-panvas-accent-blue'
-                      : 'text-panvas-text-secondary hover:bg-panvas-bg-hover hover:text-panvas-text-primary'
-                  }`}
-                >
-                  {scrollDirection === 'horizontal' ? <ArrowLeftRight size={14} aria-hidden="true" /> : <ArrowUpDown size={14} aria-hidden="true" />}
-                </button>
-              )}
-
-              {fullscreenSurfaceControls?.showInspector && (
-                <button
-                  type="button"
-                  data-testid="fullscreen-inspector-toggle"
-                  onClick={() => useUIStore.getState().togglePropertiesPanel()}
-                  aria-pressed={isPropertiesPanelOpen}
-                  title="Page & view"
-                  aria-label="Open page and view inspector"
-                  className={`inline-flex h-7 w-7 items-center justify-center rounded-full transition-[background-color,color,transform] duration-150 ease-out active:scale-[0.95] motion-reduce:active:scale-100 focus-ring ${
-                    isPropertiesPanelOpen
-                      ? 'bg-panvas-accent-blue/15 text-panvas-accent-blue'
-                      : 'text-panvas-text-secondary hover:bg-panvas-bg-hover hover:text-panvas-text-primary'
-                  }`}
-                >
-                  <PanelRight size={14} aria-hidden="true" />
-                </button>
-              )}
-
-              {hasFullscreenSurfaceActions && (
-                <span className="mx-0.5 h-3.5 w-px bg-panvas-border-subtle shrink-0" aria-hidden="true" />
-              )}
-
-              <button
-                type="button"
-                data-testid="exit-fullscreen-pill"
-                onClick={() => exitFullscreenSession(setLocation)}
-                aria-label="Exit Fullscreen"
-                title={splitFullscreenSnapshot ? 'Exit Fullscreen · Return to Split (Esc)' : 'Exit Fullscreen (Esc)'}
-                data-electron-caption-safe-width={ELECTRON_CAPTION_SAFE_WIDTH}
-                style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
-                className="inline-flex h-7 w-7 items-center justify-center rounded-full text-panvas-text-secondary transition-[background-color,color,transform] duration-150 ease-out hover:bg-panvas-bg-hover hover:text-panvas-text-primary active:scale-[0.95] motion-reduce:active:scale-100 focus-ring"
-              >
-                <Minimize2 size={14} aria-hidden="true" />
-                <span className="sr-only truncate">
-                  {splitFullscreenSnapshot ? 'Exit Fullscreen · Return to Split' : 'Exit Fullscreen'}
-                </span>
-              </button>
-            </div>
-          </div>
-        </>
+      {/* Fallback Exit Fullscreen icon pill when the active route does not own a top-right pill
+          (e.g., Presentation mode, Promoted Split Word/Slides, Library F11, compact touch focus). */}
+      {showShellExitPill && (
+        <button
+          type="button"
+          data-testid="exit-fullscreen-pill"
+          onClick={() => exitFullscreenSession(setLocation)}
+          aria-label="Exit Fullscreen"
+          title={splitFullscreenSnapshot ? 'Exit Fullscreen · Return to Split (Esc)' : 'Exit Fullscreen (Esc)'}
+          data-electron-caption-safe-width={ELECTRON_CAPTION_SAFE_WIDTH}
+          style={{
+            WebkitAppRegion: 'no-drag',
+            ...(shiftFallbackExitForInspector
+              ? { right: `calc(${inspectorWidth}px + 0.75rem)` }
+              : needsWindowsCaptionClearance
+                ? { right: `${ELECTRON_CAPTION_SAFE_WIDTH}px` }
+                : {}),
+          } as React.CSSProperties}
+          className={`panvas-workspace-controls panvas-floating-surface panvas-layer-sheet fixed z-50 inline-flex h-8 w-8 max-w-[calc(100vw-1.5rem)] items-center justify-center rounded-full text-panvas-text-secondary transition-[background-color,color,transform,right] duration-150 ease-out hover:bg-panvas-bg-hover hover:text-panvas-text-primary active:scale-[0.96] motion-reduce:active:scale-100 focus-ring ${
+            hideAppChrome
+              ? 'right-[max(0.75rem,env(safe-area-inset-right))] top-[max(0.75rem,env(safe-area-inset-top))]'
+              : 'right-[max(0.75rem,env(safe-area-inset-right))] top-[calc(3.25rem+env(safe-area-inset-top))]'
+          }`}
+        >
+          <Minimize2 size={15} className="shrink-0" aria-hidden="true" />
+          <span className="sr-only truncate">
+            {splitFullscreenSnapshot ? 'Exit Fullscreen · Return to Split' : 'Exit Fullscreen'}
+          </span>
+        </button>
       )}
     </div>
   );

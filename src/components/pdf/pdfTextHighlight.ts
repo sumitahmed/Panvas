@@ -20,6 +20,100 @@ export const PDF_HIGHLIGHT_SWATCHES: readonly HighlightColorSwatch[] = [
 ] as const;
 
 export const DEFAULT_PDF_HIGHLIGHT_COLOR = '#facc15';
+export const MAX_PDF_RECENT_HIGHLIGHT_COLORS = 5;
+export const PDF_RECENT_HIGHLIGHT_STORAGE_KEY = 'panvas.pdf.recentHighlightColors.v1';
+
+export const DEFAULT_PDF_RECENT_HIGHLIGHT_COLORS: readonly string[] = PDF_HIGHLIGHT_SWATCHES.map(
+  swatch => swatch.hex,
+);
+
+/** Normalize 3- or 6-digit hex color strings to canonical lowercase `#rrggbb`. */
+export function normalizePdfHighlightHex(color: string | null | undefined): string | null {
+  if (typeof color !== 'string') return null;
+  const trimmed = color.trim().toLowerCase();
+  if (/^#[0-9a-f]{6}$/.test(trimmed)) return trimmed;
+  const short = /^#([0-9a-f]{3})$/.exec(trimmed);
+  if (short) {
+    const [r, g, b] = short[1];
+    return `#${r}${r}${g}${g}${b}${b}`;
+  }
+  return null;
+}
+
+/**
+ * Promote a highlight hex color to index 0 of the MRU list, deduplicate
+ * case-insensitively, and cap at `max` (default 5).
+ */
+export function recordRecentPdfHighlightColor(
+  recentColors: ReadonlyArray<string>,
+  color: string,
+  max = MAX_PDF_RECENT_HIGHLIGHT_COLORS,
+): string[] {
+  const limit = Math.max(1, Math.floor(max));
+  const normalizedInput = normalizePdfHighlightHex(color);
+  const existing: string[] = [];
+  for (const item of recentColors) {
+    const hex = normalizePdfHighlightHex(item);
+    if (hex && hex !== normalizedInput && !existing.includes(hex)) {
+      existing.push(hex);
+    }
+  }
+  const combined = normalizedInput ? [normalizedInput, ...existing] : existing;
+  return combined.slice(0, limit);
+}
+
+/** Accessible color label for preset swatches or custom hex colors. */
+export function getPdfHighlightColorLabel(hex: string): string {
+  const normalized = normalizePdfHighlightHex(hex);
+  if (!normalized) return 'Custom color';
+  const known = PDF_HIGHLIGHT_SWATCHES.find(s => s.hex.toLowerCase() === normalized);
+  return known ? known.label : `Custom ${normalized.toUpperCase()}`;
+}
+
+export function loadRecentPdfHighlightColors(
+  storage?: Pick<Storage, 'getItem'> | null,
+): string[] {
+  let raw: string | null = null;
+  try {
+    const store = storage ?? (typeof globalThis !== 'undefined' ? (globalThis as { localStorage?: Pick<Storage, 'getItem'> }).localStorage : undefined);
+    raw = store?.getItem(PDF_RECENT_HIGHLIGHT_STORAGE_KEY) ?? null;
+  } catch {
+    raw = null;
+  }
+  const parsed: string[] = [];
+  if (raw) {
+    try {
+      const json = JSON.parse(raw);
+      if (Array.isArray(json)) {
+        for (const item of json) {
+          const hex = normalizePdfHighlightHex(typeof item === 'string' ? item : null);
+          if (hex && !parsed.includes(hex)) parsed.push(hex);
+        }
+      }
+    } catch {
+      // Fall back to default palette when persisted value is corrupt.
+    }
+  }
+  for (const fallback of DEFAULT_PDF_RECENT_HIGHLIGHT_COLORS) {
+    if (parsed.length >= MAX_PDF_RECENT_HIGHLIGHT_COLORS) break;
+    if (!parsed.includes(fallback)) parsed.push(fallback);
+  }
+  return parsed.slice(0, MAX_PDF_RECENT_HIGHLIGHT_COLORS);
+}
+
+export function saveRecentPdfHighlightColors(
+  colors: ReadonlyArray<string>,
+  storage?: Pick<Storage, 'setItem'> | null,
+): string[] {
+  const normalized = recordRecentPdfHighlightColor(colors, colors[0] ?? DEFAULT_PDF_HIGHLIGHT_COLOR);
+  try {
+    const store = storage ?? (typeof globalThis !== 'undefined' ? (globalThis as { localStorage?: Pick<Storage, 'setItem'> }).localStorage : undefined);
+    store?.setItem(PDF_RECENT_HIGHLIGHT_STORAGE_KEY, JSON.stringify(normalized));
+  } catch {
+    // Persistence is best-effort in restricted storage contexts.
+  }
+  return normalized;
+}
 
 export interface SimpleRect {
   left: number;

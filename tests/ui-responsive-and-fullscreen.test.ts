@@ -41,26 +41,40 @@ test('clampPanelWidth clamps panel widths cleanly within dynamic min/max bounds'
   assert.equal(resolveMaxInspectorWidthForViewport(1440), MAX_INSPECTOR_WIDTH);
 });
 
-test('PDF fullscreen removes double header bar, hides always-visible pills, and uses on-demand tool-only bar', async () => {
+test('PDF workspace unifies NotebookFloatingToolbar in normal and fullscreen modes with clean top-right pill', async () => {
   const [pdfWorkspace, pdfCss, indexCss] = await Promise.all([
     read('../src/components/pdf/PdfWorkspace.tsx'),
     read('../src/styles/pdf-reader.css'),
     read('../src/styles/index.css'),
   ]);
 
+  // Deleted Annotate / Done mode gate and legacy double header bars
   assert.doesNotMatch(pdfWorkspace, /panvas-pdf-fullpage-controls/);
   assert.doesNotMatch(indexCss, /\.panvas-pdf-fullpage-controls/);
-  assert.doesNotMatch(pdfWorkspace, /data-testid="pdf-fullscreen-expand-toolbar"/);
-  assert.match(pdfWorkspace, /setFullscreenSurfaceControls/);
-  assert.match(pdfWorkspace, /data-testid="pdf-fullscreen-close-annotate"/);
-  assert.match(pdfWorkspace, /fullscreenToolOnly/);
-  // Top-right utilities (Voice/Layers/Elements/Bookmarks) and left reopen icon stay hidden in fullscreen.
-  assert.match(pdfWorkspace, /\{!useToolDock && !isSidebarOpen && notPresent && !isFocus && \(/);
-  assert.match(pdfWorkspace, /\{!useToolDock && notPresent && !isFocus && \(/);
+  assert.doesNotMatch(pdfWorkspace, /isAnnotateOpen/);
+  assert.doesNotMatch(pdfWorkspace, /data-testid="pdf-annotate-toggle"/);
+  assert.doesNotMatch(pdfWorkspace, /data-testid="pdf-fullscreen-close-annotate"/);
+  assert.doesNotMatch(pdfWorkspace, /setFullscreenSurfaceControls/);
+  // Default PDF tool is Cursor Select ('select' + 'text') with zero sub-bar clutter until clicked
+  assert.match(pdfWorkspace, /engine\.tools\.setMode\('select'\)/);
+  assert.match(pdfWorkspace, /surfaceKind="pdf"/);
+  assert.match(pdfWorkspace, /pdfSelectionMode=\{pdfSelectMode\}/);
+  assert.match(pdfWorkspace, /fullscreenToolOnly=\{isFocus\}/);
+  // Desktop PDF registers its own top-right Exit Fullscreen control and exposes inline page jump in fullscreen
+  assert.match(pdfWorkspace, /registerSurfaceFullscreenExit\(\)/);
+  assert.match(pdfWorkspace, /data-testid="pdf-fullscreen-page-jump"/);
+  assert.match(pdfWorkspace, /data-testid=\{isFocus \? 'exit-fullscreen-pill' : 'pdf-top-fullscreen-toggle'\}/);
+  // No duplicate compact MoreHorizontal utilities inside desktop top-right pill
+  const topRightStart = pdfWorkspace.indexOf('className="panvas-pdf-top-right"');
+  const topRightEnd = pdfWorkspace.indexOf('{showDesktopFooter', topRightStart);
+  assert.ok(topRightStart > -1 && topRightEnd > topRightStart);
+  const topRightBlock = pdfWorkspace.slice(topRightStart, topRightEnd);
+  assert.doesNotMatch(topRightBlock, /renderPageUtils/);
   assert.match(pdfCss, /var\(--panvas-inspector-width, 18rem\)/);
+  assert.match(pdfCss, /\.panvas-pdf-tools-menu\s*\{/);
 });
 
-test('True OS/browser fullscreen removes horizontal winbar and uses auto-hide top-edge hover reveal pill', async () => {
+test('True OS/browser fullscreen removes hover traps and uses unified always-reachable controls', async () => {
   const [appShell, actions, mainTs, domainHandlers, settingsLayout, indexCss] = await Promise.all([
     read('../src/components/layout/AppShell.tsx'),
     read('../src/components/workspace/workspaceFullscreenActions.ts'),
@@ -70,12 +84,14 @@ test('True OS/browser fullscreen removes horizontal winbar and uses auto-hide to
     read('../src/styles/index.css'),
   ]);
 
-  // No permanent full-width top bar in fullscreen.
+  // Zero bulky fullscreen winbar and zero invisible top-edge hover traps
   assert.doesNotMatch(appShell, /panvas-fullscreen-winbar/);
-  assert.match(appShell, /data-testid="fullscreen-top-edge-sensor"/);
-  assert.match(appShell, /data-testid="fullscreen-hover-bar"/);
-  assert.match(appShell, /data-testid="fullscreen-annotate-toggle"/);
-  assert.match(appShell, /shiftFullscreenHoverForInspector/);
+  assert.doesNotMatch(appShell, /data-testid="fullscreen-top-edge-sensor"/);
+  assert.doesNotMatch(appShell, /data-testid="fullscreen-hover-bar"/);
+  assert.doesNotMatch(appShell, /data-testid="fullscreen-annotate-toggle"/);
+  assert.match(appShell, /data-testid="exit-fullscreen-pill"/);
+  assert.match(appShell, /surfaceFullscreenExitCount === 0/);
+  assert.match(appShell, /shiftFallbackExitForInspector/);
   assert.match(appShell, /needsWindowsCaptionClearance/);
   assert.match(appShell, /testId="sidebar-resize-handle"/);
   // Real OS fullscreen wired on Electron + requestFullscreen on Web.
@@ -157,13 +173,14 @@ test('resolveNotebookPageLayout, residentPageIds, and dominantPageId support hor
   assert.equal(dom, 'p2');
 });
 
-test('PDF workspace exposes calm reader pill, text-selection & right-click highlight menus, and horizontal scrolling', async () => {
+test('PDF workspace exposes unified toolbar, text-selection & right-click highlight menus, and horizontal scrolling', async () => {
   const [pdfWorkspace, viewControls] = await Promise.all([
     read('../src/components/pdf/PdfWorkspace.tsx'),
     read('../src/components/workspace/WorkspaceViewControls.tsx'),
   ]);
-  assert.match(pdfWorkspace, /data-testid="pdf-annotate-toggle"/);
+  assert.match(pdfWorkspace, /surfaceKind="pdf"/);
   assert.match(pdfWorkspace, /data-testid="pdf-scroll-direction-toggle"/);
+  assert.match(pdfWorkspace, /data-testid=\{isFocus \? 'exit-fullscreen-pill' : 'pdf-top-fullscreen-toggle'\}/);
   assert.match(pdfWorkspace, /pdf-text-selection-popover/);
   assert.match(pdfWorkspace, /pdf-text-context-menu/);
   assert.match(pdfWorkspace, /onContextMenu=\{handleStageContextMenu\}/);

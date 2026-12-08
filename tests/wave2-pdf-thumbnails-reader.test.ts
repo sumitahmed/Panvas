@@ -333,8 +333,53 @@ test('BottomNavigation renders page-jump, Prev/Next, zoom controls, Fit width, F
   assert.match(html, /aria-label="Pan Tool"/);
   assert.match(html, /aria-pressed="true"/);
   assert.match(html, /data-testid="pdf-bookmark-toggle-button"/);
-  assert.match(html, /aria-label="Export annotated PDF"/);
+  assert.match(html, /data-testid="pdf-bottom-tools-button"/);
+  assert.match(html, /aria-label="PDF document tools"/);
   assert.match(html, /aria-label="Collapse PDF controls"/);
+  assert.doesNotMatch(html, /pdf-footer-fullscreen-button/);
+
+  // Sheet variant (mobile Controls sheet) exposes Export and workflow actions directly
+  const sheetHtml = renderToStaticMarkup(
+    React.createElement(BottomNavigation, {
+      page: 3,
+      totalPages: 35,
+      onPageChange: () => {},
+      engine: mockEngine,
+      zoom: 1.25,
+      onZoom: () => {},
+      onFitWidth: () => {},
+      onFitPage: () => {},
+      onExport: () => {},
+      isExporting: false,
+      documentId: 'doc-1',
+      currentPage: 3,
+      variant: 'sheet',
+    }),
+  );
+  assert.match(sheetHtml, /aria-label="Export annotated PDF"/);
+});
+
+test('useLayoutStore keeps toolbar expanded in fullscreen and reference-counts surface exit pills', async () => {
+  setupBrowserGlobalsForTest();
+  const server = await getTestServer();
+  const { useLayoutStore } = await server.ssrLoadModule('/src/stores/layoutStore.ts');
+
+  useLayoutStore.getState().setToolbarCollapsed(false);
+  useLayoutStore.getState().enterFocusFullscreen();
+  assert.equal(useLayoutStore.getState().notebookModeLevel, 2);
+  assert.equal(useLayoutStore.getState().isToolbarCollapsed, false);
+
+  const releaseA = useLayoutStore.getState().registerSurfaceFullscreenExit();
+  assert.equal(useLayoutStore.getState().surfaceFullscreenExitCount, 1);
+  const releaseB = useLayoutStore.getState().registerSurfaceFullscreenExit();
+  assert.equal(useLayoutStore.getState().surfaceFullscreenExitCount, 2);
+  releaseA();
+  assert.equal(useLayoutStore.getState().surfaceFullscreenExitCount, 1);
+  releaseB();
+  assert.equal(useLayoutStore.getState().surfaceFullscreenExitCount, 0);
+
+  useLayoutStore.getState().exitWorkspaceFullscreen();
+  assert.equal(useLayoutStore.getState().notebookModeLevel, 0);
 });
 
 test('PdfThumbnailSidebar renders Thumbnails/Outline tabs, bookmarked filter, and active page state', async () => {
@@ -727,7 +772,8 @@ test('PdfWorkspace maintains identical React hook order across loading -> loaded
       mockPdfState = { pdfDocument: mockLoadedDoc, numPages: 2, isLoading: false, error: null };
       const loadedSplitMarkup = renderToStaticMarkup(React.createElement(PdfWorkspace, { page: samplePdfPage }));
       assert.match(loadedSplitMarkup, /panvas-pdf-workspace/);
-      assert.match(loadedSplitMarkup, /Convert to Notebook/);
+      assert.match(loadedSplitMarkup, /data-testid="pdf-bottom-tools-button"/);
+      assert.match(loadedSplitMarkup, /toolsOpen|PDF document tools/);
       const loadedSplitHooks = captureHookSequence(() => PdfWorkspace({ page: samplePdfPage }));
       assert.deepEqual(
         loadedSplitHooks,

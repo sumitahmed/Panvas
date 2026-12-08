@@ -302,7 +302,8 @@ test('split fullscreen snapshots preserve prior Split View state and fullscreen 
   assert.match(appShell, /exitFullscreenSession/);
 
   assert.match(secondaryPane, /promoteSplitTargetFullscreen/);
-  assert.match(pdfWorkspace, /data-testid="pdf-footer-fullscreen-button"/);
+  assert.match(pdfWorkspace, /data-testid=\{isFocus \? 'exit-fullscreen-pill' : 'pdf-top-fullscreen-toggle'\}/);
+  assert.doesNotMatch(pdfWorkspace, /pdf-footer-fullscreen-button/);
 
   // PDF sidebar tree node distinction (rose accent icon + compact PDF pill badge)
   assert.match(workspaceTree, /isPdf\s*\?\s*<FileText[^>]*text-panvas-accent-rose/);
@@ -342,11 +343,14 @@ test('strictly one Exit Fullscreen control is visible across Notebook, PDF, Insp
   assert.match(appShell, /data-testid="exit-fullscreen-pill"/);
   assert.match(appShell, /!document\.fullscreenElement \|\| document\.fullscreenElement === document\.documentElement/);
 
-  // Secondary/toolbar controls hide their fullscreen buttons while fullscreen is active
+  // Secondary/toolbar controls hide their enter-fullscreen triggers while fullscreen is active,
+  // and PDF renders a single top-right toggle that flips cleanly between Enter & Exit Fullscreen.
   assert.match(controls, /if \(focusOnly && isFullscreenActive\)\s*\{\s*return null;\s*\}/);
   assert.match(controls, /\{!isFullscreenActive && \(/);
   assert.match(viewControls, /\{!isFullscreenActive && \(\s*<button[\s\S]*data-testid="workspace-view-fullscreen-toggle"/);
-  assert.match(pdfWorkspace, /\{onToggleFullscreen && !isFullscreen && \(\s*<button[\s\S]*data-testid="pdf-footer-fullscreen-button"/);
+  assert.match(pdfWorkspace, /registerSurfaceFullscreenExit\(\)/);
+  assert.match(pdfWorkspace, /data-testid=\{isFocus \? 'exit-fullscreen-pill' : 'pdf-top-fullscreen-toggle'\}/);
+  assert.doesNotMatch(pdfWorkspace, /pdf-footer-fullscreen-button/);
   assert.match(canvasToolbar, /\{!props\.isFullscreen && <button[^>]*onClick=\{\(\) => void props\.onToggleFullscreen\(\)\}/);
   assert.match(canvasView, /data-testid="canvas-exit-fullscreen-pill"/);
 });
