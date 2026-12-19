@@ -19,11 +19,11 @@ export function transferPolicyForMode(manual: boolean | undefined): AdaptiveTran
     };
   }
   if (manual === false) {
-    // Background auto-sync keeps heavy binary transfers strictly serial (1)
-    // and allows at most 2 lightweight JSON transfers strictly while idle.
+    // Background auto-sync uses bounded concurrency while remaining immediately
+    // preemptible via the time slicer whenever drawing or navigation begins.
     return {
-      smallConcurrency: 2,
-      largeConcurrency: 1,
+      smallConcurrency: 4,
+      largeConcurrency: 2,
       minSmallConcurrency: 1,
       minLargeConcurrency: 1,
     };

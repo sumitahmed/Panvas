@@ -209,6 +209,25 @@ export type CloudSyncStatus =
 
 export type CloudSyncProgressStage = 'preparing' | 'uploading' | 'updating-manifest' | 'finalizing' | 'downloading' | 'complete';
 
+export type DeviceSyncMode = 'two-way' | 'upload-only' | 'download-only';
+
+export type CloudSyncRollbackSnapshotReason =
+  | 'download-only-overwrite'
+  | 'upload-only-push'
+  | 'sync-merge'
+  | 'conflict-resolve';
+
+export interface CloudSyncRollbackSnapshotSummary {
+  id: string;
+  createdAt: number;
+  reason: CloudSyncRollbackSnapshotReason;
+  deviceMode: DeviceSyncMode;
+  workspaceIds: string[];
+  workspaceNames: string[];
+  recordCount: number;
+  summary: string;
+}
+
 export interface CloudSyncProgress {
   stage: CloudSyncProgressStage;
   completed: number;

@@ -133,6 +133,7 @@ export class DrawingEngine {
   private deferredSurfaceUnsubscribe: (() => void) | null = null;
   private deferredSurfaceTimer: ReturnType<typeof setTimeout> | null = null;
   private liveSnapshotCanvas: HTMLCanvasElement | null = null;
+  private lastLegacyDirtyRect: { left: number; top: number; right: number; bottom: number } | null = null;
   private isLiveDrawing = false;
   private wetInk: WetInkSurface | null = null;
   private spareWetInk: WetInkSurface | null = null;
@@ -184,6 +185,7 @@ export class DrawingEngine {
   private overviewPageWidth = 0;
   private overviewPageHeight = 0;
   private overviewSyncFrame: number | null = null;
+  private overviewSyncTimer: ReturnType<typeof setTimeout> | null = null;
 
   private isSurfaceDetached(): boolean {
     return this.retainedOffscreen || (this.canvasWasConnected && !this.canvas?.isConnected);
@@ -246,11 +248,19 @@ export class DrawingEngine {
     this.retainedStrokeMetrics.clear();
   }
 
-  setOverviewCanvas(canvas: HTMLCanvasElement | null, pageWidth: number, pageHeight: number): void {
+  private cancelOverviewSync(): void {
+    if (this.overviewSyncTimer !== null) {
+      clearTimeout(this.overviewSyncTimer);
+      this.overviewSyncTimer = null;
+    }
     if (this.overviewSyncFrame !== null && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(this.overviewSyncFrame);
       this.overviewSyncFrame = null;
     }
+  }
+
+  setOverviewCanvas(canvas: HTMLCanvasElement | null, pageWidth: number, pageHeight: number): void {
+    this.cancelOverviewSync();
     if (!canvas) {
       if (this.overviewCanvas) {
         this.overviewCanvas.width = 0;
@@ -299,16 +309,21 @@ export class DrawingEngine {
 
   scheduleOverviewSync(): void {
     if (!this.overviewCanvas || this.isSelectionDragging) return;
-    if (typeof requestAnimationFrame !== 'function') {
-      this.paintOverviewCanvas(this.overviewCanvas, this.overviewPageWidth, this.overviewPageHeight);
-      return;
-    }
-    if (this.overviewSyncFrame !== null) return;
-    this.overviewSyncFrame = requestAnimationFrame(() => {
-      this.overviewSyncFrame = null;
-      if (!this.overviewCanvas || this.isSelectionDragging) return;
-      this.paintOverviewCanvas(this.overviewCanvas, this.overviewPageWidth, this.overviewPageHeight);
-    });
+    this.cancelOverviewSync();
+    const runSync = () => {
+      this.overviewSyncTimer = null;
+      if (!this.overviewCanvas || this.isSelectionDragging || this.isLiveDrawing) return;
+      if (typeof requestAnimationFrame !== 'function') {
+        this.paintOverviewCanvas(this.overviewCanvas, this.overviewPageWidth, this.overviewPageHeight);
+        return;
+      }
+      this.overviewSyncFrame = requestAnimationFrame(() => {
+        this.overviewSyncFrame = null;
+        if (!this.overviewCanvas || this.isSelectionDragging || this.isLiveDrawing) return;
+        this.paintOverviewCanvas(this.overviewCanvas, this.overviewPageWidth, this.overviewPageHeight);
+      });
+    };
+    this.overviewSyncTimer = setTimeout(runSync, 250);
   }
 
   private selectionSurfaces(): Array<{ layerId: string; ctx: CanvasRenderingContext2D; canvas: HTMLCanvasElement }> {
@@ -1842,7 +1857,7 @@ export class DrawingEngine {
     this.viewport.applyTransform(this.ctx);
 
     this.ctx.imageSmoothingEnabled = true;
-    this.ctx.imageSmoothingQuality = 'high';
+    this.ctx.imageSmoothingQuality = dirty ? 'medium' : 'high';
 
     const windowBounds = this.viewport.getRenderWindowBounds();
     const sceneCullBounds = intersectBounds(windowBounds, cullBounds);
@@ -1858,7 +1873,12 @@ export class DrawingEngine {
       if (layerCtx && !dirty) clearSurfaceDevice(layerCtx);
       if (!layer.visible) continue;
       const ctx = layerCtx ?? this.ctx;
-      if (layerCtx) { ctx.save(); this.viewport.applyTransform(ctx); }
+      if (layerCtx) {
+        layerCtx.save();
+        this.viewport.applyTransform(layerCtx);
+        layerCtx.imageSmoothingEnabled = true;
+        layerCtx.imageSmoothingQuality = dirty ? 'medium' : 'high';
+      }
       this.imageManager.renderImages(ctx, layer.id, excludeIds, sceneCullBounds);
       for (const stroke of candidateStrokes) {
         if (excludeIds && excludeIds.has(stroke.id)) continue;
@@ -2202,6 +2222,12 @@ export class DrawingEngine {
         this.renderPenStroke(ctx, points, color, thickness);
         break;
       case 'pencil':
+        if (!stroke.inkClip?.length) {
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          this.renderPencilStroke(ctx, points, color, thickness);
+          break;
+        }
         // Rasterize the original grain before applying the retained vector domain.
         // Skia clips stroked thin lines before rasterizing, changing their grain
         // even far inside a clip. This transient surface keeps that coverage stable;
@@ -2410,9 +2436,11 @@ export class DrawingEngine {
    * patterned/non-pen previews allocate their legacy snapshot lazily. */
   beginLiveStroke(trace: HandwritingTrace | null = null): void {
     this.endLiveStroke();
+    this.cancelOverviewSync();
     this.isLiveDrawing = true;
     this.liveTrace = trace;
     this.lastFrameAt = 0;
+    this.lastLegacyDirtyRect = null;
   }
 
   private ensureLegacySnapshot(): void {
@@ -2478,6 +2506,7 @@ export class DrawingEngine {
     this.wetInk = null;
     this.liveTrace = null;
     this.isLiveDrawing = false;
+    this.lastLegacyDirtyRect = null;
     if (this.liveSnapshotCanvas) {
       this.liveSnapshotCanvas.width = 0;
       this.liveSnapshotCanvas.height = 0;
@@ -2645,6 +2674,108 @@ export class DrawingEngine {
     this.flushLiveInk();
   }
 
+  private overlayCompositeFor(stroke: Stroke): { opacity: number; blendMode: 'source-over' | 'multiply' } {
+    if (stroke.tool === 'highlighter') {
+      return { opacity: stroke.opacity * 0.4, blendMode: 'multiply' };
+    }
+    return { opacity: stroke.opacity, blendMode: 'source-over' };
+  }
+
+  private overlayStrokeBounds(stroke: Stroke): InkBounds | null {
+    const halfWidth = stroke.tool === 'highlighter'
+      ? Math.max(8, stroke.thickness * 6) * 0.5 + 8
+      : stroke.tool === 'marker'
+        ? Math.max(4, stroke.thickness * 3) * 0.5 + 8
+        : Math.max(4, stroke.thickness * 2.5 + 8);
+    const bounds = eraseBoundsWithHalfWidth(stroke, halfWidth);
+    return isEmptyBounds(bounds) ? null : bounds;
+  }
+
+  private drawOverlayStroke(ctx: CanvasRenderingContext2D, stroke: Stroke): void {
+    const display = this.displayStroke(stroke);
+    const color = this.fullDarkView ? fullDarkInkColor(display.color) : display.color;
+    const { points, thickness, tool } = display;
+    if (!points || points.length === 0) return;
+
+    ctx.save();
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.setLineDash([]);
+
+    if (points.length === 1) {
+      if (tool === 'highlighter') {
+        ctx.fillStyle = color;
+        const size = Math.max(8, thickness * 6);
+        ctx.fillRect(points[0].x - size / 2, points[0].y - size / 2, size, size);
+      } else {
+        this.renderDot(ctx, points[0], tool, color, thickness, 1, display.inkFamily);
+      }
+      ctx.restore();
+      return;
+    }
+
+    if (display.pattern === 'dashed' || display.pattern === 'dotted') {
+      const pattern = display.pattern as Exclude<StrokePattern, 'solid'>;
+      const geometry = buildStrokePatternGeometry(points, pattern, thickness);
+      const pressureAware = tool === 'pen' || tool === 'pencil';
+      const widthMultiplier = tool === 'highlighter' ? 6 : tool === 'marker' ? 3 : tool === 'pencil' ? 1.5 : 2;
+      const minimumWidth = tool === 'highlighter' ? 8 : tool === 'marker' ? 4 : 0.5;
+      const renderedWidth = (pressure: number) => Math.max(
+        minimumWidth,
+        thickness * widthMultiplier * (pressureAware ? pressure : 1),
+      );
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      if (tool === 'pencil') ctx.globalAlpha = 0.75;
+      if (pattern === 'dotted') {
+        for (const point of geometry.dots) {
+          ctx.beginPath();
+          ctx.arc(point.x, point.y, renderedWidth(point.pressure) / 2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else {
+        for (const dash of geometry.dashes) {
+          if (dash.length < 2) continue;
+          ctx.beginPath();
+          ctx.lineWidth = renderedWidth(dash.reduce((sum, point) => sum + point.pressure, 0) / dash.length);
+          ctx.moveTo(dash[0].x, dash[0].y);
+          for (let index = 1; index < dash.length; index += 1) ctx.lineTo(dash[index].x, dash[index].y);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+      return;
+    }
+
+    switch (tool) {
+      case 'highlighter': {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = Math.max(8, thickness * 6);
+        ctx.lineCap = 'square';
+        ctx.beginPath();
+        for (let i = 0; i < points.length; i++) {
+          const p = points[i];
+          if (i === 0) ctx.moveTo(p.x, p.y);
+          else ctx.lineTo(p.x, p.y);
+        }
+        ctx.stroke();
+        break;
+      }
+      case 'marker':
+        this.renderMarkerStroke(ctx, points, color, thickness);
+        break;
+      case 'pencil':
+        this.renderPencilStroke(ctx, points, color, thickness);
+        break;
+      case 'pen':
+        this.renderPenStroke(ctx, points, color, thickness);
+        break;
+    }
+    ctx.restore();
+  }
+
   private flushLiveInk(finalizing = false): void {
     const stroke = this.pendingInk;
     if (!stroke || !this.ctx || !this.canvas) return;
@@ -2663,9 +2794,25 @@ export class DrawingEngine {
         trace.counters.wetDirtyPixels = (trace.counters.wetDirtyPixels ?? 0) + work.dirtyPixels;
         trace.counters.wetRebuilds = (trace.counters.wetRebuilds ?? 0) + Number(work.rebuilt);
       }
+    } else if (
+      ctx.canvas.parentElement
+      && !this.liveSnapshotCanvas
+      && stroke.tool !== 'eraser'
+      && stroke.tool !== 'laser'
+    ) {
+      // Route highlighter, marker, pencil, and patterned pen through the same
+      // isolated GPU WetInkSurface overlay so images are never copied or mutated
+      // during live writing.
+      const composite = this.overlayCompositeFor(stroke);
+      const bounds = this.overlayStrokeBounds(stroke);
+      this.ensureWetInk(ctx).renderOverlayStroke(
+        overlayCtx => this.drawOverlayStroke(overlayCtx, stroke),
+        bounds,
+        composite.opacity,
+        composite.blendMode,
+      );
     } else {
-      // Patterned and non-pen tools retain their existing appearance, but share
-      // frame scheduling. Their geometry is outside the solid-pen prefix path.
+      // Headless / offscreen fallback without DOM overlay support.
       this.ensureLegacySnapshot();
       this.paintLegacyLiveStroke(stroke.points, stroke.tool, stroke.color, stroke.thickness,
         stroke.opacity, stroke.pattern, stroke.inkFamily);
@@ -2691,17 +2838,24 @@ export class DrawingEngine {
   commitLiveStroke(stroke: Stroke): void {
     if (!this.ctx || !this.canvas) return;
     const ctx = this.layerCanvases.get(stroke.layerId ?? this.layerManager.getActiveLayerId()) ?? this.ctx;
-    // Legacy previews modify the dry surface.
-    if (stroke.tool !== 'pen' || (stroke.pattern && stroke.pattern !== 'solid') || !ctx.canvas.parentElement
-      || this.liveSnapshotCanvas) {
-      this.redraw();
+    const strokeBounds = eraseBounds(stroke);
+    const isSolidPen = stroke.tool === 'pen' && (!stroke.pattern || stroke.pattern === 'solid');
+    const canUseDomOverlay = Boolean(ctx.canvas.parentElement)
+      && !this.liveSnapshotCanvas
+      && stroke.tool !== 'eraser'
+      && stroke.tool !== 'laser';
+    // Offscreen / legacy fallback modifies the dry surface directly.
+    if (!canUseDomOverlay) {
+      this.redraw(strokeBounds);
       return;
     }
-    // Shapes sit above strokes. Repaint just the new stroke's damage through the
-    // existing clipped redraw path, rather than compositing above those shapes.
+    // Shapes sit above strokes. Repaint just the new stroke's damage when it
+    // actually intersects a shape on the same layer; otherwise blit wetInk directly.
+    const strokeLayerId = stroke.layerId ?? DEFAULT_PAGE_LAYER_ID;
     if (this.shapeManager.getShapes().some(shape =>
-      (shape.layerId ?? DEFAULT_PAGE_LAYER_ID) === (stroke.layerId ?? DEFAULT_PAGE_LAYER_ID))) {
-      this.redraw(eraseBounds(stroke));
+      (shape.layerId ?? DEFAULT_PAGE_LAYER_ID) === strokeLayerId
+      && objectIntersectsBounds(shape, strokeBounds))) {
+      this.redraw(strokeBounds);
       return;
     }
     if (this.liveFrame !== null) {
@@ -2710,15 +2864,27 @@ export class DrawingEngine {
     }
     this.pendingInk = stroke;
     this.flushLiveInk(true);
-    if (this.wetInk && this.wetInk.target === ctx) this.wetInk.commit(this.displayStroke(stroke));
-    else {
+    if (isSolidPen) {
+      if (this.wetInk && this.wetInk.target === ctx) this.wetInk.commit(this.displayStroke(stroke));
+      else {
+        ctx.save();
+        this.viewport.applyTransform(ctx);
+        this.renderStroke(ctx, stroke);
+        ctx.restore();
+      }
+    } else if (this.wetInk && this.wetInk.target === ctx) {
+      const composite = this.overlayCompositeFor(stroke);
+      this.wetInk.commitOverlay(composite.opacity, composite.blendMode);
+    } else {
       ctx.save();
       this.viewport.applyTransform(ctx);
       this.renderStroke(ctx, stroke);
       ctx.restore();
     }
-    const surfaces = this.selectionSurfaces();
-    this.renderTransientOverlays(surfaces[surfaces.length - 1]?.ctx ?? this.ctx);
+    if (this.rulerManager.getState().enabled || this.laserManager.getActiveTrail().length > 0) {
+      const surfaces = this.selectionSurfaces();
+      this.renderTransientOverlays(surfaces[surfaces.length - 1]?.ctx ?? this.ctx);
+    }
   }
 
   /**
@@ -2741,30 +2907,76 @@ export class DrawingEngine {
     const liveStartedAt = gate0Profiler.isEnabled() ? performance.now() : 0;
 
     const ctx = this.layerCanvases.get(this.layerManager.getActiveLayerId()) ?? this.ctx;
+    const strokePoints = liveTip && points.length > 0 && (points[points.length - 1].x !== liveTip.x || points[points.length - 1].y !== liveTip.y)
+      ? [...points, liveTip]
+      : points;
+
+    const halfWidth = Math.max(2, thickness * 0.5 + 4);
+    const pageBounds = eraseBoundsWithHalfWidth({ points: strokePoints, thickness, tool, pattern, inkFamily } as Stroke, halfWidth);
 
     if (this.isLiveDrawing && this.liveSnapshotCanvas) {
+      let currentDeviceRect: { left: number; top: number; right: number; bottom: number } | null = null;
+      if (!isEmptyBounds(pageBounds) && typeof ctx.getTransform === 'function') {
+        ctx.save();
+        this.viewport.applyTransform(ctx);
+        const m = ctx.getTransform();
+        ctx.restore();
+        const x1 = m.a * pageBounds.left + m.c * pageBounds.top + m.e;
+        const y1 = m.b * pageBounds.left + m.d * pageBounds.top + m.f;
+        const x2 = m.a * pageBounds.right + m.c * pageBounds.top + m.e;
+        const y2 = m.b * pageBounds.right + m.d * pageBounds.top + m.f;
+        const x3 = m.a * pageBounds.right + m.c * pageBounds.bottom + m.e;
+        const y3 = m.b * pageBounds.right + m.d * pageBounds.bottom + m.f;
+        const x4 = m.a * pageBounds.left + m.c * pageBounds.bottom + m.e;
+        const y4 = m.b * pageBounds.left + m.d * pageBounds.bottom + m.f;
+        const pad = 4;
+        currentDeviceRect = {
+          left: Math.max(0, Math.floor(Math.min(x1, x2, x3, x4) - pad)),
+          top: Math.max(0, Math.floor(Math.min(y1, y2, y3, y4) - pad)),
+          right: Math.min(ctx.canvas.width, Math.ceil(Math.max(x1, x2, x3, x4) + pad)),
+          bottom: Math.min(ctx.canvas.height, Math.ceil(Math.max(y1, y2, y3, y4) + pad)),
+        };
+      }
+      const prevRect = this.lastLegacyDirtyRect;
+      const restoreRect = prevRect && currentDeviceRect
+        ? {
+            left: Math.min(prevRect.left, currentDeviceRect.left),
+            top: Math.min(prevRect.top, currentDeviceRect.top),
+            right: Math.max(prevRect.right, currentDeviceRect.right),
+            bottom: Math.max(prevRect.bottom, currentDeviceRect.bottom),
+          }
+        : (prevRect ?? currentDeviceRect ?? { left: 0, top: 0, right: ctx.canvas.width, bottom: ctx.canvas.height });
+      const rw = restoreRect.right - restoreRect.left;
+      const rh = restoreRect.bottom - restoreRect.top;
+
       ctx.save();
       ctx.resetTransform();
       const clearStartedAt = gate0Profiler.isEnabled() ? performance.now() : 0;
-      ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+      if (rw > 0 && rh > 0) {
+        ctx.clearRect(restoreRect.left, restoreRect.top, rw, rh);
+      }
       const clearMs = clearStartedAt ? performance.now() - clearStartedAt : 0;
       const drawStartedAt = gate0Profiler.isEnabled() ? performance.now() : 0;
-      ctx.drawImage(this.liveSnapshotCanvas, 0, 0);
+      if (rw > 0 && rh > 0) {
+        ctx.drawImage(
+          this.liveSnapshotCanvas,
+          restoreRect.left, restoreRect.top, rw, rh,
+          restoreRect.left, restoreRect.top, rw, rh,
+        );
+      }
       const drawMs = drawStartedAt ? performance.now() - drawStartedAt : 0;
       ctx.restore();
+      this.lastLegacyDirtyRect = currentDeviceRect;
       gate0Profiler.sample(active, 'liveSnapshotClearMs', clearMs);
       gate0Profiler.sample(active, 'liveSnapshotDrawImageMs', drawMs);
-      gate0Profiler.increment(active, 'snapshotPixelsCopied', ctx.canvas.width * ctx.canvas.height);
+      gate0Profiler.increment(active, 'snapshotPixelsCopied', Math.max(0, rw * rh));
     } else {
-      this.redraw();
+      this.redraw(isEmptyBounds(pageBounds) ? undefined : pageBounds);
     }
 
     // Then draw the live stroke on top
     ctx.save();
     this.viewport.applyTransform(ctx);
-    const strokePoints = liveTip && points.length > 0 && (points[points.length - 1].x !== liveTip.x || points[points.length - 1].y !== liveTip.y)
-      ? [...points, liveTip]
-      : points;
     const geometryStartedAt = gate0Profiler.isEnabled() ? performance.now() : 0;
     this.renderStroke(ctx, {
       id: '__live__',

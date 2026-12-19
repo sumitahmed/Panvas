@@ -203,7 +203,7 @@ export default function LandingV0117Sections() {
         <div className="pl-section-inner">
           <div className="pl-section-heading pl-v17-band-head">
             <div>
-              <span className="pl-eyebrow">Native Studios &amp; Importers · v0.1.17</span>
+              <span className="pl-eyebrow">Native Studios &amp; Importers · v0.17.1</span>
               <h2>Word, Slides, OneNote, PDF.<br /><em>All on one shelf.</em></h2>
             </div>
             <div>
@@ -242,7 +242,7 @@ export default function LandingV0117Sections() {
         <div className="pl-section-inner">
           <div className="pl-section-heading pl-v17-band-head">
             <div>
-              <span className="pl-eyebrow">Active Recall &amp; Craft · v0.1.17</span>
+              <span className="pl-eyebrow">Active Recall &amp; Craft · v0.17.1</span>
               <h2>Study deeper.<br /><em>Bind it your way.</em></h2>
             </div>
             <div>

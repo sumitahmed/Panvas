@@ -2,14 +2,16 @@
 // Panvas — Settings Layout
 // ============================================
 
-import React, { useEffect, useRef } from 'react';
+import React, { Suspense, useEffect, useRef } from 'react';
 import { useRoute, useLocation, Link } from 'wouter';
-import { User, Palette, HardDrive, Info, X } from 'lucide-react';
+import { User, Palette, SlidersHorizontal, HardDrive, Info, X } from 'lucide-react';
 import { AccountSection } from './sections/AccountSection';
 import { AppearanceSection } from './sections/AppearanceSection';
 import { WorkspaceSection } from './sections/WorkspaceSection';
 import { AboutSection } from './sections/AboutSection';
 import { useProExtensionRegistry } from '@/lib/proExtensionRegistry';
+
+const CustomizationSection = React.lazy(() => import('./sections/CustomizationSection'));
 
 const isElectronOnWindows =
   typeof window !== 'undefined' &&
@@ -19,6 +21,7 @@ const isElectronOnWindows =
 const BASE_SETTINGS_TABS = [
   { id: 'account', label: 'Account', icon: User },
   { id: 'appearance', label: 'Appearance', icon: Palette },
+  { id: 'customization', label: 'Customization', icon: SlidersHorizontal },
   { id: 'workspace', label: 'Workspace', icon: HardDrive },
   { id: 'about', label: 'About', icon: Info },
 ];
@@ -113,6 +116,11 @@ export function SettingsLayout() {
         <div className="w-full max-w-2xl flex-1 px-5 pb-8 pt-14 sm:mx-auto sm:px-8 sm:pt-10">
           {activeTab === 'account' && <AccountSection />}
           {activeTab === 'appearance' && <AppearanceSection />}
+          {activeTab === 'customization' && (
+            <Suspense fallback={null}>
+              <CustomizationSection />
+            </Suspense>
+          )}
           {activeTab === 'workspace' && <WorkspaceSection />}
           {activeTab === 'about' && <AboutSection />}
         </div>

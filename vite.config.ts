@@ -338,8 +338,18 @@ export default defineConfig(({ command, mode }) => {
           if (/node_modules[/\\](react|react-dom|scheduler)[/\\]/.test(id)) return 'vendor-react';
         },
         chunkFileNames(chunkInfo) {
-          if (hasLinkedPanvasAi && chunkInfo.facadeModuleId && isPathInsideDir(chunkInfo.facadeModuleId, panvasAiRoot)) {
-            return 'assets/panvas-ai-[hash].js';
+          if (hasLinkedPanvasAi) {
+            if (chunkInfo.facadeModuleId && isPathInsideDir(chunkInfo.facadeModuleId, panvasAiRoot)) {
+              return 'assets/panvas-ai-[hash].js';
+            }
+            const coreSrcRoot = path.resolve(__dirname, 'src');
+            const nonVirtual = chunkInfo.moduleIds.filter(id => !id.startsWith('\0'));
+            if (
+              nonVirtual.some(id => isPathInsideDir(id, panvasAiRoot))
+              && !nonVirtual.some(id => isPathInsideDir(id, coreSrcRoot))
+            ) {
+              return 'assets/panvas-ai-[hash].js';
+            }
           }
           return 'assets/[name]-[hash].js';
         },

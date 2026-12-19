@@ -104,6 +104,42 @@ function trimHoldCluster(points: StrokePoint[], tolerance = 14): StrokePoint[] {
   ];
 }
 
+function uniformDecimate(points: StrokePoint[], maxPoints = 128): StrokePoint[] {
+  const n = points.length;
+  if (n <= maxPoints || maxPoints < 2) return points;
+  const out = new Array<StrokePoint>(maxPoints);
+  const lastIdx = n - 1;
+  const denom = maxPoints - 1;
+  for (let i = 0; i < maxPoints; i += 1) {
+    out[i] = points[Math.round((i / denom) * lastIdx)];
+  }
+  return out;
+}
+
+function pointToSegmentDistSq(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+): number {
+  const vx = bx - ax;
+  const vy = by - ay;
+  const lenSq = vx * vx + vy * vy;
+  if (lenSq <= 1e-12) {
+    const dx = px - ax;
+    const dy = py - ay;
+    return dx * dx + dy * dy;
+  }
+  let t = ((px - ax) * vx + (py - ay) * vy) / lenSq;
+  if (t < 0) t = 0;
+  else if (t > 1) t = 1;
+  const cx = ax + t * vx - px;
+  const cy = ay + t * vy - py;
+  return cx * cx + cy * cy;
+}
+
 function trimOvershootLoop(points: StrokePoint[]): StrokePoint[] {
   const n = points.length;
   if (n < MIN_POINT_COUNT) return points;
@@ -809,13 +845,33 @@ function fitStar(
   const baseR = percentile(radii, 0.94);
   if (baseR <= 8) return null;
 
-  const buildStarVerts = (rOuter: number, innerRatio: number, startAngle: number) => (
-    Array.from({ length: 10 }, (_, k) => {
+  const starVx = new Float64Array(10);
+  const starVy = new Float64Array(10);
+  const fillStarVerts = (rOuter: number, innerRatio: number, startAngle: number) => {
+    for (let k = 0; k < 10; k += 1) {
       const a = startAngle + (k * Math.PI) / 5;
       const r = k % 2 === 0 ? rOuter : rOuter * innerRatio;
-      return { x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r };
-    })
-  );
+      starVx[k] = cx + Math.cos(a) * r;
+      starVy[k] = cy + Math.sin(a) * r;
+    }
+  };
+  const evalStarSumSq = (rOuter: number, innerRatio: number, startAngle: number, limit: number): number => {
+    fillStarVerts(rOuter, innerRatio, startAngle);
+    let sumSq = 0;
+    for (let i = 0; i < samples.length; i += 1) {
+      const px = samples[i].x;
+      const py = samples[i].y;
+      let minD2 = Infinity;
+      for (let e = 0; e < 10; e += 1) {
+        const next = e === 9 ? 0 : e + 1;
+        const d2 = pointToSegmentDistSq(px, py, starVx[e], starVy[e], starVx[next], starVy[next]);
+        if (d2 < minD2) minD2 = d2;
+      }
+      sumSq += minD2;
+      if (sumSq >= limit) return sumSq;
+    }
+    return sumSq;
+  };
 
   const sectorAngleSpan = (2 * Math.PI) / 5;
   let bestPhi = 0;
@@ -823,22 +879,27 @@ function fitStar(
   let bestR = baseR;
   let bestSumSq = Infinity;
 
-  for (let step = -18; step < 18; step += 1) {
-    const phi = (step / 36) * sectorAngleSpan;
+  // Coarse angle sweep (12 steps) with nominal innerRatio/rScale
+  for (let step = -6; step < 6; step += 1) {
+    const phi = (step / 12) * sectorAngleSpan;
+    const sumSq = evalStarSumSq(baseR, 0.40, -Math.PI / 2 + phi, bestSumSq);
+    if (sumSq < bestSumSq) {
+      bestSumSq = sumSq;
+      bestPhi = phi;
+    }
+  }
+
+  // Fine refinement around the winning coarse angle across inner ratios and scales
+  const coarsePhi = bestPhi;
+  bestSumSq = Infinity;
+  const fineStepSpan = sectorAngleSpan / 36;
+  for (let delta = -3; delta <= 3; delta += 1) {
+    const phi = coarsePhi + delta * fineStepSpan;
     const startAngle = -Math.PI / 2 + phi;
     for (const innerRatio of [0.35, 0.40, 0.45]) {
       for (const rScale of [0.96, 1.0, 1.04]) {
         const rOuter = baseR * rScale;
-        const verts = buildStarVerts(rOuter, innerRatio, startAngle);
-        let sumSq = 0;
-        for (const pt of samples) {
-          let minD = Infinity;
-          for (let e = 0; e < 10; e += 1) {
-            const d = pointToSegmentDistance(pt, verts[e], verts[(e + 1) % 10]);
-            if (d < minD) minD = d;
-          }
-          sumSq += minD * minD;
-        }
+        const sumSq = evalStarSumSq(rOuter, innerRatio, startAngle, bestSumSq);
         if (sumSq < bestSumSq) {
           bestSumSq = sumSq;
           bestPhi = phi;
@@ -848,6 +909,14 @@ function fitStar(
       }
     }
   }
+
+  const buildStarVerts = (rOuter: number, innerRatio: number, startAngle: number) => (
+    Array.from({ length: 10 }, (_, k) => {
+      const a = startAngle + (k * Math.PI) / 5;
+      const r = k % 2 === 0 ? rOuter : rOuter * innerRatio;
+      return { x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r };
+    })
+  );
 
   const snappedPhi = Math.abs(bestPhi) <= AXIS_ALIGN_SNAP_RAD ? 0 : bestPhi;
   const startAngle = -Math.PI / 2 + snappedPhi;
@@ -1008,20 +1077,48 @@ function fitRegularPolygon(
     })
   );
 
+  const polyVx = new Float64Array(sides);
+  const polyVy = new Float64Array(sides);
+  const evalPolySumSq = (startAngle: number, limit: number): number => {
+    for (let k = 0; k < sides; k += 1) {
+      const a = startAngle + k * sectorAngle;
+      polyVx[k] = cx + Math.cos(a) * baseR;
+      polyVy[k] = cy + Math.sin(a) * baseR;
+    }
+    let sumSq = 0;
+    for (let i = 0; i < samples.length; i += 1) {
+      const px = samples[i].x;
+      const py = samples[i].y;
+      let minD2 = Infinity;
+      for (let e = 0; e < sides; e += 1) {
+        const next = e === sides - 1 ? 0 : e + 1;
+        const d2 = pointToSegmentDistSq(px, py, polyVx[e], polyVy[e], polyVx[next], polyVy[next]);
+        if (d2 < minD2) minD2 = d2;
+      }
+      sumSq += minD2;
+      if (sumSq >= limit) return sumSq;
+    }
+    return sumSq;
+  };
+
   let bestPhi = 0;
   let bestSumSq = Infinity;
-  for (let step = -18; step < 18; step += 1) {
-    const phi = (step / 36) * sectorAngle;
-    const verts = buildVerts(cx, cy, baseR, baseR, -Math.PI / 2 + phi);
-    let sumSq = 0;
-    for (const pt of samples) {
-      let minD = Infinity;
-      for (let e = 0; e < sides; e += 1) {
-        const d = pointToSegmentDistance(pt, verts[e], verts[(e + 1) % sides]);
-        if (d < minD) minD = d;
-      }
-      sumSq += minD * minD;
+  // Coarse angle sweep (12 steps)
+  for (let step = -6; step < 6; step += 1) {
+    const phi = (step / 12) * sectorAngle;
+    const sumSq = evalPolySumSq(-Math.PI / 2 + phi, bestSumSq);
+    if (sumSq < bestSumSq) {
+      bestSumSq = sumSq;
+      bestPhi = phi;
     }
+  }
+  // Fine angle refinement around coarse winner
+  const coarsePhi = bestPhi;
+  const fineStepSpan = sectorAngle / 36;
+  for (let delta = -3; delta <= 3; delta += 1) {
+    if (delta === 0) continue;
+    const phi = coarsePhi + delta * fineStepSpan;
+    const sumSq = evalPolySumSq(-Math.PI / 2 + phi, bestSumSq);
     if (sumSq < bestSumSq) {
       bestSumSq = sumSq;
       bestPhi = phi;
@@ -1311,7 +1408,8 @@ export function recognizeRoughShape(
   options: RoughShapeOptions = {},
 ): RoughShapeRecognition {
   const scale = Number.isFinite(screenScale) && screenScale > 0 ? screenScale : 1;
-  const scaled = scale === 1 ? points : points.map(point => ({ ...point, x: point.x * scale, y: point.y * scale }));
+  const decimated = uniformDecimate(points, 128);
+  const scaled = scale === 1 ? decimated : decimated.map(point => ({ ...point, x: point.x * scale, y: point.y * scale }));
   const result = recognizeRoughShapeInScreenSpace(scaled, snapEqualSides, options);
   if (scale === 1 || !result.isShape) return result;
   return { ...result, x: result.x / scale, y: result.y / scale, width: result.width / scale, height: result.height / scale };
@@ -1328,7 +1426,8 @@ function recognizeRoughShapeInScreenSpace(
   }
 
   const holdTrimmed = deliberateHold ? trimHoldCluster(rawPoints, 14) : rawPoints;
-  const points = trimOvershootLoop(holdTrimmed);
+  const decimated = uniformDecimate(holdTrimmed, 128);
+  const points = trimOvershootLoop(decimated);
   const first = points[0];
   const last = points[points.length - 1];
   const duration = last.t - first.t;
@@ -1380,11 +1479,20 @@ function recognizeRoughShapeInScreenSpace(
   const aabbFrame = buildOrientedFrame(frameSource, 0, deliberateHold);
   const pathLength = getPathLength(closedPoints);
 
-  const star = fitStar(samples, pathLength, snapEqualSides, deliberateHold);
+  const hull = convexHull(samples);
+  const convexity = hull.length >= 3 ? polygonArea(samples) / Math.max(1e-6, polygonArea(hull)) : 0;
+
+  const star = convexity >= 0.32 && convexity <= 0.72
+    ? fitStar(samples, pathLength, snapEqualSides, deliberateHold)
+    : null;
   const triangle = fitTriangle(samples, pathLength, snapEqualSides, deliberateHold);
   const diamond = fitDiamond(samples, aabbFrame, pathLength, snapEqualSides, deliberateHold);
-  const pentagon = fitRegularPolygon(samples, 5, pathLength, snapEqualSides, deliberateHold);
-  const hexagon = fitRegularPolygon(samples, 6, pathLength, snapEqualSides, deliberateHold);
+  const pentagon = convexity >= 0.74
+    ? fitRegularPolygon(samples, 5, pathLength, snapEqualSides, deliberateHold)
+    : null;
+  const hexagon = convexity >= 0.74
+    ? fitRegularPolygon(samples, 6, pathLength, snapEqualSides, deliberateHold)
+    : null;
 
   const rectAngle = minAreaObbAngle(samples);
   const rectFrame = buildOrientedFrame(frameSource, rectAngle, deliberateHold);

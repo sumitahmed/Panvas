@@ -9,8 +9,89 @@ interface BrowserToken { accessToken: string; expiresAt: number; connection: Pro
 let current: BrowserToken | null = null;
 let scriptPromise: Promise<void> | null = null;
 
+const BROWSER_CONNECTION_STORAGE_KEY = 'panvas_browser_google_connection';
+const BROWSER_TOKEN_SESSION_KEY = 'panvas_browser_google_session_token';
+
+function readSessionToken(): BrowserToken | null {
+  try {
+    if (typeof sessionStorage === 'undefined') return null;
+    const raw = sessionStorage.getItem(BROWSER_TOKEN_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<BrowserToken>;
+    if (
+      !parsed
+      || typeof parsed.accessToken !== 'string'
+      || !parsed.accessToken
+      || typeof parsed.expiresAt !== 'number'
+      || parsed.expiresAt <= Date.now()
+      || !parsed.connection
+      || typeof parsed.connection.accountIdentifier !== 'string'
+      || !parsed.connection.accountIdentifier
+    ) {
+      sessionStorage.removeItem(BROWSER_TOKEN_SESSION_KEY);
+      return null;
+    }
+    const storedConnection = readStoredConnection();
+    if (storedConnection && storedConnection.accountIdentifier !== parsed.connection.accountIdentifier) {
+      sessionStorage.removeItem(BROWSER_TOKEN_SESSION_KEY);
+      return null;
+    }
+    return {
+      accessToken: parsed.accessToken,
+      expiresAt: parsed.expiresAt,
+      connection: parsed.connection as ProviderConnectionInfo,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeSessionToken(token: BrowserToken): void {
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    sessionStorage.setItem(BROWSER_TOKEN_SESSION_KEY, JSON.stringify(token));
+  } catch {
+    // Session storage may be restricted in private browsing
+  }
+}
+
+function clearSessionToken(): void {
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    sessionStorage.removeItem(BROWSER_TOKEN_SESSION_KEY);
+  } catch {
+    // Session storage unavailable
+  }
+}
+
+function readStoredConnection(): ProviderConnectionInfo | null {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(BROWSER_CONNECTION_STORAGE_KEY);
+      if (raw) return JSON.parse(raw) as ProviderConnectionInfo;
+    }
+  } catch {
+    // Local storage unavailable or malformed
+  }
+  return null;
+}
+
+function resolveActiveToken(): BrowserToken | null {
+  if (current) {
+    if (current.expiresAt > Date.now()) return current;
+    current = null;
+    clearSessionToken();
+  }
+  const hydrated = readSessionToken();
+  if (hydrated) {
+    current = hydrated;
+    return hydrated;
+  }
+  return null;
+}
+
 export function hasBrowserGoogleToken(): boolean {
-  return Boolean(current && current.expiresAt > Date.now());
+  return Boolean(resolveActiveToken());
 }
 
 function webClientId(): string {
@@ -88,8 +169,6 @@ export async function fetchAccount(
 
   throw new CloudOperationError('connection', { stage: 'account_identity', reason: 'userinfo_unavailable', retryable: true });
 }
-
-const BROWSER_CONNECTION_STORAGE_KEY = 'panvas_browser_google_connection';
 
 export function requestBrowserGoogleAccessToken(
   clientId: string,
@@ -188,6 +267,7 @@ export function connectBrowserGoogle(options?: { prompt?: string }): Promise<Pro
       connectedAt: isSame && previous ? previous.connectedAt : Date.now(),
     };
     current = { accessToken: tokenResponse.access_token, expiresAt: Date.now() + Math.max(60, Number(tokenResponse.expires_in ?? 3600) - 60) * 1000, connection };
+    writeSessionToken(current);
     try {
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem(BROWSER_CONNECTION_STORAGE_KEY, JSON.stringify(connection));
@@ -200,14 +280,14 @@ export function connectBrowserGoogle(options?: { prompt?: string }): Promise<Pro
 }
 
 export async function getBrowserGoogleToken(): Promise<string | null> {
-  // Keep the non-secret connection identity long enough for GIS to renew an
-  // expired memory-only token and verify that the account did not change.
-  if (!current || current.expiresAt <= Date.now()) return null;
-  return current.accessToken;
+  // Keep the non-secret connection identity in localStorage and cache the
+  // short-lived token strictly in sessionStorage for same-session reloads.
+  const active = resolveActiveToken();
+  return active ? active.accessToken : null;
 }
 
 /** Re-authorize an access token after Drive rejects it. GIS browser tokens
- * remain memory-only, and the established account must not change silently. */
+ * stay out of localStorage, and the established account must not change silently. */
 export function refreshBrowserGoogleToken(options?: { propagateErrors?: boolean }): Promise<string | null> {
   const previous = getBrowserGoogleConnection();
   const clientId = webClientId();
@@ -239,6 +319,7 @@ export function refreshBrowserGoogleToken(options?: { propagateErrors?: boolean 
       expiresAt: Date.now() + Math.max(60, Number(tokenResponse.expires_in ?? 3600) - 60) * 1000,
       connection,
     };
+    writeSessionToken(current);
     try {
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem(BROWSER_CONNECTION_STORAGE_KEY, JSON.stringify(connection));
@@ -255,20 +336,13 @@ export function refreshBrowserGoogleToken(options?: { propagateErrors?: boolean 
 
 export function getBrowserGoogleConnection(): ProviderConnectionInfo | null {
   if (current?.connection) return current.connection;
-  try {
-    if (typeof localStorage !== 'undefined') {
-      const raw = localStorage.getItem(BROWSER_CONNECTION_STORAGE_KEY);
-      if (raw) return JSON.parse(raw) as ProviderConnectionInfo;
-    }
-  } catch {
-    // Local storage unavailable or malformed
-  }
-  return null;
+  return readStoredConnection();
 }
 
 export async function disconnectBrowserGoogle(): Promise<void> {
   const token = current?.accessToken;
   current = null;
+  clearSessionToken();
   try {
     if (typeof localStorage !== 'undefined') {
       localStorage.removeItem(BROWSER_CONNECTION_STORAGE_KEY);

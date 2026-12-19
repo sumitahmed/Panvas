@@ -152,7 +152,7 @@ function LayerCanvas({
   // Presentation surfaces sit above the page text so images and ink retain the
   // existing image-over-text contract. They stay pointer-events:none, leaving
   // the lower interaction canvas responsible for hit testing and text editing.
-  return <canvas ref={ref} data-panvas-presentation-layer={id} aria-hidden="true" className="absolute pointer-events-none" style={{ left, top, zIndex: 23 + order * 4, visibility: visible ? 'inherit' : 'hidden' }} />;
+  return <canvas ref={ref} data-panvas-presentation-layer={id} aria-hidden="true" className="absolute pointer-events-none" style={{ left, top, zIndex: 23 + order * 4, visibility: visible ? 'inherit' : 'hidden', transform: 'translateZ(0)', contain: 'strict' }} />;
 }
 
 const NotebookPageViewComponent: React.FC<NotebookPageViewProps> = ({
@@ -949,7 +949,7 @@ const NotebookPageViewComponent: React.FC<NotebookPageViewProps> = ({
       data-logical-scroll-base={logicalBase}
       data-scene-owner-page-id={sceneOwnerPageId}
       data-render-ready={sceneReady ? 'true' : 'false'}
-      className="relative shadow-2xl transition-shadow"
+      className="relative"
       onPointerDown={handlePointerDown}
       onClick={handlePointerDown}
     >

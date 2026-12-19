@@ -2,6 +2,7 @@ import type { SyncV2BaselineRecord, SyncV2BaselineStore, SyncV2ProfileState } fr
 
 const PROFILE_KEY = 'panvas.cloudSync.v2.profile';
 const BASELINE_PREFIX = 'panvas.cloudSync.v2.baseline.';
+const CLEAN_REVISIONS_PREFIX = 'panvas.cloudSync.v2.cleanRevisions.';
 const DB_NAME = 'panvas-sync-v2-baselines';
 const DB_STORE = 'state';
 
@@ -112,6 +113,22 @@ export class LocalStorageSyncV2BaselineStore implements SyncV2BaselineStore {
     await this.write(`${BASELINE_PREFIX}${workspaceId}`, JSON.stringify(records));
   }
 
+  async loadCleanWorkspaceRevisions(accountIdentifier: string): Promise<Record<string, number>> {
+    const raw = parse<Record<string, unknown>>(await this.read(`${CLEAN_REVISIONS_PREFIX}${encodeURIComponent(accountIdentifier)}`));
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const result: Record<string, number> = {};
+    for (const [workspaceId, revision] of Object.entries(raw)) {
+      if (typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0) {
+        result[workspaceId] = revision;
+      }
+    }
+    return result;
+  }
+
+  async saveCleanWorkspaceRevisions(accountIdentifier: string, revisions: Record<string, number>): Promise<void> {
+    await this.write(`${CLEAN_REVISIONS_PREFIX}${encodeURIComponent(accountIdentifier)}`, JSON.stringify(revisions));
+  }
+
   async clear(): Promise<void> {
     if (this.durable?.clear) {
       try { await this.durable.clear(); }
@@ -123,7 +140,7 @@ export class LocalStorageSyncV2BaselineStore implements SyncV2BaselineStore {
     if (typeof storage.key === 'function') {
       for (let index = 0; index < (storage.length ?? 0); index += 1) {
         const key = storage.key(index);
-        if (key && (key === PROFILE_KEY || key.startsWith(BASELINE_PREFIX))) keys.push(key);
+        if (key && (key === PROFILE_KEY || key.startsWith(BASELINE_PREFIX) || key.startsWith(CLEAN_REVISIONS_PREFIX))) keys.push(key);
       }
     }
     // A minimal test storage may not implement key/length; the profile key is

@@ -7,7 +7,12 @@ import { flushSync } from 'react-dom';
 import { Minimize2 } from 'lucide-react';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { PanelResizeHandle, clampPanelWidth } from '@/components/ui/PanelResizeHandle';
-import { applyFullDarkViewClass } from '@/lib/theme';
+import {
+  applyFullDarkViewClass,
+  applyPrintThemeAttribute,
+  getPrintThemeMode,
+  resolveEffectivePrintTheme,
+} from '@/lib/theme';
 import { isAnyWorkspaceFullscreen } from '@/lib/splitScreenState';
 import { useLocation } from 'wouter';
 import { Sidebar } from './Sidebar';
@@ -212,7 +217,9 @@ export function AppShell({ children }: AppShellProps) {
       document.documentElement.classList[active ? 'add' : 'remove']('panvas-printing');
       flushSync(() => useUIStore.setState({ isPrinting: active }));
       const state = useUIStore.getState();
-      applyFullDarkViewClass(state.theme, state.fullDarkView && !active);
+      const effectivePrintTheme = resolveEffectivePrintTheme(state.theme, getPrintThemeMode());
+      applyPrintThemeAttribute(effectivePrintTheme);
+      applyFullDarkViewClass(state.theme, active ? effectivePrintTheme === 'dark' : state.fullDarkView);
     };
     const before = () => printing(true), after = () => printing(false);
     window.addEventListener('beforeprint', before);

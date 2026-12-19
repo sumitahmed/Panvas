@@ -16,7 +16,8 @@ import { CanvasLibraryDrawer } from './CanvasLibraryDrawer';
 import { WelcomeScreen as PanvasWelcomeScreen } from './WelcomeScreen';
 import { useAutosave } from '@/hooks/useAutosave';
 import { registerActiveSurface } from '@/ai/activeSurfaceRegistry';
-import { downscaleCanvasToJpeg, truncateSurfaceText } from '@/ai/surfaceSnapshot';
+import { truncateSurfaceText } from '@/ai/surfaceSnapshot';
+import { downscaleCanvasToJpegAsync } from '@/lib/surfaceSnapshotAsync';
 import { generateId } from '@/lib/utils/id';
 import { UniversalDropRouter } from '@/services/drop/UniversalDropRouter';
 import { canvasRepository } from '@/repositories/CanvasRepository';
@@ -210,7 +211,7 @@ export function CanvasView() {
           parts.push(`[Elements: ${breakdown}]`);
         }
 
-        let imageSnapshot: ReturnType<typeof downscaleCanvasToJpeg> = null;
+        let imageSnapshot: Awaited<ReturnType<typeof downscaleCanvasToJpegAsync>> = null;
         if (options?.includeImage !== false && ExcalidrawModule && elements.length > 0) {
           try {
             const appState = api.getAppState?.() ?? {};
@@ -224,7 +225,7 @@ export function CanvasView() {
                 files,
                 maxWidthOrHeight: maxEdge,
               });
-              imageSnapshot = downscaleCanvasToJpeg(exported, maxEdge, 0.85, bg);
+              imageSnapshot = await downscaleCanvasToJpegAsync(exported, maxEdge, 0.85, bg);
             } else if (typeof ExcalidrawModule.exportToBlob === 'function') {
               const blob: Blob = await ExcalidrawModule.exportToBlob({
                 elements,
@@ -238,7 +239,7 @@ export function CanvasView() {
                 tmp.width = bitmap.width;
                 tmp.height = bitmap.height;
                 tmp.getContext('2d')?.drawImage(bitmap, 0, 0);
-                imageSnapshot = downscaleCanvasToJpeg(tmp, maxEdge, 0.85, bg);
+                imageSnapshot = await downscaleCanvasToJpegAsync(tmp, maxEdge, 0.85, bg);
               } finally {
                 bitmap.close();
                 tmp.width = 0;

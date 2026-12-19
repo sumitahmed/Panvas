@@ -1,6 +1,17 @@
 /** Optional local-first Cloud Sync coordination for Electron and browser/PWA. */
 import { create } from 'zustand';
-import type { CloudSyncProgress, CloudSyncProvider, CloudSyncStatus, CloudWorkspaceBinding, ProviderConnectionInfo, RemoteWorkspaceSummary, SafeCloudDiagnostic, WorkspaceCloudStatus } from '@/services/cloudsync/types';
+import type {
+  CloudSyncProgress,
+  CloudSyncProvider,
+  CloudSyncRollbackSnapshotSummary,
+  CloudSyncStatus,
+  CloudWorkspaceBinding,
+  DeviceSyncMode,
+  ProviderConnectionInfo,
+  RemoteWorkspaceSummary,
+  SafeCloudDiagnostic,
+  WorkspaceCloudStatus,
+} from '@/services/cloudsync/types';
 import { GoogleDriveSyncProvider, type DriveTransferActivity } from '@/services/cloudsync/googleDriveProvider';
 import { finalizeAccountSync, runSyncCycle, type DeviceManifestState, type SyncEntryError } from '@/services/cloudsync/engine';
 import { commitMigratedWorkspaceJournal, dexieSyncJournalStore, recoverStaleJournalMetadata, restoreWorkspaceJournalSnapshot } from '@/database/syncJournalDB';
@@ -31,6 +42,17 @@ import { migrateFromDexieToFs } from '@/lib/migration';
 import { completeDeviceResetHydration, resetBrowserLocalData } from '@/services/cloudsync/deviceReset';
 import { BackgroundSyncPreemptedError, isDrawingRecentlyActive, isUserInteracting, subscribeUserInteraction, waitUntilUserIdle } from '@/services/cloudsync/drawingActivity';
 import { AdaptiveConcurrencyController, transferPolicyForMode } from '@/services/cloudsync/v2/transferScheduler';
+import { setApplyingRemoteSync } from '@/services/cloudsync/recordLocalChange';
+import {
+  captureLocalWorkspaceRecords,
+  deleteRollbackSnapshot as deleteStoredRollbackSnapshot,
+  getRollbackSnapshot,
+  listRollbackSnapshots,
+  restoreRollbackSnapshotRecords,
+  saveRollbackSnapshot,
+} from '@/services/cloudsync/v2/rollbackSnapshotStore';
+
+export type { DeviceSyncMode, CloudSyncRollbackSnapshotSummary };
 
 export type SyncProviderId = CloudSyncProvider['id'];
 
@@ -49,6 +71,10 @@ interface CloudSyncState {
   lastSyncedByWorkspaceId: Record<string, number | null>;
   bindings: CloudWorkspaceBinding[];
   autoSync: boolean; isSyncing: boolean; lastError: string | null; lastDiagnostic: SafeCloudDiagnostic | null; lastMetrics: SafeSyncMetrics | null;
+  deviceSyncMode: DeviceSyncMode;
+  needsBrowserReauth: boolean;
+  rollbackSnapshots: CloudSyncRollbackSnapshotSummary[];
+  isRestoringSnapshot: boolean;
   isResetting: boolean;
   progress: CloudSyncProgress | null; remoteWorkspaces: RemoteWorkspaceSummary[];
   migrationWorkspaceIds: string[];
@@ -56,6 +82,10 @@ interface CloudSyncState {
   workspaceRecoveryIssues: SyncV2WorkspaceOutcome[];
   resolveReviewChanges: (choice?: SyncV2ConflictChoice) => Promise<boolean>;
   setAutoSync: (enabled: boolean) => void;
+  setDeviceSyncMode: (mode: DeviceSyncMode) => void;
+  loadRollbackSnapshots: () => Promise<void>;
+  restoreRollbackSnapshot: (snapshotId: string) => Promise<boolean>;
+  deleteRollbackSnapshot: (snapshotId: string) => Promise<void>;
   setConnectivity: (online: boolean) => void;
   initialize: () => Promise<void>;
   requestConnect: (provider: SyncProviderId, customClientId?: string) => Promise<boolean>;
@@ -90,10 +120,63 @@ const cleanWorkspaceRevisions = new Map<string, number>();
 const dirtyWorkspaceIds = new Set<string>();
 const dirtyWorkspaceEpochs = new Map<string, number>();
 
+const DEVICE_SYNC_MODE_KEY = 'panvas.cloudSync.deviceMode';
+const AUTO_SYNC_KEY = 'panvas.cloudSync.autoSync';
+const PERIODIC_AUTO_SYNC_INTERVAL_MS = 60_000;
+
+function readPersistedDeviceSyncMode(): DeviceSyncMode {
+  try {
+    if (typeof localStorage === 'undefined') return 'two-way';
+    const raw = localStorage.getItem(DEVICE_SYNC_MODE_KEY);
+    if (raw === 'upload-only' || raw === 'download-only' || raw === 'two-way') return raw;
+  } catch { /* local storage may be unavailable */ }
+  return 'two-way';
+}
+
+function writePersistedDeviceSyncMode(mode: DeviceSyncMode): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(DEVICE_SYNC_MODE_KEY, mode);
+  } catch { /* local storage may be unavailable */ }
+}
+
+function readPersistedAutoSync(): boolean {
+  try {
+    if (typeof localStorage === 'undefined') return true;
+    const raw = localStorage.getItem(AUTO_SYNC_KEY);
+    if (raw === 'false') return false;
+    if (raw === 'true') return true;
+  } catch { /* local storage may be unavailable */ }
+  return true;
+}
+
+function writePersistedAutoSync(enabled: boolean): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(AUTO_SYNC_KEY, enabled ? 'true' : 'false');
+  } catch { /* local storage may be unavailable */ }
+}
+
 export function markCloudSyncWorkspaceDirty(workspaceId?: string | null): void {
   if (!workspaceId) return;
   dirtyWorkspaceIds.add(workspaceId);
   dirtyWorkspaceEpochs.set(workspaceId, (dirtyWorkspaceEpochs.get(workspaceId) ?? 0) + 1);
+}
+
+function totalDirtyEpoch(): number {
+  let sum = 0;
+  for (const epoch of dirtyWorkspaceEpochs.values()) sum += epoch;
+  return sum;
+}
+
+function persistCleanRevisions(accountIdentifier: string): void {
+  const store = getV2BaselineStore();
+  if (!store.saveCleanWorkspaceRevisions) return;
+  const serialized: Record<string, number> = {};
+  for (const [workspaceId, revision] of cleanWorkspaceRevisions) {
+    serialized[workspaceId] = revision;
+  }
+  void Promise.resolve(store.saveCleanWorkspaceRevisions(accountIdentifier, serialized)).catch(() => {});
 }
 
 function commitProgressIfChanged(
@@ -132,18 +215,23 @@ function getV2BaselineStore(): LocalStorageSyncV2BaselineStore {
  * the next navigation or app restart.
  */
 async function refreshWorkspaceProjectionAfterSync(): Promise<void> {
-  if (isUserInteracting()) {
-    await waitUntilUserIdle().catch(() => {});
-  }
-  const workspaceStore = await import('@/stores/workspaceStore');
-  const store = workspaceStore.useWorkspaceStore.getState();
-  await store.loadWorkspaces();
-  const activeWorkspaceId = workspaceStore.useWorkspaceStore.getState().activeWorkspaceId;
-  if (activeWorkspaceId) {
+  setApplyingRemoteSync(true);
+  try {
     if (isUserInteracting()) {
       await waitUntilUserIdle().catch(() => {});
     }
-    await workspaceStore.useWorkspaceStore.getState().loadWorkspaceContents(activeWorkspaceId);
+    const workspaceStore = await import('@/stores/workspaceStore');
+    const store = workspaceStore.useWorkspaceStore.getState();
+    await store.loadWorkspaces();
+    const activeWorkspaceId = workspaceStore.useWorkspaceStore.getState().activeWorkspaceId;
+    if (activeWorkspaceId) {
+      if (isUserInteracting()) {
+        await waitUntilUserIdle().catch(() => {});
+      }
+      await workspaceStore.useWorkspaceStore.getState().loadWorkspaceContents(activeWorkspaceId);
+    }
+  } finally {
+    setApplyingRemoteSync(false);
   }
 }
 
@@ -278,7 +366,12 @@ function logAccountSyncFailure(diagnostic: SafeCloudDiagnostic): void {
 export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
   statusByProvider: statuses, connectionByProvider: connections, lastSyncedByProvider: lastSynced,
   workspaceStatusById: {}, lastSyncedByWorkspaceId: {}, bindings: CLOUD_SYNC_V2_ENABLED ? [] : loadWorkspaceBindings(),
-  autoSync: true, isSyncing: false, isResetting: false, lastError: null, lastDiagnostic: null, lastMetrics: null, progress: null, remoteWorkspaces: [], migrationWorkspaceIds: [],
+  autoSync: readPersistedAutoSync(), isSyncing: false, isResetting: false,
+  deviceSyncMode: readPersistedDeviceSyncMode(),
+  needsBrowserReauth: false,
+  rollbackSnapshots: [],
+  isRestoringSnapshot: false,
+  lastError: null, lastDiagnostic: null, lastMetrics: null, progress: null, remoteWorkspaces: [], migrationWorkspaceIds: [],
   reviewItems: [], workspaceRecoveryIssues: [],
   resolveReviewChanges: async (choice) => {
     if (!CLOUD_SYNC_V2_ENABLED) return false;
@@ -378,7 +471,52 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
       set({ reviewItems: [] });
     }
   },
-  setAutoSync: enabled => { if (!enabled) clearRetry(); set({ autoSync: enabled }); },
+  setAutoSync: enabled => {
+    writePersistedAutoSync(enabled);
+    if (!enabled) clearRetry();
+    set({ autoSync: enabled });
+  },
+  setDeviceSyncMode: mode => {
+    const normalized: DeviceSyncMode = mode === 'upload-only' || mode === 'download-only' ? mode : 'two-way';
+    writePersistedDeviceSyncMode(normalized);
+    set({ deviceSyncMode: normalized });
+  },
+  loadRollbackSnapshots: async () => {
+    try {
+      const snapshots = await listRollbackSnapshots();
+      set({ rollbackSnapshots: snapshots });
+    } catch {
+      set({ rollbackSnapshots: [] });
+    }
+  },
+  restoreRollbackSnapshot: async snapshotId => {
+    if (get().isRestoringSnapshot) return false;
+    set({ isRestoringSnapshot: true });
+    try {
+      const snapshot = await getRollbackSnapshot(snapshotId);
+      if (!snapshot) return false;
+      const restored = await restoreRollbackSnapshotRecords(snapshot);
+      if (!restored) return false;
+      await refreshWorkspaceProjectionAfterSync();
+      for (const workspaceId of snapshot.workspaceIds) {
+        markCloudSyncWorkspaceDirty(workspaceId);
+      }
+      await get().loadRollbackSnapshots();
+      return true;
+    } catch {
+      return false;
+    } finally {
+      set({ isRestoringSnapshot: false });
+    }
+  },
+  deleteRollbackSnapshot: async snapshotId => {
+    try {
+      await deleteStoredRollbackSnapshot(snapshotId);
+      await get().loadRollbackSnapshots();
+    } catch {
+      // Ignore storage cleanup failures.
+    }
+  },
   setConnectivity: online => {
     const state = get();
     if (!state.connectionByProvider.googledrive) return;
@@ -390,7 +528,11 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
     }
     if (state.statusByProvider.googledrive === 'offline') {
       set(current => ({ statusByProvider: { ...current.statusByProvider, googledrive: 'connected' } }));
-      if (state.autoSync) void get().triggerSync(undefined, { manual: false });
+    }
+    const isElectron = typeof window !== 'undefined' && Boolean(window.panvas);
+    const canBackgroundSync = isElectron || hasBrowserGoogleToken();
+    if (state.autoSync && canBackgroundSync) {
+      void get().triggerSync(undefined, { manual: false });
     }
   },
 
@@ -405,17 +547,30 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
       assertCurrent();
       if (CLOUD_SYNC_V2_ENABLED) {
         retireLegacyV1SyncMetadata();
+        const isElectron = typeof window !== 'undefined' && Boolean(window.panvas);
+        const tokenReady = isElectron || hasBrowserGoogleToken();
+        if (!isElectron && !tokenReady) {
+          void preloadGis();
+        }
+        const persistedClean = await getV2BaselineStore().loadCleanWorkspaceRevisions?.(info.accountIdentifier);
+        if (persistedClean) {
+          cleanRevisionsAccount = info.accountIdentifier;
+          cleanWorkspaceRevisions.clear();
+          for (const [workspaceId, revision] of Object.entries(persistedClean)) {
+            cleanWorkspaceRevisions.set(workspaceId, revision);
+          }
+        }
         set(state => ({
           bindings: [], migrationWorkspaceIds: [],
+          needsBrowserReauth: !isElectron && !tokenReady,
           connectionByProvider: { ...state.connectionByProvider, googledrive: info },
           lastSyncedByProvider: { ...state.lastSyncedByProvider, googledrive: lastSuccess(info) },
           statusByProvider: { ...state.statusByProvider, googledrive: isOnline() ? 'connected' : 'offline' },
           workspaceStatusById: { ...state.workspaceStatusById, ...Object.fromEntries(localIds.map(id => [id, 'connected'])) },
         }));
         await get().loadReviewChanges();
-        const isElectron = typeof window !== 'undefined' && Boolean(window.panvas);
-        const canBackgroundSync = isElectron || hasBrowserGoogleToken();
-        if (isOnline() && get().autoSync && canBackgroundSync) void get().triggerSync(undefined, { manual: false });
+        void get().loadRollbackSnapshots();
+        if (isOnline() && get().autoSync && tokenReady) void get().triggerSync(undefined, { manual: false });
         return;
       }
       let bindings = reconcileWorkspaceBindings(info.accountIdentifier, localIds, undefined, Date.now(), info.email ? [info.email] : []);
@@ -441,6 +596,12 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
       }));
       const isElectron = typeof window !== 'undefined' && Boolean(window.panvas);
       const canBackgroundSync = isElectron || hasBrowserGoogleToken();
+      if (!isElectron && !canBackgroundSync) {
+        void preloadGis();
+        set({ needsBrowserReauth: true });
+      } else {
+        set({ needsBrowserReauth: false });
+      }
       if (isOnline() && get().autoSync && canBackgroundSync) void get().triggerSync(undefined, { manual: false });
     } catch (error) { initialized = false; const shown = presentCloudError(error, 'initialize'); logCloudDiagnostic(shown.diagnostic); }
   },
@@ -466,6 +627,7 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
         set(state => ({
           bindings: [], migrationWorkspaceIds: [],
           reviewItems: [],
+          needsBrowserReauth: false,
           connectionByProvider: { ...state.connectionByProvider, googledrive: connection },
           lastSyncedByProvider: { ...state.lastSyncedByProvider, googledrive: lastSuccess(connection) },
           statusByProvider: { ...state.statusByProvider, googledrive: 'connected' },
@@ -487,6 +649,7 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
       const connectionStatus: CloudSyncStatus = migrationWorkspaceIds.length > 0 ? 'account-migration-required' : 'connected';
       set(state => ({
         bindings, migrationWorkspaceIds,
+        needsBrowserReauth: false,
         connectionByProvider: { ...state.connectionByProvider, googledrive: connection },
         lastSyncedByProvider: { ...state.lastSyncedByProvider, googledrive: lastSuccess(connection) },
         statusByProvider: { ...state.statusByProvider, googledrive: connectionStatus },
@@ -514,7 +677,7 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
     await v2SyncRunner.whenIdle();
     try { await googleDriveProvider.disconnect(); } catch { /* local data and bindings remain */ }
     const localIds = await localWorkspaceIds();
-    set(state => ({ statusByProvider: { ...state.statusByProvider, googledrive: 'disconnected' }, connectionByProvider: { ...state.connectionByProvider, googledrive: null }, lastSyncedByProvider: { ...state.lastSyncedByProvider, googledrive: null }, workspaceStatusById: { ...state.workspaceStatusById, ...Object.fromEntries(localIds.map(id => [id, 'local-only'])) }, lastError: null, lastDiagnostic: null, lastMetrics: null, progress: null, remoteWorkspaces: [], migrationWorkspaceIds: [], reviewItems: [], workspaceRecoveryIssues: [] }));
+    set(state => ({ statusByProvider: { ...state.statusByProvider, googledrive: 'disconnected' }, connectionByProvider: { ...state.connectionByProvider, googledrive: null }, needsBrowserReauth: false, lastSyncedByProvider: { ...state.lastSyncedByProvider, googledrive: null }, workspaceStatusById: { ...state.workspaceStatusById, ...Object.fromEntries(localIds.map(id => [id, 'local-only'])) }, lastError: null, lastDiagnostic: null, lastMetrics: null, progress: null, remoteWorkspaces: [], migrationWorkspaceIds: [], reviewItems: [], workspaceRecoveryIssues: [] }));
   },
 
   refreshRemoteWorkspaces: async () => {
@@ -922,8 +1085,10 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
         assertCurrent();
         armWatchdog('gis-token', 'browser-token-ready');
         if (!refreshed) {
+          set({ needsBrowserReauth: true });
           throw new CloudOperationError('auth-expired', { stage: 'gis_token', reason: 'token_unavailable', retryable: false });
         }
+        set({ needsBrowserReauth: false });
       }
       if (cleanRevisionsAccount !== connection.accountIdentifier) {
         cleanRevisionsAccount = connection.accountIdentifier;
@@ -974,6 +1139,23 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
         conflictStore: dexieSyncV2ConflictStore,
         environment: isElectron ? 'desktop' : 'web',
         manual: isManualSync,
+        deviceMode: get().deviceSyncMode,
+        onBeforeOverwriteLocal: async ({ reason, workspaceId: affectedWsId, deviceMode }) => {
+          try {
+            const captured = await captureLocalWorkspaceRecords(affectedWsId);
+            if (captured.records.length === 0) return;
+            await saveRollbackSnapshot({
+              reason,
+              deviceMode,
+              workspaceIds: [affectedWsId],
+              workspaceNames: [captured.workspaceName],
+              records: captured.records,
+            });
+            await get().loadRollbackSnapshots();
+          } catch {
+            // Snapshot capture must never abort an otherwise valid sync.
+          }
+        },
         priorityWorkspaceId,
         concurrencyController,
         preemptOnInteraction: !isManualSync,
@@ -997,6 +1179,7 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
         cleanWorkspaceRevisions,
         onWorkspaceCleanSynced: (syncedWorkspaceId, manifestRevision) => {
           cleanWorkspaceRevisions.set(syncedWorkspaceId, manifestRevision);
+          persistCleanRevisions(connection.accountIdentifier);
           if ((dirtyWorkspaceEpochs.get(syncedWorkspaceId) ?? 0) === (capturedEpochs.get(syncedWorkspaceId) ?? 0)) {
             dirtyWorkspaceIds.delete(syncedWorkspaceId);
           }
@@ -1024,9 +1207,17 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
         onActivity: () => armWatchdog(),
         onProgress: (message, details) => {
           assertCurrent();
-          armWatchdog('sync-progress', message.startsWith('Uploading') ? 'uploading' : message.startsWith('Downloading') ? 'downloading' : 'sync-step');
+          armWatchdog('sync-progress', message.startsWith('Uploading') ? 'uploading' : message.startsWith('Downloading') ? 'downloading' : message.startsWith('Finalizing') ? 'finalizing' : 'sync-step');
           if (!isManualSync && isUserInteracting()) return;
-          const stage = message.startsWith('Uploading') ? 'uploading' : message.startsWith('Downloading') ? 'downloading' : message === 'Up to date' ? 'complete' : 'preparing';
+          const stage = message.startsWith('Uploading')
+            ? 'uploading'
+            : message.startsWith('Downloading')
+              ? 'downloading'
+              : message.startsWith('Finalizing')
+                ? 'finalizing'
+                : message === 'Up to date'
+                  ? 'complete'
+                  : 'preparing';
           const total = typeof details?.total === 'number' && details.total > 0 ? details.total : 1;
           const completed = typeof details?.completed === 'number' && details.completed >= 0
             ? Math.min(total, details.completed)
@@ -1185,7 +1376,7 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
           }));
         }
       }
-      }, { manual: isManualSync });
+      }, { manual: isManualSync, getEpoch: totalDirtyEpoch });
       return;
     }
 
@@ -1568,17 +1759,53 @@ export function flushDeferredAutoCloudSync(): void {
   if (!autoSyncTimer) return;
   const state = useCloudSyncStore.getState();
   if (!state.autoSync || !state.connectionByProvider.googledrive) return;
-  if (isDrawingRecentlyActive(AUTO_CLOUD_SYNC_DRAWING_IDLE_MS) || isUserInteracting()) return;
+  if (isDrawingRecentlyActive(AUTO_CLOUD_SYNC_DRAWING_IDLE_MS) || isUserInteracting()) {
+    scheduleAutoCloudSyncAfter(AUTO_CLOUD_SYNC_DRAWING_RETRY_MS);
+    return;
+  }
   clearTimeout(autoSyncTimer);
   autoSyncTimer = null;
   void state.triggerSync(undefined, { manual: false });
 }
 
-if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-  window.addEventListener('blur', () => flushDeferredAutoCloudSync());
+function triggerIdleBackgroundSyncIfReady(): void {
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+  const state = useCloudSyncStore.getState();
+  if (!state.autoSync || !state.connectionByProvider.googledrive || state.isSyncing || state.needsBrowserReauth) return;
+  if (!isOnline()) return;
+  const isElectron = typeof window !== 'undefined' && Boolean(window.panvas);
+  if (!isElectron && !hasBrowserGoogleToken()) {
+    setNeedsBrowserReauth();
+    return;
+  }
+  if (isDrawingRecentlyActive(AUTO_CLOUD_SYNC_DRAWING_IDLE_MS) || isUserInteracting()) return;
+  void state.triggerSync(undefined, { manual: false });
 }
-if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') flushDeferredAutoCloudSync();
-  });
+
+function setNeedsBrowserReauth(): void {
+  const state = useCloudSyncStore.getState();
+  if (!state.needsBrowserReauth && state.connectionByProvider.googledrive) {
+    useCloudSyncStore.setState({ needsBrowserReauth: true });
+    void preloadGis();
+  }
+}
+
+let backgroundAutoSyncListenersRegistered = false;
+if (!backgroundAutoSyncListenersRegistered) {
+  backgroundAutoSyncListenersRegistered = true;
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('blur', () => flushDeferredAutoCloudSync());
+    window.addEventListener('focus', () => triggerIdleBackgroundSyncIfReady());
+    window.addEventListener('pageshow', () => triggerIdleBackgroundSyncIfReady());
+  }
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') flushDeferredAutoCloudSync();
+      else if (document.visibilityState === 'visible') triggerIdleBackgroundSyncIfReady();
+    });
+  }
+  if (typeof setInterval === 'function') {
+    const periodicTimer = setInterval(() => triggerIdleBackgroundSyncIfReady(), PERIODIC_AUTO_SYNC_INTERVAL_MS);
+    (periodicTimer as { unref?: () => void }).unref?.();
+  }
 }

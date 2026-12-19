@@ -1,5 +1,6 @@
 import type { CSSProperties } from 'react';
 import type { NotebookCover } from '@/types/notebook';
+import { deriveSpinePaletteFromColor, isValidHexSpineColor } from '@/lib/coverSpineColor';
 import { resolveNotebookCover } from '@/lib/notebookCover';
 
 export {
@@ -44,13 +45,10 @@ export function getNotebookCoverAccent(cover: NotebookCover | undefined): string
 export function getNotebookSpineStyle(cover: NotebookCover | undefined) {
   const resolved = resolveNotebookCover(cover);
   if (resolved.kind === 'image') {
-    return {
-      background: '#24272B',
-      ink: '#F6F5F1',
-      accent: '#D4CFC4',
-      bandBg: 'rgba(255,255,255,0.18)',
-      pageEdgeTone: '#F4F0E7',
-    };
+    const spineColor = cover?.kind === 'image' && isValidHexSpineColor(cover.spineColor)
+      ? cover.spineColor
+      : '#24272B';
+    return deriveSpinePaletteFromColor(spineColor);
   }
   return {
     background: resolved.template.spineBg,

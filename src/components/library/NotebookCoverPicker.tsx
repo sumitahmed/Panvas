@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Check, ImagePlus, Lock } from 'lucide-react';
+import { Check, ImagePlus, Lock, RotateCcw } from 'lucide-react';
 import type { NotebookCover, NotebookCoverCategory } from '@/types/notebook';
 import { loadPanvasAiExtension, usePanvasAiState } from '@/ai/loader';
+import { extractDominantSpineColor, isValidHexSpineColor } from '@/lib/coverSpineColor';
 import { getProAccountExtension } from '@/lib/proExtensionRegistry';
 import {
   DEFAULT_NOTEBOOK_COVER,
@@ -21,9 +22,22 @@ interface NotebookCoverPickerProps {
   title?: string;
 }
 
+const SPINE_COLOR_PRESETS = [
+  '#24272B',
+  '#4A2514',
+  '#1B2A41',
+  '#2F4F3E',
+  '#4E2D4C',
+  '#7A331E',
+  '#8C7355',
+  '#D8D2C5',
+] as const;
+
 export function NotebookCoverPicker({ value, onChange, title = 'Notebook cover' }: NotebookCoverPickerProps) {
   const fileRef = useRef<HTMLInputElement>(null);
+  const autoExtractedUrlRef = useRef<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [isExtractingSpine, setIsExtractingSpine] = useState(false);
   const [lockedPreview, setLockedPreview] = useState<NotebookCoverTemplate | null>(null);
   const rev = useSyncExternalStore(subscribeCoverRegistry, getCoverRegistryRevision, getCoverRegistryRevision);
   const { ext, snapshot } = usePanvasAiState();
@@ -49,6 +63,30 @@ export function NotebookCoverPicker({ value, onChange, title = 'Notebook cover' 
   const spine = getNotebookSpineStyle(preview);
   const visible = useMemo(() => templates.filter(i => i.category === cat), [templates, cat]);
 
+  useEffect(() => {
+    if (value.kind !== 'image') {
+      autoExtractedUrlRef.current = null;
+      return;
+    }
+    if (isValidHexSpineColor(value.spineColor)) return;
+    if (autoExtractedUrlRef.current === value.dataUrl) return;
+    let cancelled = false;
+    autoExtractedUrlRef.current = value.dataUrl;
+    setIsExtractingSpine(true);
+    void extractDominantSpineColor(value.dataUrl).then(spineColor => {
+      if (cancelled) return;
+      setIsExtractingSpine(false);
+      onChange({
+        ...value,
+        spineColor,
+        spineColorMode: 'auto',
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [value, onChange]);
+
   const handleImage = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -59,10 +97,43 @@ export function NotebookCoverPicker({ value, onChange, title = 'Notebook cover' 
       const dataUrl = typeof reader.result === 'string' ? reader.result : '';
       if (!dataUrl || dataUrl.length > 4_800_000) { setError('Cover image must be under 3.5 MB.'); return; }
       setError(null); setLockedPreview(null);
-      onChange({ kind: 'image', dataUrl, position: '50% 50%' });
+      autoExtractedUrlRef.current = dataUrl;
+      setIsExtractingSpine(true);
+      void extractDominantSpineColor(dataUrl).then(spineColor => {
+        setIsExtractingSpine(false);
+        onChange({
+          kind: 'image',
+          dataUrl,
+          position: '50% 50%',
+          spineColor,
+          spineColorMode: 'auto',
+        });
+      });
     };
     reader.onerror = () => setError('Cover image could not be read.');
     reader.readAsDataURL(file);
+  };
+
+  const handleManualSpineColor = (hex: string) => {
+    if (value.kind !== 'image' || !isValidHexSpineColor(hex)) return;
+    onChange({
+      ...value,
+      spineColor: hex.toUpperCase(),
+      spineColorMode: 'manual',
+    });
+  };
+
+  const handleAutoSpineColor = () => {
+    if (value.kind !== 'image') return;
+    setIsExtractingSpine(true);
+    void extractDominantSpineColor(value.dataUrl).then(spineColor => {
+      setIsExtractingSpine(false);
+      onChange({
+        ...value,
+        spineColor,
+        spineColorMode: 'auto',
+      });
+    });
   };
 
   const handlePick = (tpl: NotebookCoverTemplate) => {
@@ -117,6 +188,71 @@ export function NotebookCoverPicker({ value, onChange, title = 'Notebook cover' 
           </div>
         </div>
       </div>
+
+      {value.kind === 'image' && (
+        <div
+          className="rounded-xl border border-panvas-border-subtle bg-panvas-bg-secondary/60 p-3"
+          role="group"
+          aria-label="Custom cover spine colour"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-xs font-medium tracking-tight text-panvas-text-primary">Spine Colour</p>
+              <p className="text-2xs text-panvas-text-secondary">
+                {isExtractingSpine
+                  ? 'Matching colour from cover image...'
+                  : value.spineColorMode === 'manual'
+                    ? 'Manual spine colour selected.'
+                    : 'Automatically matched from your cover image.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleAutoSpineColor}
+              disabled={isExtractingSpine}
+              className="inline-flex min-h-[30px] items-center gap-1 rounded-lg border border-panvas-border-default bg-panvas-bg-elevated px-2.5 py-1 text-2xs font-medium text-panvas-text-primary transition-colors duration-150 ease-out hover:bg-panvas-bg-hover active:scale-[0.97] disabled:opacity-50 focus-ring"
+            >
+              <RotateCcw size={11} aria-hidden="true" />
+              Auto from cover
+            </button>
+          </div>
+          <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+            {SPINE_COLOR_PRESETS.map(swatch => {
+              const active = spine.background.toUpperCase() === swatch.toUpperCase();
+              return (
+                <button
+                  key={swatch}
+                  type="button"
+                  aria-label={`Set spine colour ${swatch}`}
+                  aria-pressed={active}
+                  onClick={() => handleManualSpineColor(swatch)}
+                  className={`h-6 w-6 shrink-0 rounded-full border transition-transform duration-150 ease-out hover:scale-105 active:scale-[0.97] focus-ring ${
+                    active
+                      ? 'border-panvas-accent-violet ring-2 ring-panvas-accent-violet/40'
+                      : 'border-panvas-border-strong'
+                  }`}
+                  style={{ backgroundColor: swatch }}
+                />
+              );
+            })}
+            <label
+              className="relative inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-full border border-panvas-border-default bg-panvas-bg-elevated focus-within:ring-2 focus-within:ring-panvas-accent-violet/40"
+              title="Custom spine colour"
+            >
+              <input
+                type="color"
+                aria-label="Pick custom spine colour"
+                value={isValidHexSpineColor(spine.background) ? spine.background : '#24272B'}
+                onChange={event => handleManualSpineColor(event.target.value)}
+                className="h-10 w-10 shrink-0 cursor-pointer border-0 bg-transparent p-0"
+              />
+            </label>
+            <span className="ml-1 text-2xs font-mono text-panvas-text-tertiary">
+              {spine.background.toUpperCase()}
+            </span>
+          </div>
+        </div>
+      )}
 
       {lockedPreview && !hasPro && (
         <div className="panvas-studio-unlock-bar" role="status">

@@ -24,6 +24,7 @@ import {
 } from './engine/recallTape';
 import { WritingToolIcon } from './WritingToolIcons';
 import { FloatingImageControls } from './FloatingImageControls';
+import { FloatingInkSelectionToolbar } from './FloatingInkSelectionToolbar';
 import { DocumentationControls, DocumentationTabs, type DocumentationSection } from './DocumentationControls';
 import { runDocumentLayoutHistory } from './documentLayoutTransition';
 import { requestDocumentationLink } from './notebookLinkEditing';
@@ -593,6 +594,8 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
       }
       engine.tools.setMode('select');
     } else if (toolId === 'hand') {
+      engine.selection.clearSelection?.();
+      engine.selection.flushPendingSelectionRedraw?.();
       engine.tools.setMode('hand');
     } else if (toolId === 'text') {
       engine.tools.setMode('text');
@@ -1333,6 +1336,7 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
 
       {selectedLine && <FloatingLineControls engine={engine} shape={selectedLine} />}
       {selectedImage && <FloatingImageControls key={selectedImage.id} image={selectedImage} engine={engine} />}
+      {hasSelectedStrokes && <FloatingInkSelectionToolbar engine={engine} />}
 
       {showSelectionGuide && (
         <div

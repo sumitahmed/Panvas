@@ -2,13 +2,14 @@ import { TEMPLATE_REGISTRY } from '@/components/notebook/templates/TemplateRegis
 import { TemplatePreview } from '@/components/notebook/templates/TemplatePreview';
 import { createEmptyDrawingData, type PageTemplate } from '@/components/notebook/engine/drawingTypes';
 import { useNotebookSettingsStore } from '@/stores/notebookSettingsStore';
-import { toCustomTemplateId, useCustomTemplates } from '@/services/templates/customTemplateService';
+import { deleteCustomTemplate, toCustomTemplateId, useCustomTemplates } from '@/services/templates/customTemplateService';
 // ============================================
 // Panvas — Create Dialog
 // ============================================
 
 import React, { Suspense, lazy, useState, useRef, useEffect, useLayoutEffect } from 'react';
-import { X, FileText, Folder, Briefcase, BookOpen, ListTree, Plus } from 'lucide-react';
+import { X, FileText, Folder, Briefcase, BookOpen, ListTree, Plus, Trash2 } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import { useUIStore } from '@/stores/uiStore';
 import { useWorkspaceStore } from '@/stores/workspaceStore';
 import type { NotebookCover } from '@/types/notebook';
@@ -36,15 +37,46 @@ export function CreateDialog() {
     setDocumentFocusPageId,
     closeCreateDialog,
     showToast,
-  } = useUIStore();
+  } = useUIStore(useShallow(state => ({
+    isCreateDialogOpen: state.isCreateDialogOpen,
+    createDialogType: state.createDialogType,
+    createDialogParentId: state.createDialogParentId,
+    createDialogParentType: state.createDialogParentType,
+    createDialogLayoutMode: state.createDialogLayoutMode,
+    createDialogAfterPageId: state.createDialogAfterPageId,
+    setDocumentFocusPageId: state.setDocumentFocusPageId,
+    closeCreateDialog: state.closeCreateDialog,
+    showToast: state.showToast,
+  })));
 
-  const { createWorkspace, createFolder, createNotebook, createNotebookSection, createNotebookPage, createCanvas, setActiveCanvas, setActivePage, reorderPages } = useWorkspaceStore();
+  const {
+    createWorkspace,
+    createFolder,
+    createNotebook,
+    createNotebookSection,
+    createNotebookPage,
+    createCanvas,
+    setActiveCanvas,
+    setActivePage,
+    reorderPages,
+  } = useWorkspaceStore(useShallow(state => ({
+    createWorkspace: state.createWorkspace,
+    createFolder: state.createFolder,
+    createNotebook: state.createNotebook,
+    createNotebookSection: state.createNotebookSection,
+    createNotebookPage: state.createNotebookPage,
+    createCanvas: state.createCanvas,
+    setActiveCanvas: state.setActiveCanvas,
+    setActivePage: state.setActivePage,
+    reorderPages: state.reorderPages,
+  })));
   const [name, setName] = useState('');
   const [cover, setCover] = useState<NotebookCover>(DEFAULT_NOTEBOOK_COVER);
   const [template, setTemplate] = useState<PageTemplate>('Blank');
   const [layoutMode, setLayoutMode] = useState<'document' | 'freeform'>('document');
   const [pageSize, setPageSize] = useState<NewDocumentPageOptions['pageSize']>('A4');
   const [isCustomBuilderOpen, setIsCustomBuilderOpen] = useState(false);
+  const [confirmDeleteTemplateId, setConfirmDeleteTemplateId] = useState<string | null>(null);
   const customTemplates = useCustomTemplates();
   const [, navigate] = useLocation();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -56,9 +88,21 @@ export function CreateDialog() {
       setCover({ ...DEFAULT_NOTEBOOK_COVER });
       setLayoutMode(createDialogLayoutMode ?? 'document');
       setPageSize('A4');
+      setConfirmDeleteTemplateId(null);
       setTimeout(() => inputRef.current?.focus(), 50);
     }
   }, [isCreateDialogOpen, createDialogLayoutMode]);
+
+  const handleDeleteCustomTemplate = async (rawId: string, templateId: PageTemplate, templateName: string) => {
+    try {
+      await deleteCustomTemplate(rawId);
+      setConfirmDeleteTemplateId(null);
+      if (template === templateId) setTemplate('Blank');
+      showToast(`Deleted template "${templateName}".`, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not delete template.', 'error');
+    }
+  };
 
   // Handle Escape key to close dialog
   useEffect(() => {
@@ -213,12 +257,65 @@ export function CreateDialog() {
                   {[
                     ...customTemplates.map(r => ({ id: toCustomTemplateId(r.id) as PageTemplate, name: r.name, title: r.name, bg: r.paperColor, rec: r, props: { ...baseProps, paperColor: r.paperColor, ruleLineColor: r.ruleLineColor, margins: r.margins } })),
                     ...Object.values(TEMPLATE_REGISTRY).map(t => ({ id: t.id, name: t.name, title: t.description, bg: undefined, rec: undefined, props: baseProps })),
-                  ].map(item => (
-                    <button key={item.id} type="button" aria-pressed={template === item.id} onClick={() => setTemplate(item.id)} title={item.title} className={`panvas-tpl-strip-card focus-ring ${template === item.id ? 'panvas-tpl-strip-card--active' : 'hover:bg-panvas-bg-hover'}`}>
-                      <div className="panvas-cd-thumb" style={item.bg ? { backgroundColor: item.bg } : undefined}><TemplatePreview template={item.id} properties={item.props} backgroundColor={item.bg} customTemplate={item.rec} /></div>
-                      <span className="panvas-cd-cname">{item.name}</span>
-                    </button>
-                  ))}
+                  ].map(item => {
+                    const isCustom = Boolean(item.rec);
+                    const isConfirming = isCustom && confirmDeleteTemplateId === item.rec!.id;
+                    return (
+                      <div key={item.id} className="group relative flex-shrink-0">
+                        <button
+                          type="button"
+                          aria-pressed={template === item.id}
+                          onClick={() => setTemplate(item.id)}
+                          title={item.title}
+                          className={`panvas-tpl-strip-card focus-ring ${template === item.id ? 'panvas-tpl-strip-card--active' : 'hover:bg-panvas-bg-hover'}`}
+                        >
+                          <div className="panvas-cd-thumb" style={item.bg ? { backgroundColor: item.bg } : undefined}>
+                            <TemplatePreview template={item.id} properties={item.props} backgroundColor={item.bg} customTemplate={item.rec} />
+                          </div>
+                          <span className="panvas-cd-cname">{item.name}</span>
+                        </button>
+                        {isCustom && !isConfirming && (
+                          <button
+                            type="button"
+                            onClick={event => {
+                              event.stopPropagation();
+                              setConfirmDeleteTemplateId(item.rec!.id);
+                            }}
+                            aria-label={`Delete template ${item.name}`}
+                            title={`Delete template ${item.name}`}
+                            className="absolute right-1 top-1 flex h-6 w-6 items-center justify-center rounded-md border border-panvas-border-default bg-panvas-bg-elevated/95 text-panvas-text-secondary opacity-0 shadow-sm transition-[opacity,background-color,color,transform] duration-150 ease-out hover:border-panvas-accent-rose/40 hover:bg-panvas-accent-rose/10 hover:text-panvas-accent-rose focus:opacity-100 group-hover:opacity-100 active:scale-[0.97] max-sm:opacity-100 focus-ring"
+                          >
+                            <Trash2 size={11} aria-hidden="true" />
+                          </button>
+                        )}
+                        {isConfirming && (
+                          <div
+                            role="group"
+                            aria-label={`Confirm delete ${item.name}`}
+                            className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-1 rounded-lg border border-panvas-accent-rose/40 bg-panvas-bg-elevated/95 p-1.5 backdrop-blur-sm"
+                          >
+                            <span className="text-[10px] font-semibold text-panvas-text-primary">Delete?</span>
+                            <div className="flex w-full items-center justify-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteCustomTemplate(item.rec!.id, item.id, item.name)}
+                                className="min-h-[26px] rounded bg-panvas-accent-rose px-1.5 text-[10px] font-medium text-white transition-[opacity,transform] duration-150 ease-out hover:opacity-90 active:scale-[0.97] focus-ring"
+                              >
+                                Delete
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteTemplateId(null)}
+                                className="min-h-[26px] rounded border border-panvas-border-default bg-panvas-bg-secondary px-1.5 text-[10px] font-medium text-panvas-text-secondary transition-[background-color,color,transform] duration-150 ease-out hover:bg-panvas-bg-hover hover:text-panvas-text-primary active:scale-[0.97] focus-ring"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
                 <div aria-hidden="true" className="panvas-cd-fade" />
               </div>

@@ -35,26 +35,70 @@ export class InkSamples {
     const result = { added: 0, rebuild: false, coalesced: 0, duplicates: 0, stationaryUp: 0, rejectedOwner: 0, invalid: 0, insertedAt: Infinity, raw: [] as InkSample[] };
     if (!this.owns(event)) { result.rejectedOwner++; return result; }
     const history = event.getCoalescedEvents?.() ?? [];
-    result.coalesced = history.length;
-    const candidates = [...history, event].map(sample => ({
-      pointerId: sample.pointerId, pointerType: sample.pointerType,
-      clientX: sample.clientX, clientY: sample.clientY, pressure: sample.pressure,
-      timeStamp: sample.timeStamp, source: event.type,
-    })).sort((a, b) => a.timeStamp - b.timeStamp);
-    for (const sample of candidates) {
+    const historyLen = history.length;
+    result.coalesced = historyLen;
+
+    // Fast path: check if coalesced history + event are strictly increasing in timestamp order
+    // and strictly newer than the last accepted sample. Avoids array copy + sort + allocations.
+    let lastTs = this.samples.length > 0 ? this.samples[this.samples.length - 1].timeStamp : -Infinity;
+    let isStrictlyMonotonic = true;
+    for (let i = 0; i < historyLen; i += 1) {
+      const ts = history[i].timeStamp;
+      if (!(ts > lastTs)) {
+        isStrictlyMonotonic = false;
+        break;
+      }
+      lastTs = ts;
+    }
+    if (isStrictlyMonotonic && !(event.timeStamp > lastTs)) {
+      isStrictlyMonotonic = false;
+    }
+
+    const totalCandidates = historyLen + 1;
+    let sortedCandidates: InkDispatch[] | null = null;
+    if (!isStrictlyMonotonic) {
+      sortedCandidates = new Array<InkDispatch>(totalCandidates);
+      for (let i = 0; i < historyLen; i += 1) sortedCandidates[i] = history[i];
+      sortedCandidates[historyLen] = event;
+      sortedCandidates.sort((a, b) => a.timeStamp - b.timeStamp);
+    }
+
+    for (let i = 0; i < totalCandidates; i += 1) {
+      const src = sortedCandidates
+        ? sortedCandidates[i]
+        : (i < historyLen ? history[i] : event);
+      const sample: InkSample = {
+        pointerId: src.pointerId,
+        pointerType: src.pointerType,
+        clientX: src.clientX,
+        clientY: src.clientY,
+        pressure: src.pressure,
+        timeStamp: src.timeStamp,
+        source: event.type,
+      };
       result.raw.push(sample);
       if (!this.owns(sample)) { result.rejectedOwner++; continue; }
-      if (![sample.clientX, sample.clientY, sample.pressure, sample.timeStamp].every(Number.isFinite)
+      if (!Number.isFinite(sample.clientX)
+        || !Number.isFinite(sample.clientY)
+        || !Number.isFinite(sample.pressure)
+        || !Number.isFinite(sample.timeStamp)
         || sample.timeStamp < this.startedAt) { result.invalid++; continue; }
-      const key = `${sample.timeStamp}/${sample.clientX}/${sample.clientY}/${sample.pressure}`;
-      if (this.seen.has(key)) { result.duplicates++; continue; }
       const last = this.samples[this.samples.length - 1];
-      // Pointer-up's pressure release is not another mark when its endpoint is already present.
-      if (event.type === 'pointerup' && sample.timeStamp === event.timeStamp
-        && last && last.clientX === sample.clientX && last.clientY === sample.clientY) {
-        result.stationaryUp++; continue;
+      if (!isStrictlyMonotonic) {
+        const key = `${sample.timeStamp}/${sample.clientX}/${sample.clientY}/${sample.pressure}`;
+        if (this.seen.has(key)) { result.duplicates++; continue; }
+        if (event.type === 'pointerup' && sample.timeStamp === event.timeStamp
+          && last && last.clientX === sample.clientX && last.clientY === sample.clientY) {
+          result.stationaryUp++; continue;
+        }
+        this.seen.add(key);
+      } else {
+        if (event.type === 'pointerup' && sample.timeStamp === event.timeStamp
+          && last && last.clientX === sample.clientX && last.clientY === sample.clientY) {
+          result.stationaryUp++; continue;
+        }
+        this.seen.add(`${sample.timeStamp}/${sample.clientX}/${sample.clientY}/${sample.pressure}`);
       }
-      this.seen.add(key);
       if (!last || sample.timeStamp >= last.timeStamp) this.samples.push(sample);
       else {
         let low = 0, high = this.samples.length;

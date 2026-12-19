@@ -216,6 +216,12 @@ export class InputManager {
   private holdElapsedMs = 0;
   private holdMaxDriftCss = 0;
   private holdLastAttemptPointCount = -1;
+  private holdAttemptedForAnchor = false;
+  private liveArcLength = 0;
+  private liveMinX = Infinity;
+  private liveMaxX = -Infinity;
+  private liveMinY = Infinity;
+  private liveMaxY = -Infinity;
   private lastStraightLineDiag: ShapeRecognitionDiagnostic['straightLineResult'] = null;
   private lastRoughShapeDiag: ShapeRecognitionDiagnostic['roughShapeResult'] = null;
   private inkInputFilter = new InkInputFilter();
@@ -1367,6 +1373,12 @@ export class InputManager {
     this.holdElapsedMs = 0;
     this.holdMaxDriftCss = 0;
     this.holdLastAttemptPointCount = -1;
+    this.holdAttemptedForAnchor = false;
+    this.liveArcLength = 0;
+    this.liveMinX = Infinity;
+    this.liveMaxX = -Infinity;
+    this.liveMinY = Infinity;
+    this.liveMaxY = -Infinity;
     this.lastStraightLineDiag = null;
     this.lastRoughShapeDiag = null;
     this.inkInputFilter.reset();
@@ -1427,6 +1439,7 @@ export class InputManager {
     this.pendingHoldSnapPreview = null;
     this.holdSnapAnchor = null;
     this.holdLastAttemptPointCount = -1;
+    this.holdAttemptedForAnchor = false;
     const hadShapePreview = this.holdSnapState !== null;
     this.holdSnapState = null;
     if (clearPreview && hadShapePreview) {
@@ -1461,8 +1474,9 @@ export class InputManager {
 
   private onHoldSnapTimer(): void {
     this.holdSnapTimer = null;
-    if (!this.isDrawing || this.holdSnapState) return;
+    if (!this.isDrawing || this.holdSnapState || this.holdAttemptedForAnchor) return;
     if (this.strokePathLenCss < HOLD_SNAP_MIN_PATH_CSS_PX) return;
+    this.holdAttemptedForAnchor = true;
     this.holdTimerFired = true;
     const now = performance.now();
     this.holdElapsedMs = this.holdSnapAnchor
@@ -1858,26 +1872,22 @@ export class InputManager {
           // Pointer genuinely moved away from previous anchor: move anchor and reschedule a fresh hold timer.
           this.holdSnapAnchor = { clientX: e.clientX, clientY: e.clientY, sincePerfMs: now, maxDriftCss: 0 };
           this.holdLastAttemptPointCount = -1;
+          this.holdAttemptedForAnchor = false;
           this.scheduleHoldSnapTimer(HOLD_SNAP_DELAY_MS);
         } else {
-          // Within <= 14 CSS px of anchor: NEVER cancel/reset an active timer (handles both motionless mouse
-          // holds and noisy 240-500Hz stylus holds). If a prior timer tick already fired and failed, cleanly
-          // re-arm whenever new geometry arrives so a subsequent motionless hold can never lock out.
+          // Within <= 14 CSS px of anchor: NEVER cancel/reset an active timer, and never run
+          // recognition synchronously on pointermove. If a previous hold attempt failed and
+          // new points were added before stopping, re-arm a single full-delay async timer.
           if (distFromAnchor > anchor.maxDriftCss) anchor.maxDriftCss = distFromAnchor;
           if (anchor.maxDriftCss > this.holdMaxDriftCss) this.holdMaxDriftCss = anchor.maxDriftCss;
-
-          if (this.holdSnapTimer === null) {
-            if (this.inkRawPoints.length > this.holdLastAttemptPointCount) {
-              this.scheduleHoldSnapTimer(HOLD_SNAP_RETRY_MS);
-            }
-          } else if (now - anchor.sincePerfMs >= HOLD_SNAP_DELAY_MS + 40) {
-            // Backstop if high-rate input events delayed macrotask delivery past HOLD_SNAP_DELAY_MS.
-            clearTimeout(this.holdSnapTimer);
-            this.onHoldSnapTimer();
-            if (this.holdSnapState) {
-              this.traceInkTiming('pointerHandlerMs', startedAt);
-              return;
-            }
+          if (
+            this.holdAttemptedForAnchor
+            && this.holdSnapTimer === null
+            && this.holdLastAttemptPointCount >= 0
+            && this.inkRawPoints.length > this.holdLastAttemptPointCount
+          ) {
+            this.holdAttemptedForAnchor = false;
+            this.scheduleHoldSnapTimer(HOLD_SNAP_DELAY_MS);
           }
 
           // Avoid bloating a pressure-spike ink blotch at the tip while the stylus dwells stationary waiting to snap.
@@ -2054,7 +2064,15 @@ export class InputManager {
       if (e.type === 'pointerup' && sample.timeStamp === e.timeStamp && sample.pressure === 0
         && this.inkRawPoints.length) raw.pressure = this.inkRawPoints[this.inkRawPoints.length - 1].pressure;
       raw.t = sample.timeStamp - stream.startedAt;
+      const prevRaw = this.inkRawPoints.length > 0 ? this.inkRawPoints[this.inkRawPoints.length - 1] : null;
       this.inkRawPoints.push(raw);
+      if (prevRaw) {
+        this.liveArcLength += Math.hypot(raw.x - prevRaw.x, raw.y - prevRaw.y);
+      }
+      if (raw.x < this.liveMinX) this.liveMinX = raw.x;
+      if (raw.x > this.liveMaxX) this.liveMaxX = raw.x;
+      if (raw.y < this.liveMinY) this.liveMinY = raw.y;
+      if (raw.y > this.liveMaxY) this.liveMaxY = raw.y;
       // Ruler projection owns its edge and entry/exit joins. Restart freehand
       // filtering at the join so interpolation cannot bow across the ruler.
       const constrained = rulerSnap.isSnapped || this.inkRulerSnapped;

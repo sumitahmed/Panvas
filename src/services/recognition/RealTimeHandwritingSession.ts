@@ -276,7 +276,10 @@ export class RealTimeHandwritingSession {
       this.sealPending();
     }
     if (physicalPoints) this.physicalPoints.set(snapshot.id, physicalPoints.map(point => ({ ...point })));
-    this.pending = uniqueOrderedStrokes([...this.pending, snapshot]);
+    // `this.pending` entries are already cloned snapshots; clone only the incoming stroke once.
+    if (!this.pending.some(existing => existing.id === snapshot.id)) {
+      this.pending.push(snapshot);
+    }
     this.schedule();
     this.drainSealedBatches();
   }

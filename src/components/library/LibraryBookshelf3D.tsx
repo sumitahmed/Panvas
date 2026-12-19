@@ -3,7 +3,7 @@ import { ArrowLeft, ArrowRight, FileEdit, FileText, FolderTree, LayoutDashboard,
 import type { LibraryFile } from './libraryModel';
 import { getNotebookSpineStyle } from './notebookCovers';
 import { NotebookCoverThumbnail } from './NotebookCoverThumbnail';
-import { observeOnce } from './FilePreviewCards';
+import { isDraggableLibraryFileType, observeOnce, setLibraryDragData } from './FilePreviewCards';
 import { usePdfCoverThumbnail } from '@/services/pdf/pdfCoverThumbnail';
 import '../../styles/bookshelf.css';
 
@@ -120,10 +120,14 @@ function ShelfBook({ file, index, focusedIndex, rowHasFocus, onFocus, onOpen, on
   const bandBg = sp ? sp.bandBg : file.type === 'pdf' || file.type === 'presentation' || file.type === 'document' ? 'rgb(var(--accent-blue) / 0.22)' : 'rgb(var(--border-strong) / 0.32)';
   const part = !rowHasFocus || isFocused ? '' : index < focusedIndex ? 'panvas-shelf-book--part-left' : 'panvas-shelf-book--part-right';
 
+  const canDrag = isDraggableLibraryFileType(file.type);
+
   return (
     <button
       ref={ref}
       type="button"
+      draggable={canDrag}
+      onDragStart={canDrag ? event => setLibraryDragData(event, file) : undefined}
       data-shelf-book-id={file.id}
       aria-pressed={isFocused}
       aria-label={`${file.title} (${file.type})`}

@@ -80,7 +80,8 @@ import { resolveDocumentToolCursor } from './documentToolCursor';
 import { DocumentToolCursorOverlay } from './DocumentToolCursorOverlay';
 import { saveNotebookPosition, getNotebookPosition } from '@/lib/readingPosition';
 import { isEventOrSelectionInsideAi, registerActiveSurface } from '@/ai/activeSurfaceRegistry';
-import { compositeContainerCanvasesToJpeg, truncateSurfaceText } from '@/ai/surfaceSnapshot';
+import { truncateSurfaceText } from '@/ai/surfaceSnapshot';
+import { compositeContainerCanvasesToJpegAsync } from '@/lib/surfaceSnapshotAsync';
 import { copyNotebookVisualAsPng, matchesLastCopiedPng } from '@/services/notebook/notebookPageSnapshot';
 
 function extractTipTapJsonText(node: unknown): string {
@@ -586,6 +587,8 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
 
   useEffect(() => {
     if (workspaceViewMode !== 'edit') {
+      notebookEngine.selection.clearSelection?.();
+      notebookEngine.selection.flushPendingSelectionRedraw?.();
       notebookEngine.tools.setMode('hand');
       setActiveEditor(null);
     }
@@ -1575,13 +1578,12 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
     captureSnapshot: async (options) => {
       const meta = activeSurfaceMetaRef.current;
       if (!meta.pageId) return null;
-      const drawingData = notebookEngine.getDrawingData();
-      const objects = drawingData.objects ?? [];
+      const summaryData = notebookEngine.getDrawingSummary();
       const parts: string[] = [
         `[Notebook: ${meta.notebookTitle || 'Untitled'} · Section: ${meta.sectionTitle || 'Default'} · Page: ${meta.title || 'Untitled'}${meta.pageNumber && meta.totalPages ? ` (${meta.pageNumber}/${meta.totalPages})` : ''}]`,
       ];
 
-      const templateFields = drawingData.properties?.templateFields;
+      const templateFields = summaryData.templateFields;
       if (templateFields) {
         const fieldLines = Object.entries(templateFields)
           .map(([key, raw]) => {
@@ -1592,7 +1594,7 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
         if (fieldLines.length > 0) parts.push(`[Template fields]\n${fieldLines.join('\n')}`);
       }
 
-      const textObjs = objects.filter((o): o is TextObject => o.type === 'text');
+      const textObjs = summaryData.texts;
       const extractedTextBlocks: string[] = [];
       for (const obj of textObjs) {
         if (isLegacyStickyPlaceholderContent(obj.content)) continue;
@@ -1611,26 +1613,24 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
         }
       }
 
-      if (drawingData.audioNotes && drawingData.audioNotes.length > 0) {
-        parts.push(`[Audio notes: ${drawingData.audioNotes.map(n => n.title || n.fileName).join(', ')}]`);
+      if (summaryData.audioNotes.length > 0) {
+        parts.push(`[Audio notes: ${summaryData.audioNotes.map(n => n.title || n.fileName).join(', ')}]`);
       }
 
-      const strokeCount = drawingData.version === 1 ? (drawingData.strokes?.length ?? 0) : objects.filter(o => o.type === 'stroke').length;
-      const shapeCount = drawingData.version === 1 ? (drawingData.shapes?.length ?? 0) : objects.filter(o => o.type === 'shape').length;
-      const imageCount = objects.filter(o => o.type === 'image').length;
+      const { strokeCount, shapeCount, imageCount } = summaryData;
       const summaryParts = ['Notebook page'];
       if (strokeCount > 0) summaryParts.push(`${strokeCount} stroke${strokeCount === 1 ? '' : 's'}`);
       if (shapeCount > 0) summaryParts.push(`${shapeCount} shape${shapeCount === 1 ? '' : 's'}`);
       if (imageCount > 0) summaryParts.push(`${imageCount} image${imageCount === 1 ? '' : 's'}`);
       if (textObjs.length > 0) summaryParts.push(`${textObjs.length} text block${textObjs.length === 1 ? '' : 's'}`);
 
-      let imageSnapshot: ReturnType<typeof compositeContainerCanvasesToJpeg> = null;
+      let imageSnapshot: Awaited<ReturnType<typeof compositeContainerCanvasesToJpegAsync>> = null;
       if (options?.includeImage !== false) {
         const escapedId = meta.pageId.replace(/"/g, '\\"');
         const pageEl = containerRef.current?.querySelector(`[id="page-${escapedId}"]`)
           ?? containerRef.current?.querySelector(`[data-page-id="${escapedId}"]`);
         if (pageEl instanceof HTMLElement) {
-          imageSnapshot = compositeContainerCanvasesToJpeg(pageEl, {
+          imageSnapshot = await compositeContainerCanvasesToJpegAsync(pageEl, {
             maxEdgePx: options?.maxImageEdgePx ?? 1536,
           });
         }

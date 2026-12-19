@@ -6,7 +6,7 @@ import type { ScannedSyncEntity } from '../engine.ts';
 import { CloudOperationError, presentCloudError, sanitizeCloudDiagnostic, type CloudErrorCode } from '../errors.ts';
 import { semanticSystemBootstrapBytes } from '../payloadSource.ts';
 import { parsePdfAnnotationStorageId } from '../../../lib/pdfAnnotationStorage.ts';
-import type { SafeCloudDiagnostic, SyncEntityKind } from '../types.ts';
+import type { CloudSyncRollbackSnapshotReason, DeviceSyncMode, SafeCloudDiagnostic, SyncEntityKind } from '../types.ts';
 import type { SyncV2BaselineRecord, SyncV2BaselineStore, SyncV2Catalog, SyncV2ConflictResolution, SyncV2ConflictStore, SyncV2LocalAdapter, SyncV2LocalSource, SyncV2Manifest, SyncV2Profile, SyncV2Provider, SyncV2Record, SyncV2WorkspaceClassification, SyncV2WorkspaceOutcome } from './types.ts';
 import type { LegacyMigrationResult } from './legacyMigration.ts';
 import { ExactPayloadHashCache } from './exactPayloadHashCache.ts';
@@ -40,10 +40,12 @@ function providerForCycle(
   releaseObjects(): void;
   prepareObjects(hashes: readonly string[]): Promise<Map<string, number>>;
   getKnownObjectSize(hash: string): number | undefined;
+  hasVerifiedObject(hash: string): boolean;
   readonly supportsBatchMetadata: boolean;
 } {
   const metadata = new Map<string, Promise<{ size: number } | null>>();
   const knownSizes = new Map<string, number>();
+  const verifiedHashes = new Set<string>();
   const objects = new Map<string, Promise<Uint8Array>>();
   const touch = () => { onActivity?.(); };
   const shouldAbortNow = (): boolean => Boolean(
@@ -79,10 +81,10 @@ function providerForCycle(
     if (!pending) {
       await gate();
       pending = raceAbort(provider.getObjectMetadata(hash)).then(value => {
-        if (!value) { metadata.delete(hash); knownSizes.delete(hash); }
-        else knownSizes.set(hash, value.size);
+        if (!value) { metadata.delete(hash); knownSizes.delete(hash); verifiedHashes.delete(hash); }
+        else { knownSizes.set(hash, value.size); verifiedHashes.add(hash); }
         return value;
-      }, error => { metadata.delete(hash); throw error; });
+      }, error => { metadata.delete(hash); verifiedHashes.delete(hash); throw error; });
       metadata.set(hash, pending);
     }
     return pending;
@@ -96,11 +98,13 @@ function providerForCycle(
       for (const value of await raceAbort(provider.getObjectMetadataBatch([...new Set(hashes)]))) {
         metadata.set(value.hash, Promise.resolve({ size: value.size }));
         knownSizes.set(value.hash, value.size);
+        verifiedHashes.add(value.hash);
         found.set(value.hash, value.size);
       }
       return found;
     },
     getKnownObjectSize: hash => knownSizes.get(hash),
+    hasVerifiedObject: hash => verifiedHashes.has(hash),
     releaseObjects: () => objects.clear(),
     readProfile: async () => { await gate(); return raceAbort(provider.readProfile()); },
     writeProfile: async (value, etag) => { await gate(); return raceAbort(provider.writeProfile(value, etag)); },
@@ -123,7 +127,7 @@ function providerForCycle(
       return pending;
     },
     async putObjectIfAbsent(hash, bytes, options) {
-      metadata.delete(hash); objects.delete(hash);
+      metadata.delete(hash); objects.delete(hash); verifiedHashes.delete(hash);
       await gate();
       try {
         return await raceAbort(provider.putObjectIfAbsent(hash, bytes, options));
@@ -399,7 +403,15 @@ export async function runCloudSyncV2(input: {
   onActivity?: () => void;
   preemptOnInteraction?: boolean;
   signal?: AbortSignal;
+  deviceMode?: DeviceSyncMode;
+  onBeforeOverwriteLocal?: (info: {
+    reason: CloudSyncRollbackSnapshotReason;
+    workspaceId: string;
+    deviceMode: DeviceSyncMode;
+    affectedCount: number;
+  }) => Promise<void>;
 }): Promise<SyncV2Result> {
+  const deviceMode: DeviceSyncMode = input.deviceMode ?? 'two-way';
   let inCommitPhase = false;
   const canPreempt = () => Boolean(input.preemptOnInteraction && !inCommitPhase);
   const slicer = input.slicer ?? createSyncTimeSlicer({
@@ -446,6 +458,10 @@ export async function runCloudSyncV2(input: {
   let currentEntity: { kind: SyncEntityKind; id: string } | undefined;
   let currentStage = 'profile-read';
   let cycleEnded = false;
+  let catalogChanged = false;
+  let catalogWriteAttempted = false;
+  let flushCatalogOnce: (() => Promise<void>) | null = null;
+  let flushCatalogAndBaselinesOnAbort: (() => Promise<void>) | null = null;
   try {
     assertCurrent();
     input.source.beginCycle?.();
@@ -506,7 +522,7 @@ export async function runCloudSyncV2(input: {
       }
       return left < right ? -1 : left > right ? 1 : 0;
     });
-    traceSyncStage(traceRunId, 'workspaces-enumerated', { workspaceCount: workspaceIds.length, localCount: localIds.length, remoteCount: remoteIds.length });
+    traceSyncStage(traceRunId, 'workspaces-enumerated', { workspaceCount: workspaceIds.length, localCount: localIds.length, remoteCount: remoteIds.length, deviceMode });
     if (sameAccountProfileReplacement) {
       // The remote profile is the canonical sync space for this verified
       // Google account. Existing baselines belong to the old local profile;
@@ -520,11 +536,47 @@ export async function runCloudSyncV2(input: {
     const nextCatalog = new Map(catalog.workspaces.map(item => [item.workspaceId, item]));
     const unpushedLocalTombstoneWorkspaceIds = new Set<string>();
     const tombstonedRemoteWorkspaceIds = new Set<string>();
-    let catalogChanged = !catalogRead.value;
+    catalogChanged = !catalogRead.value;
     let catalogEtag = catalogRead.etag;
     let currentCatalogRevision = catalog.revision;
+    catalogWriteAttempted = false;
     let profileSavedLocally = Boolean(localProfile?.profileId === profile.profileId);
     const copiedWorkspaces = new Map<string, ScannedSyncEntity[]>();
+    let totalPlannedChanges = 0;
+    let completedChanges = 0;
+    flushCatalogOnce = async () => {
+      if (!catalogChanged || catalogWriteAttempted) return;
+      catalogWriteAttempted = true;
+      currentCatalogRevision += 1;
+      const written = await input.provider.writeCatalog(
+        {
+          ...catalog,
+          revision: currentCatalogRevision,
+          workspaces: [...nextCatalog.values()].sort((a, b) => a.workspaceId.localeCompare(b.workspaceId)),
+        },
+        catalogEtag,
+      );
+      catalogEtag = written.etag;
+      catalogChanged = false;
+    };
+    flushCatalogAndBaselinesOnAbort = async () => {
+      await flushCatalogOnce!();
+      if (!profileSavedLocally) {
+        await input.baselines.saveProfile({ profileId: profile.profileId, accountIdentifier: input.accountIdentifier });
+        profileSavedLocally = true;
+      }
+      for (const [wsId, records] of stagedBaselines) {
+        await input.baselines.saveWorkspace(wsId, records);
+      }
+    };
+    const emitChangeProgress = (rateSuffix = '', bytesTransferred?: number, bytesPerSec?: number) => {
+      if (totalPlannedChanges <= 0) return;
+      const shownDone = Math.min(completedChanges, totalPlannedChanges);
+      input.onProgress?.(
+        `Syncing ${shownDone} / ${totalPlannedChanges} changes${rateSuffix}…`,
+        { completed: shownDone, total: totalPlannedChanges, bytesTransferred, bytesPerSec },
+      );
+    };
 
     for (let workspaceIndex = 0; workspaceIndex < workspaceIds.length; workspaceIndex += 1) {
       const workspaceId = workspaceIds[workspaceIndex];
@@ -550,7 +602,6 @@ export async function runCloudSyncV2(input: {
         traceSyncStage(traceRunId, 'workspace-clean-skip', { workspace: anonymizeWorkspaceId(workspaceId), manifestRevision: cleanRevision });
         continue;
       }
-      input.onProgress?.(`Syncing workspace ${workspaceIndex + 1} of ${workspaceIds.length}…`);
       await slicer.checkpoint();
       const loadSnapshot = () => (
         copiedWorkspaces.has(workspaceId)
@@ -559,18 +610,10 @@ export async function runCloudSyncV2(input: {
             ? input.source.scanWorkspaceSnapshot(workspaceId, { slicer })
             : input.source.scanWorkspace(workspaceId, { slicer }).then(owned => ({ owned, all: null }))
       );
-      let manifestRead;
-      let snapshot;
-      if (input.manual === false) {
-        manifestRead = await input.provider.readManifest(workspaceId);
-        await slicer.checkpoint();
-        snapshot = await loadSnapshot();
-      } else {
-        [manifestRead, snapshot] = await Promise.all([
-          input.provider.readManifest(workspaceId),
-          loadSnapshot(),
-        ]);
-      }
+      const [manifestRead, snapshot] = await Promise.all([
+        input.provider.readManifest(workspaceId),
+        loadSnapshot(),
+      ]);
       const initialScanned = snapshot.owned;
       // A returning browser may contain rows stamped by an older local auth
       // identity (or no identity at all). Once the Drive profile is verified,
@@ -684,8 +727,9 @@ export async function runCloudSyncV2(input: {
           if ([...remoteByKey.values()].some(record => record.kind !== 'workspace' && !record.tombstone)) rootProblem = 'remote-workspace-root-deleted-with-live-children';
         } else {
           try {
-            const rootWasMissing = !(await input.provider.getObjectMetadata(remoteRoot.hash!));
-            const bytes = await readRemoteObjectWithExactReplica(input.provider, remoteRoot.hash!, { workspaceId, entityKind: 'workspace', entityId: workspaceId }, localByKey.get(`workspace:${workspaceId}`));
+            const localRoot = localByKey.get(`workspace:${workspaceId}`);
+            const rootWasMissing = !cycleProvider.hasVerifiedObject(remoteRoot.hash!) && !(await input.provider.getObjectMetadata(remoteRoot.hash!));
+            const bytes = await readRemoteObjectWithExactReplica(input.provider, remoteRoot.hash!, { workspaceId, entityKind: 'workspace', entityId: workspaceId }, localRoot);
             if (rootWasMissing) result.uploaded += 1;
             if (await hashCache.hash(`remote-root:${remoteRoot.hash}`, bytes) !== remoteRoot.hash) rootProblem = 'remote-workspace-root-integrity-failed';
             else {
@@ -714,6 +758,7 @@ export async function runCloudSyncV2(input: {
         currentStage = 'missing-object-repair';
         await mapBounded(manifest.records.filter(record => !record.tombstone), async remote => {
           assertCurrent();
+          if (cycleProvider.hasVerifiedObject(remote.hash!)) return;
           if (await input.provider.getObjectMetadata(remote.hash!)) return;
           currentEntity = remote;
           const local = localByKey.get(keyOf(remote));
@@ -803,6 +848,7 @@ export async function runCloudSyncV2(input: {
       const downloads: Array<{ record: SyncV2Record; bytes: Uint8Array }> = [];
       const preservedDuringAdoption = new Set<string>();
       const uploads: Array<{ record: SyncV2Record; bytes: Uint8Array | null }> = [];
+      let remoteDivergentSkippedInUploadOnly = 0;
       const nextRecords = new Map(remoteByKey);
       const nextBaselines = new Map<string, SyncV2BaselineRecord>();
 
@@ -904,25 +950,20 @@ export async function runCloudSyncV2(input: {
       } else {
 
       const downloadTracker = new TransferThroughputTracker();
-      const plannedDownloadCount = keys.reduce((count, key) => {
+      const plannedDownloadCount = deviceMode === 'upload-only' ? 0 : keys.reduce((count, key) => {
         const local = localByKey.get(key);
         const remote = remoteByKey.get(key);
         if (!remote || remote.tombstone) return count;
         if (!local || (!local.entity.tombstone && local.hash !== remote.hash)) return count + 1;
         return count;
       }, 0);
-      let completedDownloads = 0;
+      totalPlannedChanges += plannedDownloadCount;
       const noteDownload = (bytesLength: number) => {
-        completedDownloads += 1;
+        completedChanges += 1;
         downloadTracker.addBytes(bytesLength);
-        if (plannedDownloadCount > 0) {
-          const rate = formatTransferRate(downloadTracker.bytesPerSecond());
-          const suffix = rate ? ` · ${rate}` : '';
-          input.onProgress?.(
-            `Downloading changes (${Math.min(completedDownloads, plannedDownloadCount)} / ${plannedDownloadCount}${suffix})…`,
-            { completed: Math.min(completedDownloads, plannedDownloadCount), total: plannedDownloadCount, bytesTransferred: downloadTracker.totalBytes, bytesPerSec: downloadTracker.bytesPerSecond() },
-          );
-        }
+        const rate = formatTransferRate(downloadTracker.bytesPerSecond());
+        const suffix = rate ? ` · ${rate}` : '';
+        emitChangeProgress(suffix, downloadTracker.totalBytes, downloadTracker.bytesPerSecond());
       };
 
       await runDualLaneAdaptive(keys, {
@@ -946,7 +987,11 @@ export async function runCloudSyncV2(input: {
 
         if (local && !remote) {
           if (local.entity.tombstone) return;
-          if (manifest && initialAdoption && !repairedWorkspaceRoot && !local.bootstrapIdentityHash) {
+          if (deviceMode === 'download-only') {
+            // Download-only devices never push local-only changes upstream.
+            return;
+          }
+          if (manifest && initialAdoption && !repairedWorkspaceRoot && !local.bootstrapIdentityHash && deviceMode !== 'upload-only') {
             result.conflicts.push({ workspaceId, kind: local.entity.entityType, id: local.entity.entityId });
             return;
           }
@@ -957,7 +1002,7 @@ export async function runCloudSyncV2(input: {
           // rows. Do not let the broader recovery scan turn those into false
           // conflicts on an established workspace. Foreign rows remain gated.
           const provenNewLocalRecord = !initialAdoption && currentOwnedKeys.has(key);
-          if (!trustedRecoveryRoot && !provenNewLocalRecord && (local.entity.ownership === 'unowned-recovery' || local.entity.ownership === 'foreign-recovery')) {
+          if (deviceMode !== 'upload-only' && !trustedRecoveryRoot && !provenNewLocalRecord && (local.entity.ownership === 'unowned-recovery' || local.entity.ownership === 'foreign-recovery')) {
             // A stale-owned row that is absent from the verified cloud
             // manifest must never be uploaded merely because recovery made it
             // visible. Its ancestry is not proven, so keep the local row and
@@ -976,7 +1021,14 @@ export async function runCloudSyncV2(input: {
           return;
         }
         if (!local && remote) {
-          if (remote.tombstone) { nextBaselines.set(key, baselineFor(remote, null, manifest!.revision)); return; }
+          if (remote.tombstone) {
+            if (deviceMode !== 'upload-only') nextBaselines.set(key, baselineFor(remote, null, manifest!.revision));
+            return;
+          }
+          if (deviceMode === 'upload-only') {
+            remoteDivergentSkippedInUploadOnly += 1;
+            return;
+          }
           const bytes = await readRemoteObjectWithExactReplica(input.provider, remote.hash!, { workspaceId, entityKind: remote.kind, entityId: remote.id }, local);
           if (await sha256Bytes(bytes) !== remote.hash) throw v2Failure('object-download', 'object-integrity-failed', 'download', remote.kind);
           downloads.push({ record: remote, bytes });
@@ -989,7 +1041,7 @@ export async function runCloudSyncV2(input: {
           && (local.entity.ownership === 'unowned-recovery' || local.entity.ownership === 'foreign-recovery');
         const localMatchesRemote = local.entity.tombstone === remote.tombstone && (remote.tombstone || local.hash === remote.hash);
         if (localMatchesRemote) {
-          if (needsBrowserOwnershipRepair) {
+          if (needsBrowserOwnershipRepair && deviceMode !== 'upload-only') {
             const verifiedBytes = await resolveEntityBytes(local.entity, slicer)
               ?? await readRemoteObjectWithExactReplica(input.provider, remote.hash!, { workspaceId, entityKind: remote.kind, entityId: remote.id }, local);
             downloads.push({ record: remote, bytes: verifiedBytes });
@@ -1008,13 +1060,48 @@ export async function runCloudSyncV2(input: {
           if (await sha256Bytes(bytes) !== remote.hash) throw v2Failure('object-download', 'object-integrity-failed', 'download', remote.kind);
           const localContent = await contentIdentity(remote.kind, localBytesForDiff, slicer);
           if (localContent !== null && localContent === await contentIdentity(remote.kind, bytes, slicer)) {
-            if (needsBrowserOwnershipRepair) {
+            if (needsBrowserOwnershipRepair && deviceMode !== 'upload-only') {
               downloads.push({ record: remote, bytes });
               return;
             }
             nextBaselines.set(key, baselineFor(remote, local.hash, manifest!.revision));
             return;
           }
+        }
+
+        // Download-only mode cleanly pulls remote over divergent local records
+        // without surfacing conflict popups; a pre-overwrite rollback snapshot
+        // is captured right before applyWorkspace.
+        if (deviceMode === 'download-only') {
+          if (remote.tombstone) {
+            downloads.push({ record: remote, bytes: new Uint8Array() });
+          } else {
+            const bytes = await readRemoteObjectWithExactReplica(input.provider, remote.hash!, { workspaceId, entityKind: remote.kind, entityId: remote.id }, local);
+            if (await sha256Bytes(bytes) !== remote.hash) throw v2Failure('object-download', 'object-integrity-failed', 'download', remote.kind);
+            downloads.push({ record: remote, bytes });
+            noteDownload(bytes.byteLength);
+          }
+          return;
+        }
+
+        // Upload-only mode never overwrites local records from routine remote
+        // downloads. If remote differs from baseline, record that so a rollback
+        // snapshot is saved before pushing local changes upstream.
+        if (deviceMode === 'upload-only') {
+          const remoteMatchesBaseUploadOnly = Boolean(base) && remote.tombstone === base!.tombstone && (remote.tombstone || remote.hash === base!.baseHash);
+          const localMatchesBaseUploadOnly = Boolean(base) && local.entity.tombstone === base!.tombstone && (local.entity.tombstone || local.hash === base!.localHash || local.hash === base!.baseHash);
+          if (!remoteMatchesBaseUploadOnly) {
+            remoteDivergentSkippedInUploadOnly += 1;
+          }
+          if (localMatchesBaseUploadOnly && !remoteMatchesBaseUploadOnly) {
+            // Remote moved ahead while this device didn't edit locally: skip overwriting local.
+            return;
+          }
+          if (!local.entity.tombstone && !localBytesForDiff) {
+            throw v2Failure('local-scan', 'local-payload-unavailable', 'load-local', local.entity.entityType);
+          }
+          uploads.push({ record: { kind: local.entity.entityType, id: local.entity.entityId, parentId: local.entity.parentId, hash: local.hash, baseHash: remote.hash ?? base?.baseHash ?? null, tombstone: local.entity.tombstone, ...(local.entity.entityType === 'asset' && !local.entity.tombstone ? { encoding: 'asset-envelope-v1' as const } : {}) }, bytes: localBytesForDiff });
+          return;
         }
 
         // A prior interrupted/rejected sync can leave a browser with content
@@ -1120,14 +1207,18 @@ export async function runCloudSyncV2(input: {
         continue;
       }
       const liveUploads = uploads.filter(upload => !upload.record.tombstone && upload.record.hash);
-      input.onProgress?.(
-        liveUploads.length
-          ? `Uploading changes (0 / ${liveUploads.length})…`
-          : downloads.length
-            ? `Downloading changes (${downloads.length})…`
-            : `Syncing workspace ${workspaceIndex + 1} of ${workspaceIds.length}…`,
-        liveUploads.length ? { completed: 0, total: liveUploads.length } : undefined,
-      );
+      if (deviceMode === 'upload-only' && uploads.length > 0 && remoteDivergentSkippedInUploadOnly > 0 && input.onBeforeOverwriteLocal) {
+        await input.onBeforeOverwriteLocal({
+          reason: 'upload-only-push',
+          workspaceId,
+          deviceMode,
+          affectedCount: remoteDivergentSkippedInUploadOnly,
+        });
+      }
+      if (liveUploads.length > 0) {
+        totalPlannedChanges += liveUploads.length;
+        emitChangeProgress();
+      }
       // Dependency order is part of the remote commit invariant.  A lexical
       // key order can place a notebook/asset before its workspace root, so
       // always stage roots before descendants and keep deterministic ordering
@@ -1148,7 +1239,6 @@ export async function runCloudSyncV2(input: {
         ? await cycleProvider.prepareObjects(liveUploads.map(upload => upload.record.hash!))
         : new Map<string, number>();
       const uploadTracker = new TransferThroughputTracker();
-      let uploadsCompleted = 0;
       const uploadOne = async (upload: typeof uploads[number]) => {
         currentEntity = upload.record;
         currentStage = 'object-upload';
@@ -1170,13 +1260,10 @@ export async function runCloudSyncV2(input: {
             upload.bytes = null;
             uploadTracker.addBytes(byteLen);
           }
-          uploadsCompleted += 1;
+          completedChanges += 1;
           const rate = formatTransferRate(uploadTracker.bytesPerSecond());
           const suffix = rate ? ` · ${rate}` : '';
-          input.onProgress?.(
-            `Uploading changes (${uploadsCompleted} / ${liveUploads.length}${suffix})…`,
-            { completed: uploadsCompleted, total: liveUploads.length, bytesTransferred: uploadTracker.totalBytes, bytesPerSec: uploadTracker.bytesPerSecond() },
-          );
+          emitChangeProgress(suffix, uploadTracker.totalBytes, uploadTracker.bytesPerSecond());
         }
       };
 
@@ -1220,7 +1307,7 @@ export async function runCloudSyncV2(input: {
         downloads.unshift({ record: uploadedRoot.record, bytes: repairedWorkspaceRoot.bytes });
       }
 
-      const manifestChanged = repairedMissingRecords > 0 || uploads.length > 0 || (!manifest && scanned.some(entity => !entity.tombstone));
+      const manifestChanged = deviceMode !== 'download-only' && (repairedMissingRecords > 0 || uploads.length > 0 || (!manifest && scanned.some(entity => !entity.tombstone)));
       if (!manifest && !manifestChanged && scanned.length > 0 && scanned.every(entity => entity.tombstone)) {
         unpushedLocalTombstoneWorkspaceIds.add(workspaceId);
       }
@@ -1238,6 +1325,7 @@ export async function runCloudSyncV2(input: {
         currentStage = 'manifest-validation';
         await mapBounded(committedManifest.records.filter(record => !record.tombstone), async record => {
           assertCurrent();
+          if (cycleProvider.hasVerifiedObject(record.hash!)) return;
           if (await input.provider.getObjectMetadata(record.hash!)) return;
 
           // A previous run may have published a manifest immediately before
@@ -1278,6 +1366,7 @@ export async function runCloudSyncV2(input: {
           workspaceCatalogDirty = true;
         }
       }
+      void workspaceCatalogDirty;
 
       // A published remote graph can contain a live asset whose structural
       // parent no longer exists — a deleted page's PDF-annotation assets
@@ -1343,6 +1432,27 @@ export async function runCloudSyncV2(input: {
         const local = localByKey.get(keyOf(download.record));
         return local?.entity.ownership === 'unowned-recovery' || local?.entity.ownership === 'foreign-recovery';
       });
+      // Save a lightweight local rollback snapshot before overwriting local records.
+      const overwritingDownloadsCount = downloads.reduce((count, download) => {
+        const local = localByKey.get(keyOf(download.record));
+        if (!local) return count;
+        if (download.record.tombstone) return local.entity.tombstone ? count : count + 1;
+        if (local.entity.tombstone || local.hash !== download.record.hash) return count + 1;
+        return count;
+      }, 0);
+      if (overwritingDownloadsCount > 0 && input.onBeforeOverwriteLocal) {
+        const snapshotReason: CloudSyncRollbackSnapshotReason = deviceMode === 'download-only'
+          ? 'download-only-overwrite'
+          : choice
+            ? 'conflict-resolve'
+            : 'sync-merge';
+        await input.onBeforeOverwriteLocal({
+          reason: snapshotReason,
+          workspaceId,
+          deviceMode,
+          affectedCount: overwritingDownloadsCount,
+        });
+      }
       // The per-workspace proof matters here. A conflict preserved in an
       // earlier workspace must not disable safe ownership repair for a later
       // workspace, which was the source of the returning-browser loop.
@@ -1411,40 +1521,15 @@ export async function runCloudSyncV2(input: {
           }
           nextBaselines.set(keyOf(record), baseline);
         }
+        // Stage baselines until the single end-of-cycle catalog commit succeeds
+        // so local baselines never advance ahead of catalog.json.
         const nextBaselineList = [...nextBaselines.values()];
         stagedBaselines.set(workspaceId, nextBaselineList);
         traceSyncStage(traceRunId, 'baseline-staged', { workspace: anonymizeWorkspaceId(workspaceId), records: nextBaselines.size, downloadsApplied: downloads.length });
-        // Commit each completed workspace incrementally (catalog + profile +
-        // baseline) as soon as its verified manifest and local apply finish, so
-        // switching devices immediately sees completed workspaces and a failure
-        // on a later workspace never discards earlier uploads.
-        if (workspaceCatalogDirty || (!catalogRead.value && catalogChanged)) {
-          assertCurrent();
-          currentStage = 'baseline-commit';
-          currentCatalogRevision += 1;
-          const writtenCatalog = await input.provider.writeCatalog(
-            {
-              ...catalog,
-              revision: currentCatalogRevision,
-              workspaces: [...nextCatalog.values()].sort((a, b) => a.workspaceId.localeCompare(b.workspaceId)),
-            },
-            catalogEtag,
-          );
-          catalogEtag = writtenCatalog.etag;
-          catalogChanged = false;
-        }
-        if (!profileSavedLocally) {
-          assertCurrent();
-          await input.baselines.saveProfile({ profileId: profile.profileId, accountIdentifier: input.accountIdentifier });
-          profileSavedLocally = true;
-        }
-        assertCurrent();
-        await input.baselines.saveWorkspace(workspaceId, nextBaselineList);
-        stagedBaselines.delete(workspaceId);
       }
       recordWorkspaceOutcome(workspaceId, workspaceClassification, 'synced');
-      if (workspaceClassification === 'healthy' && committedManifest) {
-        input.onWorkspaceCleanSynced?.(workspaceId, committedManifest.revision);
+      if (workspaceClassification === 'healthy' && committedManifest && remoteDivergentSkippedInUploadOnly === 0) {
+        pendingCleanSyncs.push([workspaceId, committedManifest.revision]);
       }
       traceSyncStage(traceRunId, 'workspace-done', { workspace: anonymizeWorkspaceId(workspaceId), classification: workspaceClassification, downloads: downloads.length, uploads: uploads.length });
       } catch (error) {
@@ -1489,6 +1574,7 @@ export async function runCloudSyncV2(input: {
     }
 
     inCommitPhase = true;
+    input.onProgress?.('Finalizing sync…');
     if (result.conflicts.length) {
       // A conflict is scoped to its workspace. Any other workspace that
       // completed the BASE/LOCAL/REMOTE proof may already have published a
@@ -1496,12 +1582,7 @@ export async function runCloudSyncV2(input: {
       // workspace cannot roll back or re-block unrelated workspaces.
       assertCurrent();
       currentStage = 'baseline-commit';
-      if (catalogChanged) {
-        currentCatalogRevision += 1;
-        const written = await input.provider.writeCatalog({ ...catalog, revision: currentCatalogRevision, workspaces: [...nextCatalog.values()].sort((a, b) => a.workspaceId.localeCompare(b.workspaceId)) }, catalogEtag);
-        catalogEtag = written.etag;
-        catalogChanged = false;
-      }
+      await flushCatalogOnce();
       assertCurrent();
       if (!profileSavedLocally) {
         await input.baselines.saveProfile({ profileId: profile.profileId, accountIdentifier: input.accountIdentifier });
@@ -1516,12 +1597,7 @@ export async function runCloudSyncV2(input: {
     currentWorkspaceId = undefined;
     currentEntity = undefined;
     currentStage = 'baseline-commit';
-    if (catalogChanged) {
-      currentCatalogRevision += 1;
-      const written = await input.provider.writeCatalog({ ...catalog, revision: currentCatalogRevision, workspaces: [...nextCatalog.values()].sort((a, b) => a.workspaceId.localeCompare(b.workspaceId)) }, catalogEtag);
-      catalogEtag = written.etag;
-      catalogChanged = false;
-    }
+    await flushCatalogOnce();
     assertCurrent();
     if (!profileSavedLocally) {
       await input.baselines.saveProfile({ profileId: profile.profileId, accountIdentifier: input.accountIdentifier });
@@ -1560,8 +1636,9 @@ export async function runCloudSyncV2(input: {
     const unmaterializedLiveRemote = postSyncRemoteIds.filter(
       id => !tombstonedRemoteWorkspaceIds.has(id) && !postSyncLocalSet.has(id),
     );
-    const converged = unpushedLiveLocal.length === 0 && unmaterializedLiveRemote.length === 0;
-    traceSyncStage(traceRunId, 'convergence-check', { localWorkspaces: postSyncLocalIds.length, remoteWorkspaces: postSyncRemoteIds.length, converged });
+    const converged = (deviceMode === 'download-only' || unpushedLiveLocal.length === 0)
+      && (deviceMode === 'upload-only' || unmaterializedLiveRemote.length === 0);
+    traceSyncStage(traceRunId, 'convergence-check', { localWorkspaces: postSyncLocalIds.length, remoteWorkspaces: postSyncRemoteIds.length, converged, deviceMode });
     if (!converged && !reviewRequired && !workspaceReviewRequired) {
       const diagnostic = sanitizeCloudDiagnostic({ stage: 'convergence-check', reason: 'convergence-check-failed', operation: 'verify-convergence', retryable: false });
       return endTrace('error', { reason: 'convergence-check-failed' }, {
@@ -1584,6 +1661,14 @@ export async function runCloudSyncV2(input: {
     if (error instanceof BackgroundSyncPreemptedError) {
       endSyncTrace(traceRunId, 'preempted', { stage: currentStage });
       throw error;
+    }
+    if (catalogChanged && !catalogWriteAttempted && flushCatalogAndBaselinesOnAbort && currentStage !== 'baseline-commit') {
+      // Flush any workspace manifests already published earlier in this cycle
+      // once before propagating a mid-loop fatal error so none are orphaned,
+      // and commit their staged local baselines immediately after.
+      try {
+        await flushCatalogAndBaselinesOnAbort();
+      } catch { /* preserve original error */ }
     }
     const shown = presentCloudError(error, currentStage);
     traceSyncFailure(traceRunId, { ...shown.diagnostic, workspaceId: shown.diagnostic.workspaceId ?? currentWorkspaceId, entityKind: shown.diagnostic.entityKind ?? currentEntity?.kind, entityId: shown.diagnostic.entityId ?? currentEntity?.id }, shown.code);

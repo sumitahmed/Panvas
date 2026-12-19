@@ -85,7 +85,7 @@ export type NotebookCoverTemplateId = CoreNotebookCoverTemplateId | (string & {}
 
 export type NotebookCover =
   | { kind: 'template'; id: NotebookCoverTemplateId }
-  | { kind: 'image'; dataUrl: string; position?: string };
+  | { kind: 'image'; dataUrl: string; position?: string; spineColor?: string; spineColorMode?: 'auto' | 'manual' };
 
 export interface Notebook {
   id: string;

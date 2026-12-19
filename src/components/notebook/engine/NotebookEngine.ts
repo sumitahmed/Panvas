@@ -242,6 +242,28 @@ export class NotebookEngine {
 
   // ---- Data Serialization ----
 
+  /** Lightweight read-only summary for AI context snapshots without cloning strokes or objects. */
+  getDrawingSummary(): {
+    strokeCount: number;
+    shapeCount: number;
+    imageCount: number;
+    textCount: number;
+    texts: ReadonlyArray<TextObject>;
+    templateFields: Record<string, string> | undefined;
+    audioNotes: ReadonlyArray<{ title?: string; fileName: string }>;
+  } {
+    const texts = this.texts.getTexts();
+    return {
+      strokeCount: this.drawing.getStrokes().length,
+      shapeCount: this.shapes.getShapes().length,
+      imageCount: this.images.getImages().length,
+      textCount: texts.length,
+      texts,
+      templateFields: this.properties.templateFields,
+      audioNotes: this.audio.getAll(),
+    };
+  }
+
   /** Get all drawing data for persistence. */
   getDrawingData(): DrawingData {
     const startedAt = gate0Profiler.isEnabled() ? performance.now() : 0;

@@ -8,7 +8,7 @@ import { useCanvasStore } from '@/stores/canvasStore';
 import { mergeCanvasAppStateForPersistence } from '@/services/canvas/canvasSceneState';
 
 export function useAutosave(activeCanvasId: string | null, activeWorkspaceId?: string | null) {
-  const { saveCanvasData } = useCanvasStore();
+  const saveCanvasData = useCanvasStore(state => state.saveCanvasData);
   
   // Track if there are pending unsaved changes
   const isDirty = useRef(false);

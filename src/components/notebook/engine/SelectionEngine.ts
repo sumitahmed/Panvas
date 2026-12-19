@@ -163,6 +163,14 @@ export class SelectionEngine {
   private currentDragTransform: DragTransform | null = null;
   private originalBox: BoundingBox | null = null;
   private rotationStartAngle = 0;
+  private pendingStrokeStyleBatch: {
+    elements: Array<{
+      id: string;
+      origColor: string;
+      origThickness: number;
+    }>;
+  } | null = null;
+
   private cachedCollectiveBoundingBox: BoundingBox | null = null;
   private isCollectiveBoxDirty: boolean = true;
 
@@ -602,6 +610,144 @@ export class SelectionEngine {
     });
   }
 
+  beginStrokeStyleBatch(): void {
+    const strokes = this.getSelectedStrokes();
+    if (strokes.length === 0) {
+      this.pendingStrokeStyleBatch = null;
+      return;
+    }
+    this.pendingStrokeStyleBatch = {
+      elements: strokes.map(stroke => ({
+        id: stroke.id,
+        origColor: stroke.color,
+        origThickness: stroke.thickness,
+      })),
+    };
+  }
+
+  previewSelectedStrokeColor(color: string): boolean {
+    if (!this.pendingStrokeStyleBatch) this.beginStrokeStyleBatch();
+    const batch = this.pendingStrokeStyleBatch;
+    if (!batch || batch.elements.length === 0) return false;
+    let changed = false;
+    for (const entry of batch.elements) {
+      const stroke = this.drawingEngine.getStrokes().find(s => s.id === entry.id);
+      if (!stroke) continue;
+      if (stroke.color !== color) {
+        stroke.color = color;
+        this.drawingEngine.invalidateStrokeSnapshot?.(stroke.id);
+        changed = true;
+      }
+    }
+    if (changed) this.drawingEngine.redraw();
+    return changed;
+  }
+
+  previewSelectedStrokeThickness(thickness: number): boolean {
+    if (!Number.isFinite(thickness)) return false;
+    const clamped = Math.max(0.5, Math.min(16, thickness));
+    if (!this.pendingStrokeStyleBatch) this.beginStrokeStyleBatch();
+    const batch = this.pendingStrokeStyleBatch;
+    if (!batch || batch.elements.length === 0) return false;
+    let changed = false;
+    for (const entry of batch.elements) {
+      const stroke = this.drawingEngine.getStrokes().find(s => s.id === entry.id);
+      if (!stroke) continue;
+      if (Math.abs(stroke.thickness - clamped) > 0.001) {
+        stroke.thickness = clamped;
+        this.drawingEngine.invalidateStrokeGeometry?.(stroke.id);
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.invalidateCollectiveBoundingBox();
+      this.drawingEngine.redraw();
+    }
+    return changed;
+  }
+
+  commitStrokeStyleBatch(description = 'Edit stroke style'): boolean {
+    const batch = this.pendingStrokeStyleBatch;
+    this.pendingStrokeStyleBatch = null;
+    if (!batch || batch.elements.length === 0) return false;
+
+    const deltas: Array<{
+      id: string;
+      origColor: string;
+      finalColor: string;
+      origThickness: number;
+      finalThickness: number;
+    }> = [];
+
+    for (const entry of batch.elements) {
+      const stroke = this.drawingEngine.getStrokes().find(s => s.id === entry.id);
+      if (!stroke) continue;
+      const colorChanged = stroke.color !== entry.origColor;
+      const thicknessChanged = Math.abs(stroke.thickness - entry.origThickness) > 0.001;
+      if (colorChanged || thicknessChanged) {
+        deltas.push({
+          id: entry.id,
+          origColor: entry.origColor,
+          finalColor: stroke.color,
+          origThickness: entry.origThickness,
+          finalThickness: stroke.thickness,
+        });
+      }
+    }
+
+    if (deltas.length === 0) return false;
+
+    const applyDeltas = (target: 'orig' | 'final') => {
+      for (const delta of deltas) {
+        const stroke = this.drawingEngine.getStrokes().find(s => s.id === delta.id);
+        if (!stroke) continue;
+        const nextColor = target === 'final' ? delta.finalColor : delta.origColor;
+        const nextThickness = target === 'final' ? delta.finalThickness : delta.origThickness;
+        const colorChanged = stroke.color !== nextColor;
+        const thicknessChanged = Math.abs(stroke.thickness - nextThickness) > 0.001;
+        if (colorChanged) {
+          stroke.color = nextColor;
+          this.drawingEngine.invalidateStrokeSnapshot?.(stroke.id);
+        }
+        if (thicknessChanged) {
+          stroke.thickness = nextThickness;
+          this.drawingEngine.invalidateStrokeGeometry?.(stroke.id);
+        }
+      }
+      this.invalidateCollectiveBoundingBox();
+      this.drawingEngine.redraw();
+    };
+
+    this.historyManager.pushExecuted({
+      description,
+      execute: () => applyDeltas('final'),
+      undo: () => applyDeltas('orig'),
+    });
+    return true;
+  }
+
+  getSelectedStrokeStyleSummary(): {
+    count: number;
+    color: string | null;
+    thickness: number | null;
+    bounds: { x: number; y: number; width: number; height: number } | null;
+  } {
+    const strokes = this.getSelectedStrokes();
+    if (strokes.length === 0) {
+      return { count: 0, color: null, thickness: null, bounds: null };
+    }
+    const firstColor = strokes[0].color.toLowerCase();
+    const sameColor = strokes.every(stroke => stroke.color.toLowerCase() === firstColor);
+    const firstThickness = strokes[0].thickness;
+    const sameThickness = strokes.every(stroke => Math.abs(stroke.thickness - firstThickness) < 0.01);
+    return {
+      count: strokes.length,
+      color: sameColor ? strokes[0].color : null,
+      thickness: sameThickness ? firstThickness : null,
+      bounds: this.getSelectedStrokeBoundingBox(),
+    };
+  }
+
   changeColor(color: string, toolFilter?: string): boolean {
     if (this.selectedElements.length === 0) return false;
 
@@ -630,7 +776,7 @@ export class SelectionEngine {
 
     if (origMap.size === 0) return false;
 
-    this.historyManager.push({
+    this.historyManager.pushExecuted({
       description: 'Change color',
       execute: () => {
         for (const el of elements) {

@@ -20,6 +20,18 @@ function rejected(points: StrokePoint[], length = 0, maxDeviation = 0, efficienc
   return { isLine: false, points, length, maxDeviation, efficiency, snappedAngle: null };
 }
 
+function uniformDecimate(points: StrokePoint[], maxPoints = 256): StrokePoint[] {
+  const n = points.length;
+  if (n <= maxPoints || maxPoints < 2) return points;
+  const out = new Array<StrokePoint>(maxPoints);
+  const lastIdx = n - 1;
+  const denom = maxPoints - 1;
+  for (let i = 0; i < maxPoints; i += 1) {
+    out[i] = points[Math.round((i / denom) * lastIdx)];
+  }
+  return out;
+}
+
 function decimateLinePoints(points: StrokePoint[], minSpacing = 3): StrokePoint[] {
   if (points.length <= 2) return points;
   const out: StrokePoint[] = [points[0]];
@@ -452,7 +464,8 @@ export function recognizeArrowGesture(
   options: StraightLineOptions = {},
 ): ArrowRecognition {
   const scale = Number.isFinite(screenScale) && screenScale > 0 ? screenScale : 1;
-  const scaled = scale === 1 ? points : points.map(point => ({ ...point, x: point.x * scale, y: point.y * scale }));
+  const decimated = uniformDecimate(points, 256);
+  const scaled = scale === 1 ? decimated : decimated.map(point => ({ ...point, x: point.x * scale, y: point.y * scale }));
   const result = recognizeArrowGestureInScreenSpace(scaled, snapToAngles, options);
   if (scale === 1 || !result.isArrow || !result.points) return result;
   return {

@@ -69,7 +69,8 @@ import {
 import { useBookmarkStore } from '@/stores/bookmarkStore';
 import { toggleBookmarkWithHistory } from '@/services/bookmarks/bookmarkHistory';
 import { isEventOrSelectionInsideAi, registerActiveSurface } from '@/ai/activeSurfaceRegistry';
-import { downscaleCanvasToJpeg, truncateSurfaceText } from '@/ai/surfaceSnapshot';
+import { truncateSurfaceText } from '@/ai/surfaceSnapshot';
+import { downscaleCanvasToJpegAsync } from '@/lib/surfaceSnapshotAsync';
 import { createStickyNote, DEFAULT_STICKY_NOTE_COLOR, isLegacyStickyPlaceholderContent, isStickyNote } from '@/components/notebook/stickyNotes';
 import {
   DEFAULT_PDF_HIGHLIGHT_COLOR,
@@ -278,18 +279,16 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
         } catch {}
       }
 
-      const drawingData = notebookEngine.getDrawingData(), objects = drawingData.objects ?? [];
+      const summaryData = notebookEngine.getDrawingSummary();
       const norm = (s: string) => s.replace(/\s+/g, ' ').trim();
       const notes = new Set<string>();
-      let textCount = 0, ssCount = drawingData.version === 1 ? (drawingData.strokes?.length ?? 0) + (drawingData.shapes?.length ?? 0) : 0, imgCount = 0;
-      for (const obj of objects) {
-        if (obj.type === 'text') {
-          textCount++;
-          if (isLegacyStickyPlaceholderContent(obj.content)) continue;
-          const t = extractTipTapJsonText(obj.content).trim();
-          if (t) { notes.add(norm(t)); parts.push(`${isStickyNote(obj) ? '[Sticky note]' : '[Annotation note]'}\n${t}`); }
-        } else if (obj.type === 'image') imgCount++;
-        else if (drawingData.version !== 1 && (obj.type === 'stroke' || obj.type === 'shape')) ssCount++;
+      const ssCount = summaryData.strokeCount + summaryData.shapeCount;
+      const imgCount = summaryData.imageCount;
+      const textCount = summaryData.textCount;
+      for (const obj of summaryData.texts) {
+        if (isLegacyStickyPlaceholderContent(obj.content)) continue;
+        const t = extractTipTapJsonText(obj.content).trim();
+        if (t) { notes.add(norm(t)); parts.push(`${isStickyNote(obj) ? '[Sticky note]' : '[Annotation note]'}\n${t}`); }
       }
       const edText = meta.editor && !meta.editor.isDestroyed ? meta.editor.getText().trim() : '';
       if (edText && !notes.has(norm(edText))) parts.push(`[Active annotation editor]\n${edText}`);
@@ -297,7 +296,7 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
       const annCount = ssCount + imgCount + textCount;
       const summary = `PDF page ${pageLabel}${annCount > 0 ? ` · ${annCount} annotation${annCount === 1 ? '' : 's'}` : ''}`;
 
-      let imageSnapshot: ReturnType<typeof downscaleCanvasToJpeg> = null;
+      let imageSnapshot: Awaited<ReturnType<typeof downscaleCanvasToJpegAsync>> = null;
       if (options?.includeImage !== false && pdfPage) {
         let outCanvas: HTMLCanvasElement | null = null, pdfCanvas: HTMLCanvasElement | null = null;
         try {
@@ -330,7 +329,7 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
             } else if (canvasRef.current?.width && canvasRef.current?.height) {
               try { outCtx.drawImage(canvasRef.current, 0, 0, outW, outH); } catch {}
             }
-            imageSnapshot = downscaleCanvasToJpeg(outCanvas, maxEdge);
+            imageSnapshot = await downscaleCanvasToJpegAsync(outCanvas, maxEdge);
           }
         } catch {} finally {
           if (pdfCanvas) pdfCanvas.width = pdfCanvas.height = 0;

@@ -7,6 +7,52 @@ import '../../styles/bookshelf.css';
 
 export type { LibraryFile } from './libraryModel';
 
+export const LIBRARY_ITEM_DND_MIME = 'application/x-panvas-library-item';
+
+export type LibraryDragItemType = 'notebook' | 'document' | 'canvas' | 'pdf' | 'presentation' | 'folder';
+
+export interface LibraryDragPayload {
+  id: string;
+  type: LibraryDragItemType;
+}
+
+const DRAGGABLE_LIBRARY_TYPES = new Set<string>(['notebook', 'document', 'canvas', 'pdf', 'presentation', 'folder']);
+
+export function serializeLibraryDragItem(payload: LibraryDragPayload): string {
+  return JSON.stringify({ id: payload.id, type: payload.type });
+}
+
+export function parseLibraryDragItem(raw: string | null | undefined): LibraryDragPayload | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<LibraryDragPayload>;
+    if (
+      parsed
+      && typeof parsed.id === 'string'
+      && parsed.id.length > 0
+      && typeof parsed.type === 'string'
+      && DRAGGABLE_LIBRARY_TYPES.has(parsed.type)
+    ) {
+      return { id: parsed.id, type: parsed.type as LibraryDragItemType };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function isDraggableLibraryFileType(type: LibraryFile['type']): type is LibraryDragItemType {
+  return DRAGGABLE_LIBRARY_TYPES.has(type);
+}
+
+export function setLibraryDragData(event: React.DragEvent, file: Pick<LibraryFile, 'id' | 'type'>): void {
+  if (!isDraggableLibraryFileType(file.type)) return;
+  const json = serializeLibraryDragItem({ id: file.id, type: file.type });
+  event.dataTransfer.effectAllowed = 'move';
+  event.dataTransfer.setData(LIBRARY_ITEM_DND_MIME, json);
+  event.dataTransfer.setData('application/json', json);
+}
+
 export function observeOnce(node: Element | null, onHit: () => void, rootMargin = '100px') {
   if (!node || typeof IntersectionObserver === 'undefined') { onHit(); return; }
   const observer = new IntersectionObserver(entries => {
@@ -28,8 +74,17 @@ export function FilePreviewCard({
   const Icon = icons[file.type], isTrash = Boolean(onRestore || onPermanentDelete);
   const stop = (fn?: () => void) => (e: React.MouseEvent) => { e.stopPropagation(); fn?.(); };
 
+  const canDrag = !isTrash && isDraggableLibraryFileType(file.type);
+
   return (
-    <article onClick={onSelect} onDoubleClick={onOpen} onContextMenu={onContextMenu} className={`panvas-library-card panvas-fc-card group ${selected ? 'panvas-fc-card--sel' : ''}`}>
+    <article
+      draggable={canDrag}
+      onDragStart={canDrag ? event => setLibraryDragData(event, file) : undefined}
+      onClick={onSelect}
+      onDoubleClick={onOpen}
+      onContextMenu={onContextMenu}
+      className={`panvas-library-card panvas-fc-card group ${selected ? 'panvas-fc-card--sel' : ''}`}
+    >
       <div className={`panvas-library-preview panvas-fc-preview ${file.type === 'workspace' || file.type === 'folder' || file.type === 'notebook' ? 'bg-panvas-bg-active' : 'bg-panvas-bg-secondary'}`}>
         <PreviewArt type={file.type} title={file.title} cover={file.cover} pdfDataId={file.pdfDataId} />
         <span className="panvas-card-badge panvas-fc-ic"><Icon size={14} /></span>

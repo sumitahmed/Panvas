@@ -57,8 +57,13 @@ function PdfReferencePreview({ page, zoom }: { page: { pdfDataId?: string; pdfPa
 }
 
 export function ReferencePagePane() {
-  const { secondaryPageId, setSuggestedSecondaryPageId, hasExplicitReferenceSelection } = useLayoutStore();
-  const { activePageId, notebookPages, notebooks, workspaces } = useWorkspaceStore();
+  const secondaryPageId = useLayoutStore(state => state.secondaryPageId);
+  const setSuggestedSecondaryPageId = useLayoutStore(state => state.setSuggestedSecondaryPageId);
+  const hasExplicitReferenceSelection = useLayoutStore(state => state.hasExplicitReferenceSelection);
+  const activePageId = useWorkspaceStore(state => state.activePageId);
+  const notebookPages = useWorkspaceStore(state => state.notebookPages);
+  const notebooks = useWorkspaceStore(state => state.notebooks);
+  const workspaces = useWorkspaceStore(state => state.workspaces);
   const activePage = notebookPages.find(page => page.id === activePageId);
   const suggested = useMemo(() => getSuggestedReferencePage(activePage, notebookPages), [activePage, notebookPages]);
   const selected = hasExplicitReferenceSelection

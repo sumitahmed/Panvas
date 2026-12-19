@@ -1,10 +1,34 @@
-import type { PanvasTheme } from './theme.ts';
+import {
+  getInkPreserveOriginalColors,
+  getPrintThemeMode,
+  type PanvasTheme,
+  type PrintThemeMode,
+} from './theme.ts';
+import { fullDarkInkColor, fullDarkRuleLineColor, fullDarkSurfaceColor } from './fullDarkView.ts';
 
 /** Snapshot presentation at export start; never persist it into a document. */
 export function currentPresentationTheme(): PanvasTheme {
   if (typeof document === 'undefined') return 'light';
   if (document.documentElement.classList.contains('theme-ink')) return 'ink';
   return document.documentElement.classList.contains('dark') ? 'dark' : 'light';
+}
+
+/**
+ * Resolve the effective presentation theme for print / PDF export without
+ * altering stored document content.
+ */
+export function resolvePrintPresentationTheme(
+  printMode: PrintThemeMode = getPrintThemeMode(),
+  activeTheme: PanvasTheme = currentPresentationTheme(),
+  inkPreserveOriginalColors: boolean = getInkPreserveOriginalColors(),
+): PanvasTheme {
+  if (printMode === 'light' || printMode === 'dark' || printMode === 'ink') {
+    return printMode;
+  }
+  if (activeTheme === 'ink') {
+    return inkPreserveOriginalColors ? 'light' : 'ink';
+  }
+  return activeTheme;
 }
 
 /** The sRGB matrix used by CSS saturate(0.5), matching the on-screen content. */
@@ -23,6 +47,65 @@ export function presentationColor(value: string, theme: PanvasTheme): string {
 }
 
 const paintKeys = new Set(['color', 'fill', 'stroke', 'backgroundColor', 'elementBackground', 'borderColor', 'strokeColor', 'fillColor', 'ruleLineColor']);
+
+const PRINT_DARK_PAPER = '#1A1D21';
+const PRINT_INK_PAPER = '#f1edde';
+
+function isNeutralLightHex(value: string): boolean {
+  const match = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(value.trim());
+  if (!match) return false;
+  const hex = match[1].length === 3 ? match[1].split('').map(c => c + c).join('') : match[1];
+  const packed = Number.parseInt(hex, 16);
+  const r = (packed >> 16) & 255;
+  const g = (packed >> 8) & 255;
+  const b = packed & 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  return min >= 220 && max - min <= 20;
+}
+
+/**
+ * Map a single paint color for explicit print theme output.
+ * `'light'` leaves inks untouched; `'dark'` lifts very dark colors for dark paper;
+ * `'ink'` applies the `saturate(0.5)` toning matrix.
+ */
+export function printPresentationColor(value: string, printTheme: PanvasTheme, key?: string): string {
+  if (printTheme === 'light') {
+    return key === 'paperColor' ? '#FFFFFF' : value;
+  }
+  if (printTheme === 'ink') {
+    if (key === 'paperColor') {
+      return isNeutralLightHex(value) ? PRINT_INK_PAPER : presentationColor(value, 'ink');
+    }
+    return presentationColor(value, 'ink');
+  }
+  // printTheme === 'dark'
+  if (key === 'paperColor') {
+    return isNeutralLightHex(value) ? PRINT_DARK_PAPER : fullDarkSurfaceColor(value);
+  }
+  if (key === 'ruleLineColor') {
+    return fullDarkRuleLineColor(value);
+  }
+  return fullDarkInkColor(value);
+}
+
+/**
+ * Return a copy of export data transformed for an explicit print theme mode.
+ * Never mutates the source object.
+ */
+export function printPresentationData<T>(value: T, printTheme: PanvasTheme): T {
+  const copy = (item: unknown): unknown => {
+    if (Array.isArray(item)) return item.map(copy);
+    if (!item || typeof item !== 'object' || Object.getPrototypeOf(item) !== Object.prototype) return item;
+    return Object.fromEntries(Object.entries(item).map(([key, child]) => {
+      if ((key === 'paperColor' || paintKeys.has(key)) && typeof child === 'string') {
+        return [key, printPresentationColor(child, printTheme, key)];
+      }
+      return [key, copy(child)];
+    }));
+  };
+  return copy(value) as T;
+}
 
 /** Copy only export data. Paper colors, geometry, opacity and source records stay intact. */
 export function presentationData<T>(value: T, theme: PanvasTheme): T {

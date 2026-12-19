@@ -38,6 +38,7 @@ export class WetInkSurface {
   private prefixDirty = false;
   private readonly zIndex: string;
   private lastOpacity = '';
+  private lastBlendMode = '';
   private fullClearOnPause = false;
   constructor(target: CanvasRenderingContext2D, transform: DOMMatrix) {
     this.target = target;
@@ -53,12 +54,21 @@ export class WetInkSurface {
     this.canvas.dataset.panvasWetInk = 'true';
     this.canvas.setAttribute('aria-hidden', 'true');
     // Using inline z-index or default 10 avoids forced synchronous style
-    // recalculation via getComputedStyle during pen interaction.
+    // recalculation via getComputedStyle during pen interaction. Promote to an
+    // isolated GPU compositor layer so live ink never forces image repainting.
     this.zIndex = target.canvas.style.zIndex || '10';
-    Object.assign(this.canvas.style, { position: 'absolute', left: target.canvas.style.left || '0px',
-      top: target.canvas.style.top || '0px', width: target.canvas.style.width || '100%',
-      height: target.canvas.style.height || '100%', pointerEvents: 'none',
-      zIndex: this.zIndex });
+    Object.assign(this.canvas.style, {
+      position: 'absolute',
+      left: target.canvas.style.left || '0px',
+      top: target.canvas.style.top || '0px',
+      width: target.canvas.style.width || '100%',
+      height: target.canvas.style.height || '100%',
+      pointerEvents: 'none',
+      zIndex: this.zIndex,
+      transform: 'translateZ(0)',
+      willChange: 'transform',
+      contain: 'strict',
+    });
     target.canvas.insertAdjacentElement('afterend', this.canvas);
   }
   /** Retain a clean buffer briefly between adjacent handwriting strokes. */
@@ -98,12 +108,17 @@ export class WetInkSurface {
       this.canvas.style.opacity = '0';
       this.lastOpacity = '0';
     }
+    if (this.lastBlendMode !== '') {
+      this.canvas.style.mixBlendMode = '';
+      this.lastBlendMode = '';
+    }
     this.fullClearOnPause = false;
     this.hasEphemeralPrediction = false;
     this.predictedPointsScratch.length = 0;
     this.predictedGeometry.points = [];
     this.predictedGeometry.distances.length = 0;
-    this.geometry = new PenGeometry();
+    this.geometry.points = [];
+    this.geometry.distances.length = 0;
     this.stable = 0;
     this.oldTail = this.bounds = this.previewBounds = null;
     this.prefixDirty = false;
@@ -144,15 +159,106 @@ export class WetInkSurface {
       this.canvas.style.opacity = '1';
       this.lastOpacity = '1';
     }
+    if (this.lastBlendMode !== '') {
+      this.canvas.style.mixBlendMode = '';
+      this.lastBlendMode = '';
+    }
     this.previewBounds = bounds ?? null;
     this.fullClearOnPause = !bounds;
     this.hasEphemeralPrediction = false;
     this.predictedPointsScratch.length = 0;
     this.predictedGeometry.points = [];
     this.predictedGeometry.distances.length = 0;
-    this.geometry = new PenGeometry();
+    this.geometry.points = [];
+    this.geometry.distances.length = 0;
     this.stable = 0;
     this.oldTail = this.bounds = null;
+  }
+  /** Render a live non-solid-pen stroke (marker, highlighter, pencil, patterned pen)
+   * onto the isolated GPU overlay without copying or mutating the dry image layer. */
+  renderOverlayStroke(
+    draw: (ctx: CanvasRenderingContext2D) => void,
+    bounds: InkBounds | null,
+    opacity: number,
+    blendMode: 'source-over' | 'multiply' = 'source-over',
+  ): void {
+    if (!this.ctx || !this.prefixCtx) return;
+    if (this.prefixDirty) {
+      this.prefixCtx.resetTransform();
+      if (this.bounds) {
+        const b = this.pixels(this.bounds);
+        if (b.right > b.left && b.bottom > b.top) {
+          this.prefixCtx.clearRect(b.left, b.top, b.right - b.left, b.bottom - b.top);
+        }
+      } else {
+        this.prefixCtx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+      }
+      this.prefixDirty = false;
+    }
+
+    const previousDirty = combineBounds(combineBounds(this.bounds, this.oldTail), this.previewBounds);
+    const dirtyTarget = combineBounds(previousDirty, bounds);
+    this.ctx.resetTransform();
+    if (dirtyTarget) {
+      const b = this.pixels(dirtyTarget);
+      if (b.right > b.left && b.bottom > b.top) {
+        this.ctx.clearRect(b.left, b.top, b.right - b.left, b.bottom - b.top);
+      }
+    } else if (this.fullClearOnPause || this.bounds || this.previewBounds) {
+      this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    }
+
+    this.ctx.save();
+    this.ctx.setTransform(this.transform);
+    draw(this.ctx);
+    this.ctx.restore();
+
+    const nextOpacity = String(opacity);
+    if (this.lastOpacity !== nextOpacity) {
+      this.canvas.style.opacity = nextOpacity;
+      this.lastOpacity = nextOpacity;
+    }
+    const nextBlend = blendMode === 'multiply' ? 'multiply' : '';
+    if (this.lastBlendMode !== nextBlend) {
+      this.canvas.style.mixBlendMode = nextBlend;
+      this.lastBlendMode = nextBlend;
+    }
+    this.previewBounds = bounds ?? null;
+    this.fullClearOnPause = !bounds;
+    this.hasEphemeralPrediction = false;
+    this.predictedPointsScratch.length = 0;
+    this.predictedGeometry.points = [];
+    this.predictedGeometry.distances.length = 0;
+    this.geometry.points = [];
+    this.geometry.distances.length = 0;
+    this.stable = 0;
+    this.oldTail = this.bounds = null;
+  }
+  /** Blit only the dirty region of the overlay stroke onto the committed layer. */
+  commitOverlay(opacity: number, blendMode: 'source-over' | 'multiply' = 'source-over'): void {
+    if (!this.ctx) return;
+    let left = 0;
+    let top = 0;
+    let right = this.canvas.width;
+    let bottom = this.canvas.height;
+    if (this.previewBounds) {
+      const b = this.pixels(this.previewBounds);
+      left = b.left;
+      top = b.top;
+      right = b.right;
+      bottom = b.bottom;
+    } else if (!this.fullClearOnPause) {
+      return;
+    }
+    const w = right - left;
+    const h = bottom - top;
+    if (!(w > 0 && h > 0)) return;
+    this.target.save();
+    this.target.resetTransform();
+    this.target.globalAlpha = opacity;
+    this.target.globalCompositeOperation = blendMode;
+    this.target.drawImage(this.canvas, left, top, w, h, left, top, w, h);
+    this.target.restore();
   }
   resume(transform: DOMMatrix): void {
     this.transform = transform;
@@ -287,6 +393,10 @@ export class WetInkSurface {
     if (this.lastOpacity !== opacity) {
       this.canvas.style.opacity = opacity;
       this.lastOpacity = opacity;
+    }
+    if (this.lastBlendMode !== '') {
+      this.canvas.style.mixBlendMode = '';
+      this.lastBlendMode = '';
     }
     return { primitives, dirtyPixels: Math.max(0, width) * Math.max(0, height), rebuilt };
   }

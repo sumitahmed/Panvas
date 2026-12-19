@@ -7,7 +7,7 @@
 > **Local-first visual workspace for notes, handwriting, PDFs, and spatial thinking.**
 
 <p align="center">
-  <a href="https://github.com/sumitahmed/Panvas/releases/download/v0.1.17/Panvas-0.1.17-Setup.exe">
+  <a href="https://github.com/sumitahmed/Panvas/releases/download/v0.17.1/Panvas-0.17.1-Setup.exe">
     <img src="https://img.shields.io/badge/Download-Windows_x64-243c4a?style=flat&logo=windows" alt="Download for Windows" />
   </a>
   <a href="https://panvas.vercel.app/app">
@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v0.1.17-blue.svg" alt="Version 0.1.17" />
+  <img src="https://img.shields.io/badge/version-v0.17.1-blue.svg" alt="Version 0.17.1" />
   <img src="https://img.shields.io/badge/license-MIT-green.svg" alt="MIT License" />
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Web-lightgrey.svg" alt="Platforms" />
   <img src="https://img.shields.io/badge/storage-Local--First-orange.svg" alt="Local First" />
@@ -55,12 +55,12 @@ Panvas bridges structured notebooks and infinite canvases into a single, distrac
 - **Study Workflows & Personalization**: 3D Bookshelf view, 10 Classic procedural stationery covers plus custom image covers, Split-Screen view, Active Recall Tape masking tool, Focus / Pomodoro timer, local Study & Stats dashboard, and a 4-tier responsive toolbar.
 - **Local-First Storage**: Desktop files are stored on disk under `Documents/Panvas/` (atomic write queue); web workspaces persist in origin-scoped Dexie IndexedDB with full JSON backup export/import.
 
-### What's New in v0.1.17
+### What's New in v0.17.1
 
-- Added the built-in **Direct PDF Content Editor** and **Offline PDF Studio** directly inside the open-source MIT core (zero accounts or external servers required).
-- Added Windows Explorer **"Open with Panvas"** shell registration and single-instance IPC file opening alongside automatic **PDF last-visited page resume**.
-- Added docked drag-resizable PDF Thumbnails & TOC Outlines, clickable PDF links, LRU lookahead page caching, and straight vertical scroll lock on fitted PDFs and notebooks.
-- Added 3D Bookshelf, 10 Classic covers + custom image covers, nested notebooks and sub-sections, Split-Screen mode, Active Recall Tape, Focus Timer, Study & Stats dashboard, custom vector writing tool SVGs, and 240 Hz rAF-coalesced wet ink with Cloud Sync drawing preemption.
+- Added **Settings -> Customization** with Print Output Theme modes (`Follow current theme`, `Always Light`, `Always Dark`, `Always Ink`), an Ink / Brown theme original-colour preservation toggle, and per-device Cloud Sync controls (`Two-Way`, `Upload-Only`, `Download-Only`) with **Restore Previous Sync Snapshot**.
+- Eliminated drawing lag over images and with all ink gestures enabled by promoting `WetInkSurface` and static `LayerCanvas` to isolated GPU layers, routing highlighter, marker, pencil, and patterned pen through the overlay, removing duplicate page shadow blur, and decimating shape/hold-snap recognition off the live `pointermove` path.
+- Overhauled Google Drive Cloud Sync with persistent `autoSync`, focus/visibility/reconnect triggers, `sessionStorage` token continuity with `Resume Sync`, dirty-epoch single-pass deduplication, browser digest caching, single end-of-cycle `catalog.json` writes, and pre-overwrite rollback snapshots.
+- Added selected ink stroke editing (floating toolbar + right-click colour/size controls with single-step Undo), automatic dominant-colour custom cover spines with manual override, folder context/3-dot menus with safe move-to-root deletion, `Move to folder…`, Library drag-and-drop, global right-click renaming, and custom template deletion from Home/Library.
 
 | Structured Notebooks & Ink | Spatial Canvas |
 |:---:|:---:|
@@ -73,16 +73,16 @@ Panvas bridges structured notebooks and infinite canvases into a single, distrac
 ## Download
 
 ### Windows (Desktop)
-- **Panvas v0.1.17 (64-bit)**: Download the [Windows installer](https://github.com/sumitahmed/Panvas/releases/download/v0.1.17/Panvas-0.1.17-Setup.exe) or [portable EXE](https://github.com/sumitahmed/Panvas/releases/download/v0.1.17/Panvas-0.1.17-Portable.exe) from the [v0.1.17 release](https://github.com/sumitahmed/Panvas/releases/tag/v0.1.17).
+- **Panvas v0.17.1 (64-bit)**: Download the [Windows installer](https://github.com/sumitahmed/Panvas/releases/download/v0.17.1/Panvas-0.17.1-Setup.exe) or [portable EXE](https://github.com/sumitahmed/Panvas/releases/download/v0.17.1/Panvas-0.17.1-Portable.exe) from the [v0.17.1 release](https://github.com/sumitahmed/Panvas/releases/tag/v0.17.1).
 - **SHA-256 Checksum Verification**: Verify the downloaded installer against the official checksum published in `SHA256SUMS.txt`:
   ```powershell
-  Get-FileHash Panvas-0.1.17-Setup.exe -Algorithm SHA256
-  # SHA-256: bfae7655047b2a945547eaa6ede7206162a14c3794d3f99c927135de1460a44b
+  Get-FileHash Panvas-0.17.1-Setup.exe -Algorithm SHA256
+  # SHA-256: 1c1a833e21ba9566661fc04028be6e27d77666a6d1499d606cc3b5c53ff2dc4d
 
-  Get-FileHash Panvas-0.1.17-Portable.exe -Algorithm SHA256
-  # SHA-256: 8cdb26b0cb3d85c34d9970b089d1cc267b9136895a14c8804816502a49fa63ae
+  Get-FileHash Panvas-0.17.1-Portable.exe -Algorithm SHA256
+  # SHA-256: 6c879117bdbefdfdd8d396fc1b43d46313f5a1a822383935c08be2b950082e22
   ```
-  *The v0.1.17 installer and portable EXE are unsigned and may trigger SmartScreen. Check the [published SHA-256 manifest](https://github.com/sumitahmed/Panvas/releases/download/v0.1.17/SHA256SUMS.txt) before running either file.*
+  *The v0.17.1 installer and portable EXE are unsigned and may trigger SmartScreen. Check the [published SHA-256 manifest](https://github.com/sumitahmed/Panvas/releases/download/v0.17.1/SHA256SUMS.txt) before running either file.*
 
 ### Web
 - **Browser App**: Launch [panvas.vercel.app/app](https://panvas.vercel.app/app) to use Panvas directly in Chromium, Firefox, or Safari (stored in origin-scoped IndexedDB).

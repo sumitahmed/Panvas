@@ -28,14 +28,17 @@ export function NotebookCoverThumbnail({ title, cover, variant = 'shelf' }: {
   const resolved = useMemo(() => resolveNotebookCover(cover), [cover, rev]);
   const tpl = resolved.kind === 'template' ? resolved.template : null;
   const artUrl = useMemo(() => (tpl ? renderCoverArtworkDataUrl(tpl) : null), [tpl, rev]);
+  const spineStyle = useMemo(
+    () => getNotebookSpineStyle(cover),
+    [cover, rev, cover?.kind === 'image' ? cover.spineColor : undefined],
+  );
 
   if (variant === 'mini') {
-    const sp = getNotebookSpineStyle(cover);
     return (
-      <span aria-hidden="true" data-cover-id={getNotebookCoverIdentity(cover)} className="panvas-cover-mini" style={artUrl ? undefined : getNotebookCoverStyle(cover)}>
+      <span aria-hidden="true" data-cover-id={getNotebookCoverIdentity(cover)} data-spine-color={spineStyle.background} className="panvas-cover-mini" style={artUrl ? undefined : getNotebookCoverStyle(cover)}>
         {artUrl && <img src={artUrl} alt="" className="panvas-cover-art-img" draggable={false} />}
-        <span className="panvas-cover-mini-spine" style={{ background: sp.background }} />
-        <span className="panvas-cover-mini-band" style={{ background: sp.bandBg }} />
+        <span className="panvas-cover-mini-spine" style={{ background: spineStyle.background }} />
+        <span className="panvas-cover-mini-band" style={{ background: spineStyle.bandBg }} />
       </span>
     );
   }

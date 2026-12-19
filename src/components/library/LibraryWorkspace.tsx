@@ -1,18 +1,19 @@
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
-import { Archive, ArrowLeft, BarChart3, BookMarked, BookOpen, BriefcaseBusiness, ChevronDown, Clock3, Cloud, Download, FileEdit, FileSpreadsheet, FileText, Folder, FolderOpen, FolderTree, Grid2X2, Layers, List, Palette, Plus, Presentation, RotateCcw, Search, Star, Trash2, Upload, Video, Wrench, X, type LucideIcon } from 'lucide-react';
+import { Archive, ArrowLeft, BarChart3, BookMarked, BookOpen, BriefcaseBusiness, ChevronDown, Clock3, Cloud, Download, FileEdit, FileSpreadsheet, FileText, Folder, FolderOpen, FolderTree, Grid2X2, Layers, List, MoreVertical, Palette, Plus, Presentation, RotateCcw, Search, Star, Trash2, Upload, Video, Wrench, X, type LucideIcon } from 'lucide-react';
 import { useLocation } from 'wouter';
+import { useShallow } from 'zustand/react/shallow';
 import { useWorkspaceStore } from '@/stores/workspaceStore';
 import { useUIStore } from '@/stores/uiStore';
 import { useAuthStore } from '@/stores/authStore';
 import { FOLDER_COLOR_PRESETS, type Folder as WorkspaceFolder, type FolderIconId } from '@/types/workspace';
 import { exportWorkspaceBackup, importWorkspaceBackup, importWorkspaceBackupFromDialog, serializeWorkspaceBackup, describeBackupError } from '@/services/backup/backupService';
 import { MAX_BACKUP_BYTES } from '@/services/backup/backupAssets';
-import { FilePreviewCard, observeOnce, type LibraryFile } from './FilePreviewCards';
+import { FilePreviewCard, LIBRARY_ITEM_DND_MIME, isDraggableLibraryFileType, observeOnce, parseLibraryDragItem, setLibraryDragData, type LibraryFile } from './FilePreviewCards';
 import { LibraryBookshelf3D } from './LibraryBookshelf3D';
 import { CloudSyncPanel } from './CloudSyncPanel';
 import { filterAndSortLibraryFiles, getLibraryTags, projectActiveLibraryFiles, projectChildNotebookFiles, projectLibraryTrashFiles, type LibraryFilter, type LibrarySort, type LibraryView } from './libraryModel';
 import { hasProFeature, useProExtensionRegistry, type ProOfficeSummary } from '@/lib/proExtensionRegistry';
-import type { Notebook, NotebookCover } from '@/types/notebook';
+import type { Notebook, NotebookCover, PageTemplateId } from '@/types/notebook';
 import { DEFAULT_NOTEBOOK_COVER } from './notebookCovers';
 import { NotebookCoverThumbnail } from './NotebookCoverThumbnail';
 import { usePdfCoverThumbnail } from '@/services/pdf/pdfCoverThumbnail';
@@ -22,6 +23,9 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { getNotebookPosition } from '@/lib/readingPosition';
 import { computeDailyGoalProgress, toLocalDateKey } from '@/lib/studyStatsAnalytics';
 import { loadStudyDashboardSnapshot, subscribeStudyStats } from '@/services/studyStatsService';
+import { deleteCustomTemplate, toCustomTemplateId, useCustomTemplates } from '@/services/templates/customTemplateService';
+import { TemplatePreview } from '@/components/notebook/templates/TemplatePreview';
+import { createEmptyDrawingData } from '@/components/notebook/engine/drawingTypes';
 import '../../styles/bookshelf.css';
 
 const NotebookCoverPicker = lazy(() =>
@@ -65,8 +69,46 @@ const trashEntityType = (file: LibraryFile): 'workspace' | 'folder' | 'canvas' |
 
 export function LibraryWorkspace() {
   const [, navigate] = useLocation();
-  const store = useWorkspaceStore();
-  const { openCreateDialog, openContextMenu, showToast } = useUIStore();
+  const store = useWorkspaceStore(useShallow(state => ({
+    activeWorkspaceId: state.activeWorkspaceId,
+    workspaces: state.workspaces,
+    folders: state.folders,
+    notebooks: state.notebooks,
+    notebookSections: state.notebookSections,
+    notebookPages: state.notebookPages,
+    canvasFiles: state.canvasFiles,
+    deletedWorkspaces: state.deletedWorkspaces,
+    deletedFolders: state.deletedFolders,
+    deletedCanvases: state.deletedCanvases,
+    deletedNotebooks: state.deletedNotebooks,
+    deletedSections: state.deletedSections,
+    deletedPages: state.deletedPages,
+    loadWorkspaces: state.loadWorkspaces,
+    loadWorkspaceContents: state.loadWorkspaceContents,
+    loadTrash: state.loadTrash,
+    setActiveWorkspace: state.setActiveWorkspace,
+    setActiveCanvas: state.setActiveCanvas,
+    setActiveNotebook: state.setActiveNotebook,
+    setActiveNotebookSection: state.setActiveNotebookSection,
+    setActivePage: state.setActivePage,
+    togglePinNotebook: state.togglePinNotebook,
+    togglePinCanvas: state.togglePinCanvas,
+    restoreItem: state.restoreItem,
+    permanentlyDeleteItem: state.permanentlyDeleteItem,
+    permanentlyDeleteAllTrash: state.permanentlyDeleteAllTrash,
+    updateFolderAppearance: state.updateFolderAppearance,
+    moveNotebook: state.moveNotebook,
+    moveCanvas: state.moveCanvas,
+    moveFolder: state.moveFolder,
+  })));
+  const { openCreateDialog, openContextMenu, showToast } = useUIStore(useShallow(state => ({
+    openCreateDialog: state.openCreateDialog,
+    openContextMenu: state.openContextMenu,
+    showToast: state.showToast,
+  })));
+  const customTemplates = useCustomTemplates();
+  const [confirmDeleteTemplateId, setConfirmDeleteTemplateId] = useState<string | null>(null);
+  const [dropTargetId, setDropTargetId] = useState<string | null>(null);
   const user = useAuthStore(state => state.user);
   const importInputRef = useRef<HTMLInputElement>(null);
   const createMenuRef = useRef<HTMLDivElement>(null);
@@ -378,8 +420,109 @@ export function LibraryWorkspace() {
 
   const handleContextMenu = (event: React.MouseEvent, file: LibraryFile) => {
     event.preventDefault();
-    if (file.type === 'presentation' || file.type === 'document') return;
-    openContextMenu(event.clientX, event.clientY, file.id, trashEntityType(file));
+    const targetType = file.type === 'presentation'
+      ? 'presentation'
+      : file.type === 'document'
+      ? 'document'
+      : trashEntityType(file);
+    openContextMenu(event.clientX, event.clientY, file.id, targetType, null, {
+      name: file.title,
+      folderId: file.folderId,
+    });
+  };
+
+  const handleFolderContextMenu = (event: React.MouseEvent, folder: WorkspaceFolder) => {
+    event.preventDefault();
+    event.stopPropagation();
+    openContextMenu(event.clientX, event.clientY, folder.id, 'folder', null, {
+      name: folder.name,
+      folderId: folder.parentId,
+    });
+  };
+
+  const openFolderActionsMenu = (event: React.MouseEvent<HTMLButtonElement>, folder: WorkspaceFolder) => {
+    event.stopPropagation();
+    const rect = event.currentTarget.getBoundingClientRect();
+    openContextMenu(rect.left, rect.bottom + 4, folder.id, 'folder', null, {
+      name: folder.name,
+      folderId: folder.parentId,
+    });
+  };
+
+  const handleDragOverDropZone = (event: React.DragEvent, targetId: string) => {
+    const types = Array.from(event.dataTransfer.types ?? []);
+    if (!types.includes(LIBRARY_ITEM_DND_MIME) && !types.includes('application/json')) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+    if (dropTargetId !== targetId) setDropTargetId(targetId);
+  };
+
+  const handleDragLeaveDropZone = (event: React.DragEvent, targetId: string) => {
+    const next = event.relatedTarget as Node | null;
+    if (next && event.currentTarget.contains(next)) return;
+    if (dropTargetId === targetId) setDropTargetId(null);
+  };
+
+  const handleDropOnFolderTarget = async (event: React.DragEvent, targetFolderId: string | null) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setDropTargetId(null);
+    const raw = event.dataTransfer.getData(LIBRARY_ITEM_DND_MIME) || event.dataTransfer.getData('application/json');
+    const payload = parseLibraryDragItem(raw);
+    const wsId = store.activeWorkspaceId;
+    if (!payload || !wsId) return;
+
+    const targetFolderName = targetFolderId
+      ? (liveFolders.find(f => f.id === targetFolderId)?.name ?? 'folder')
+      : 'root library';
+
+    try {
+      if (payload.type === 'notebook') {
+        const nb = store.notebooks.find(n => n.id === payload.id);
+        if (!nb || nb.folderId === targetFolderId) return;
+        await store.moveNotebook(payload.id, nb.workspaceId, targetFolderId, null);
+        showToast(`Moved "${nb.name}" to ${targetFolderName}.`, 'success');
+      } else if (payload.type === 'canvas') {
+        const canvas = store.canvasFiles.find(c => c.id === payload.id);
+        if (!canvas || canvas.folderId === targetFolderId) return;
+        await store.moveCanvas(payload.id, canvas.workspaceId, targetFolderId, null, null);
+        showToast(`Moved "${canvas.name}" to ${targetFolderName}.`, 'success');
+      } else if (payload.type === 'document') {
+        const doc = wordDocs.find(d => d.id === payload.id);
+        if (!proFeatures || (doc && (doc.folderId ?? null) === targetFolderId)) return;
+        await proFeatures.moveWordDocLocation(payload.id, { notebookId: null, sectionId: null, folderId: targetFolderId });
+        showToast(`Moved "${doc?.title ?? 'document'}" to ${targetFolderName}.`, 'success');
+      } else if (payload.type === 'presentation') {
+        const deck = slideDecks.find(d => d.id === payload.id);
+        if (!proFeatures || (deck && (deck.folderId ?? null) === targetFolderId)) return;
+        await proFeatures.moveSlideDeckLocation(payload.id, { notebookId: null, sectionId: null, folderId: targetFolderId });
+        showToast(`Moved "${deck?.title ?? 'slide deck'}" to ${targetFolderName}.`, 'success');
+      } else if (payload.type === 'pdf') {
+        const page = store.notebookPages.find(p => p.id === payload.id);
+        const owner = page ? store.notebooks.find(n => n.id === page.notebookId) : undefined;
+        if (!owner || owner.folderId === targetFolderId) return;
+        await store.moveNotebook(owner.id, owner.workspaceId, targetFolderId, null);
+        showToast(`Moved owning notebook "${owner.name}" to ${targetFolderName}.`, 'info');
+      } else if (payload.type === 'folder') {
+        if (payload.id === targetFolderId) return;
+        const dragged = store.folders.find(f => f.id === payload.id);
+        if (!dragged || dragged.parentId === targetFolderId) return;
+        await store.moveFolder(payload.id, wsId, targetFolderId);
+        showToast(`Moved folder "${dragged.name}" to ${targetFolderName}.`, 'success');
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not move item.', 'error');
+    }
+  };
+
+  const handleDeleteCustomTemplate = async (id: string, templateName: string) => {
+    try {
+      await deleteCustomTemplate(id);
+      setConfirmDeleteTemplateId(null);
+      showToast(`Deleted template "${templateName}".`, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not delete template.', 'error');
+    }
   };
 
   const liveFiles = useMemo<LibraryFile[]>(() => {
@@ -549,10 +692,22 @@ export function LibraryWorkspace() {
       <nav className="panvas-lw-nav" aria-label="Library views">
         {visibleViews.map(item => {
           const isActive = view === item.id && folderId === null;
+          const isRootDropTarget = item.id === 'library';
+          const isDropActive = isRootDropTarget && dropTargetId === '__root__';
           return (
-            <button key={item.id} type="button" onClick={() => selectView(item.id)} aria-current={isActive ? 'page' : undefined} className={`panvas-lib-nav-btn ${isActive ? 'panvas-lib-nav-btn--active' : ''}`}>
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => selectView(item.id)}
+              onDragOver={isRootDropTarget ? event => handleDragOverDropZone(event, '__root__') : undefined}
+              onDragLeave={isRootDropTarget ? event => handleDragLeaveDropZone(event, '__root__') : undefined}
+              onDrop={isRootDropTarget ? event => void handleDropOnFolderTarget(event, null) : undefined}
+              title={isRootDropTarget ? 'All Files (drop items here to move to root library)' : undefined}
+              aria-current={isActive ? 'page' : undefined}
+              className={`panvas-lib-nav-btn transition-[background-color,color,box-shadow] duration-150 ease-out ${isActive ? 'panvas-lib-nav-btn--active' : ''} ${isDropActive ? 'ring-2 ring-panvas-accent-blue bg-panvas-accent-blue/10' : ''}`}
+            >
               <item.icon size={14} className={isActive ? 'text-panvas-text-primary' : 'text-panvas-text-tertiary'} />
-              <span className="flex-1 text-left truncate">{item.label}</span>
+              <span className="flex-1 text-left truncate">{isRootDropTarget ? 'All Files' : item.label}</span>
               {item.id === 'study' && studyPendingCount > 0 && (
                 <span
                   aria-label={`${studyPendingCount} remaining today`}
@@ -577,11 +732,35 @@ export function LibraryWorkspace() {
       <nav className="panvas-lw-nav" aria-label="Library folders">
         {liveFolders.map(folder => {
           const Icon = folderIcons[folder.icon ?? 'folder'], isFolderActive = view === 'library' && folderId === folder.id;
+          const isDropActive = dropTargetId === folder.id;
           return (
-            <button key={folder.id} type="button" onClick={() => selectFolder(folder.id)} aria-current={isFolderActive ? 'page' : undefined} className={`panvas-lib-nav-btn ${isFolderActive ? 'panvas-lib-nav-btn--active' : ''}`}>
-              <span className="panvas-lw-dot" style={{ backgroundColor: folder.color ?? FOLDER_COLOR_PRESETS[0] }} aria-hidden="true" />
-              <Icon size={13} className="flex-shrink-0" /><span className="truncate">{folder.name}</span>
-            </button>
+            <div
+              key={folder.id}
+              onContextMenu={event => handleFolderContextMenu(event, folder)}
+              onDragOver={event => handleDragOverDropZone(event, folder.id)}
+              onDragLeave={event => handleDragLeaveDropZone(event, folder.id)}
+              onDrop={event => void handleDropOnFolderTarget(event, folder.id)}
+              className={`group relative flex items-center rounded-lg transition-[background-color,box-shadow] duration-150 ease-out ${isDropActive ? 'ring-2 ring-panvas-accent-blue bg-panvas-accent-blue/10' : ''}`}
+            >
+              <button
+                type="button"
+                onClick={() => selectFolder(folder.id)}
+                aria-current={isFolderActive ? 'page' : undefined}
+                className={`panvas-lib-nav-btn flex-1 pr-8 ${isFolderActive ? 'panvas-lib-nav-btn--active' : ''}`}
+              >
+                <span className="panvas-lw-dot" style={{ backgroundColor: folder.color ?? FOLDER_COLOR_PRESETS[0] }} aria-hidden="true" />
+                <Icon size={13} className="flex-shrink-0" /><span className="truncate">{folder.name}</span>
+              </button>
+              <button
+                type="button"
+                onClick={event => openFolderActionsMenu(event, folder)}
+                aria-label={`More actions for ${folder.name}`}
+                title={`More actions for ${folder.name}`}
+                className="absolute right-1 flex h-6 w-6 items-center justify-center rounded-md text-panvas-text-tertiary opacity-0 transition-[opacity,background-color,color,transform] duration-150 ease-out hover:bg-panvas-bg-hover hover:text-panvas-text-primary focus:opacity-100 group-hover:opacity-100 active:scale-[0.97] max-sm:opacity-100 focus-ring"
+              >
+                <MoreVertical size={13} aria-hidden="true" />
+              </button>
+            </div>
           );
         })}
       </nav>
@@ -789,7 +968,24 @@ export function LibraryWorkspace() {
 
           {view === 'library' && liveFolders.length > 0 && <LibrarySection title="Folders">
             <div className="panvas-lw-fgrid">
-              {liveFolders.map(folder => <FolderShelfCard key={folder.id} folder={folder} count={liveFiles.filter(file => file.folderId === folder.id).length} active={folderId === folder.id} editing={customizingFolderId === folder.id} onOpen={() => selectFolder(folder.id)} onToggleEdit={() => setCustomizingFolderId(current => current === folder.id ? null : folder.id)} onAppearance={appearance => updateFolderAppearance(folder.id, appearance)} />)}
+              {liveFolders.map(folder => (
+                <FolderShelfCard
+                  key={folder.id}
+                  folder={folder}
+                  count={liveFiles.filter(file => file.folderId === folder.id).length}
+                  active={folderId === folder.id}
+                  editing={customizingFolderId === folder.id}
+                  dropActive={dropTargetId === folder.id}
+                  onOpen={() => selectFolder(folder.id)}
+                  onToggleEdit={() => setCustomizingFolderId(current => current === folder.id ? null : folder.id)}
+                  onAppearance={appearance => updateFolderAppearance(folder.id, appearance)}
+                  onContextMenu={event => handleFolderContextMenu(event, folder)}
+                  onOpenActions={event => openFolderActionsMenu(event, folder)}
+                  onDragOver={event => handleDragOverDropZone(event, folder.id)}
+                  onDragLeave={event => handleDragLeaveDropZone(event, folder.id)}
+                  onDrop={event => void handleDropOnFolderTarget(event, folder.id)}
+                />
+              ))}
             </div>
           </LibrarySection>}
 
@@ -871,6 +1067,82 @@ export function LibraryWorkspace() {
               </div>
             )}
           </LibrarySection>
+
+          {view === 'library' && folderId === null && !parentNotebookId && customTemplates.length > 0 && (() => {
+            const baseProps = createEmptyDrawingData().properties;
+            return (
+              <LibrarySection title="Custom Templates">
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+                  {customTemplates.map(record => {
+                    const tplId = toCustomTemplateId(record.id) as PageTemplateId;
+                    const isConfirming = confirmDeleteTemplateId === record.id;
+                    const previewProps = {
+                      ...baseProps,
+                      paperColor: record.paperColor,
+                      ruleLineColor: record.ruleLineColor,
+                      margins: record.margins,
+                    };
+                    return (
+                      <article
+                        key={record.id}
+                        className="group relative flex flex-col overflow-hidden rounded-xl border border-panvas-border-subtle bg-panvas-bg-elevated p-2 transition-[border-color,background-color] duration-150 ease-out hover:border-panvas-border-default"
+                      >
+                        <div
+                          className="relative aspect-[3/4] w-full overflow-hidden rounded-lg border border-panvas-border-subtle"
+                          style={{ backgroundColor: record.paperColor }}
+                        >
+                          <TemplatePreview
+                            template={tplId}
+                            properties={previewProps}
+                            backgroundColor={record.paperColor}
+                            customTemplate={record}
+                          />
+                        </div>
+                        <div className="mt-2 flex items-center justify-between gap-1.5">
+                          <span className="min-w-0 truncate text-xs font-medium text-panvas-text-primary" title={record.name}>
+                            {record.name}
+                          </span>
+                          {!isConfirming && (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteTemplateId(record.id)}
+                              aria-label={`Delete template ${record.name}`}
+                              title={`Delete template ${record.name}`}
+                              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-panvas-text-tertiary opacity-70 transition-[opacity,background-color,color,transform] duration-150 ease-out hover:bg-panvas-accent-rose/10 hover:text-panvas-accent-rose hover:opacity-100 focus:opacity-100 active:scale-[0.97] max-sm:min-h-[36px] max-sm:min-w-[36px] focus-ring"
+                            >
+                              <Trash2 size={13} aria-hidden="true" />
+                            </button>
+                          )}
+                        </div>
+                        {isConfirming && (
+                          <div
+                            role="group"
+                            aria-label={`Confirm delete ${record.name}`}
+                            className="mt-1.5 flex items-center justify-end gap-1.5 border-t border-panvas-border-subtle pt-1.5"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteTemplateId(null)}
+                              className="min-h-[30px] rounded-md border border-panvas-border-default bg-panvas-bg-secondary px-2 text-[11px] font-medium text-panvas-text-secondary transition-[background-color,color,transform] duration-150 ease-out hover:bg-panvas-bg-hover hover:text-panvas-text-primary active:scale-[0.97] focus-ring"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteCustomTemplate(record.id, record.name)}
+                              className="min-h-[30px] rounded-md bg-panvas-accent-rose px-2 text-[11px] font-medium text-white transition-[opacity,transform] duration-150 ease-out hover:opacity-90 active:scale-[0.97] focus-ring"
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        )}
+                      </article>
+                    );
+                  })}
+                </div>
+              </LibrarySection>
+            );
+          })()}
         </>
       )}
     </section>
@@ -920,9 +1192,97 @@ export function LibraryWorkspace() {
   </div></main>;
 }
 
-function FolderShelfCard({ folder, count, active, editing, onOpen, onToggleEdit, onAppearance }: { folder: WorkspaceFolder; count: number; active: boolean; editing: boolean; onOpen: () => void; onToggleEdit: () => void; onAppearance: (appearance: Pick<WorkspaceFolder, 'color' | 'icon'>) => void }) {
+function FolderShelfCard({
+  folder,
+  count,
+  active,
+  editing,
+  dropActive = false,
+  onOpen,
+  onToggleEdit,
+  onAppearance,
+  onContextMenu,
+  onOpenActions,
+  onDragOver,
+  onDragLeave,
+  onDrop,
+}: {
+  folder: WorkspaceFolder;
+  count: number;
+  active: boolean;
+  editing: boolean;
+  dropActive?: boolean;
+  onOpen: () => void;
+  onToggleEdit: () => void;
+  onAppearance: (appearance: Pick<WorkspaceFolder, 'color' | 'icon'>) => void;
+  onContextMenu?: (event: React.MouseEvent) => void;
+  onOpenActions?: (event: React.MouseEvent<HTMLButtonElement>) => void;
+  onDragOver?: (event: React.DragEvent) => void;
+  onDragLeave?: (event: React.DragEvent) => void;
+  onDrop?: (event: React.DragEvent) => void;
+}) {
   const Icon = folderIcons[folder.icon ?? 'folder'], color = folder.color ?? FOLDER_COLOR_PRESETS[0];
-  return <article className={`panvas-lw-folder ${active ? 'panvas-lw-folder--active' : ''}`}><div className="panvas-lw-fhead"><button type="button" onClick={onOpen} className="panvas-lw-fbtn focus-ring"><span className="panvas-lw-fbadge" style={{ backgroundColor: color }}><Icon size={18} /></span><h3 className="panvas-lw-fname">{folder.name}</h3><p className="panvas-lw-fcnt">{count} items</p></button><button type="button" onClick={onToggleEdit} aria-label={`Customize ${folder.name}`} aria-expanded={editing} className="panvas-modal-close focus-ring"><Palette size={14} /></button></div>{editing && <div className="panvas-lw-fedit"><div className="panvas-lw-fcrow"><div className="panvas-lw-fsws">{FOLDER_COLOR_PRESETS.map(item => <button key={item} type="button" aria-label={`Color ${item}`} onClick={() => onAppearance({ color: item, icon: folder.icon })} className={`panvas-lw-fswatch ${color === item ? 'panvas-lw-fswatch--on' : ''}`} style={{ backgroundColor: item }} />)}</div><input aria-label={`Custom color for ${folder.name}`} type="color" value={color} onChange={event => onAppearance({ color: event.target.value, icon: folder.icon })} className="panvas-cb-color" /></div><div className="panvas-lw-ficrow">{folderIconIds.map(icon => { const Candidate = folderIcons[icon]; return <button key={icon} type="button" onClick={() => onAppearance({ color, icon })} aria-label={`${icon} icon`} className={`panvas-lw-ficon ${folder.icon === icon ? 'panvas-lw-ficon--active' : ''}`}><Candidate size={14} /></button>; })}</div></div>}</article>;
+  return (
+    <article
+      onContextMenu={onContextMenu}
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+      className={`panvas-lw-folder group transition-[background-color,border-color,box-shadow] duration-150 ease-out ${active ? 'panvas-lw-folder--active' : ''} ${dropActive ? 'ring-2 ring-panvas-accent-blue bg-panvas-accent-blue/10' : ''}`}
+    >
+      <div className="panvas-lw-fhead">
+        <button type="button" onClick={onOpen} className="panvas-lw-fbtn focus-ring">
+          <span className="panvas-lw-fbadge" style={{ backgroundColor: color }}><Icon size={18} /></span>
+          <h3 className="panvas-lw-fname">{folder.name}</h3>
+          <p className="panvas-lw-fcnt">{count} items</p>
+        </button>
+        <div className="flex items-center gap-0.5">
+          <button
+            type="button"
+            onClick={onToggleEdit}
+            aria-label={`Customize ${folder.name}`}
+            aria-expanded={editing}
+            className="panvas-modal-close min-h-[36px] min-w-[36px] sm:min-h-[28px] sm:min-w-[28px] transition-[background-color,color,transform] duration-150 ease-out active:scale-[0.97] focus-ring"
+          >
+            <Palette size={14} />
+          </button>
+          {onOpenActions && (
+            <button
+              type="button"
+              onClick={onOpenActions}
+              aria-label={`More actions for ${folder.name}`}
+              title={`More actions for ${folder.name}`}
+              className="panvas-modal-close min-h-[36px] min-w-[36px] sm:min-h-[28px] sm:min-w-[28px] opacity-60 transition-[opacity,background-color,color,transform] duration-150 ease-out hover:opacity-100 focus:opacity-100 group-hover:opacity-100 active:scale-[0.97] max-sm:opacity-100 focus-ring"
+            >
+              <MoreVertical size={14} aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      </div>
+      {editing && (
+        <div className="panvas-lw-fedit">
+          <div className="panvas-lw-fcrow">
+            <div className="panvas-lw-fsws">
+              {FOLDER_COLOR_PRESETS.map(item => (
+                <button key={item} type="button" aria-label={`Color ${item}`} onClick={() => onAppearance({ color: item, icon: folder.icon })} className={`panvas-lw-fswatch ${color === item ? 'panvas-lw-fswatch--on' : ''}`} style={{ backgroundColor: item }} />
+              ))}
+            </div>
+            <input aria-label={`Custom color for ${folder.name}`} type="color" value={color} onChange={event => onAppearance({ color: event.target.value, icon: folder.icon })} className="panvas-cb-color" />
+          </div>
+          <div className="panvas-lw-ficrow">
+            {folderIconIds.map(icon => {
+              const Candidate = folderIcons[icon];
+              return (
+                <button key={icon} type="button" onClick={() => onAppearance({ color, icon })} aria-label={`${icon} icon`} className={`panvas-lw-ficon ${folder.icon === icon ? 'panvas-lw-ficon--active' : ''}`}>
+                  <Candidate size={14} />
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </article>
+  );
 }
 
 function LibraryListRowLeadingIcon({ file }: { file: LibraryFile }) {
@@ -961,10 +1321,18 @@ function LibraryListRow({
 }) {
   const folder = folders.find(item => item.id === file.folderId);
   const isTrash = Boolean(onRestore || onPermanentDelete);
+  const canDrag = !isTrash && isDraggableLibraryFileType(file.type);
   const stop = (fn?: () => void) => (e: React.MouseEvent) => { e.stopPropagation(); fn?.(); };
 
   return (
-    <div onClick={onSelect} onDoubleClick={onOpen} onContextMenu={onContextMenu} className={`panvas-list-grid panvas-lw-row ${selected ? 'panvas-lw-row--sel' : ''}`}>
+    <div
+      draggable={canDrag}
+      onDragStart={canDrag ? event => setLibraryDragData(event, file) : undefined}
+      onClick={onSelect}
+      onDoubleClick={onOpen}
+      onContextMenu={onContextMenu}
+      className={`panvas-list-grid panvas-lw-row ${selected ? 'panvas-lw-row--sel' : ''}`}
+    >
       <div className="panvas-lw-rlead">
         {!isTrash && onToggleFavorite && (
           <button type="button" onClick={stop(onToggleFavorite)} className={`panvas-lw-fav ${file.isFavorite ? 'panvas-lw-fav--on' : ''}`} aria-label={file.isFavorite ? 'Remove from favorites' : 'Add to favorites'}>
@@ -1033,7 +1401,7 @@ function LibrarySection({ title, children }: { title: string; children: React.Re
 
 function NotebookCoverDialog({ notebook, onClose }: { notebook: Notebook; onClose: () => void }) {
   const updateNotebookCover = useWorkspaceStore(state => state.updateNotebookCover);
-  const { showToast } = useUIStore();
+  const showToast = useUIStore(state => state.showToast);
   const [cover, setCover] = useState<NotebookCover>(notebook.cover ?? { ...DEFAULT_NOTEBOOK_COVER });
   const [saving, setSaving] = useState(false);
 

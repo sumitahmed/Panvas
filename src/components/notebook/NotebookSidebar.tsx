@@ -11,19 +11,19 @@ import { createPageExportTarget } from '@/services/pdf/notebookExportTargets';
 import { isDrawingRecentlyActive } from '@/services/cloudsync/drawingActivity';
 
 export function NotebookSidebar() {
-  const { 
-    notebooks, 
-    notebookSections, 
-    notebookPages, 
-    activeWorkspaceId,
-    activeNotebookId, 
-    activeNotebookSectionId,
-    activePageId,
-    setActivePage,
-    reorderPages
-  } = useWorkspaceStore();
-  
-  const { openCreateDialog, openContextMenu, showToast } = useUIStore();
+  const notebooks = useWorkspaceStore(state => state.notebooks);
+  const notebookSections = useWorkspaceStore(state => state.notebookSections);
+  const notebookPages = useWorkspaceStore(state => state.notebookPages);
+  const activeWorkspaceId = useWorkspaceStore(state => state.activeWorkspaceId);
+  const activeNotebookId = useWorkspaceStore(state => state.activeNotebookId);
+  const activeNotebookSectionId = useWorkspaceStore(state => state.activeNotebookSectionId);
+  const activePageId = useWorkspaceStore(state => state.activePageId);
+  const setActivePage = useWorkspaceStore(state => state.setActivePage);
+  const reorderPages = useWorkspaceStore(state => state.reorderPages);
+
+  const openCreateDialog = useUIStore(state => state.openCreateDialog);
+  const openContextMenu = useUIStore(state => state.openContextMenu);
+  const showToast = useUIStore(state => state.showToast);
 
   const activeNotebook = notebooks.find(n => n.id === activeNotebookId);
   const activeSection = notebookSections.find(s => s.id === activeNotebookSectionId);
@@ -40,7 +40,7 @@ export function NotebookSidebar() {
   const [sidebarView, setSidebarView] = useState<'thumbnails' | 'outlines'>('thumbnails');
   const [pagePayloads, setPagePayloads] = useState<Record<string, { content: unknown; drawing: unknown }>>({});
   const fileInputRef = React.useRef<HTMLInputElement>(null);
-  const { user } = useAuthStore();
+  const user = useAuthStore(state => state.user);
 
   const outlinePages = useMemo<OutlinePage[]>(() => notebookPages
     .filter(page => page.notebookId === activeNotebookId && !page.deletedAt)

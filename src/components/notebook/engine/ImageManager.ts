@@ -6,6 +6,7 @@ import { LayerManager } from './LayerManager.ts';
 import { getImageRenderAppearance, getImageCrop } from './imageAppearance.ts';
 import { gate0Profiler } from '../../../dev/gate0Profiler.ts';
 import { imageAssetCache, selectMipTier } from './ImageAssetCache.ts';
+import { isDrawingRecentlyActive } from '../../../services/cloudsync/drawingActivity.ts';
 
 const INITIAL_PRELOAD_TIER = 1024 as const;
 const gate0ImageRequests = new Map<string, number>();
@@ -260,6 +261,13 @@ export class ImageManager {
       this.upgradeRedrawPending = false;
       return;
     }
+    if (isDrawingRecentlyActive(400)) {
+      this.upgradeFallbackTimer = setTimeout(() => {
+        this.upgradeFallbackTimer = null;
+        this.flushUpgradeRedraw(expectedGeneration);
+      }, 150);
+      return;
+    }
     this.upgradeRedrawPending = false;
     this.redrawCallback?.();
   }
@@ -416,7 +424,7 @@ export class ImageManager {
     ctx.save();
     // Ensure high quality bicubic/lanczos filtering across any zoom and display dimensions
     ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
+    ctx.imageSmoothingQuality = isDrawingRecentlyActive(400) ? 'medium' : 'high';
     const appearance = getImageRenderAppearance(imgObj);
     ctx.globalAlpha *= appearance.opacity;
 

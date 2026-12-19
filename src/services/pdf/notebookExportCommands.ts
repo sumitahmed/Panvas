@@ -4,7 +4,8 @@ import { useUIStore } from '@/stores/uiStore';
 import { useAuthStore } from '@/stores/authStore';
 import { workspaceRepository } from '@/repositories/WorkspaceRepository';
 import { resolvePageProperties } from '@/lib/pageProperties';
-import { currentPresentationTheme } from '@/lib/themePresentation';
+import { getInkPreserveOriginalColors, getPrintThemeMode } from '@/lib/theme';
+import { currentPresentationTheme, resolvePrintPresentationTheme } from '@/lib/themePresentation';
 import { createEmptyDrawingData, type DrawingData } from '@/components/notebook/engine/drawingTypes';
 import type { Notebook, NotebookPage } from '@/types/notebook';
 import { exportAnnotatedPdf } from './exportAnnotatedPdf';
@@ -36,11 +37,19 @@ async function loadCanonicalExportCatalog(): Promise<NotebookExportCatalog> {
 }
 
 async function generatePage(target: PageExportTarget, options: NotebookPdfCommandOptions = {}) {
-  const theme = currentPresentationTheme();
+  const printThemeMode = getPrintThemeMode();
+  const inkPreserveOriginalColors = getInkPreserveOriginalColors();
+  const theme = resolvePrintPresentationTheme(printThemeMode, currentPresentationTheme(), inkPreserveOriginalColors);
   const catalog = await loadCanonicalExportCatalog();
   const { page, notebook, workspaceId } = resolvePageExportTarget(catalog, target);
   const prepared = await preparePage(page, notebook, workspaceId, options);
-  const result = await exportNotebookPdf({ theme, pages: [prepared], loadImage: fileId => canvasRepository.getImage(fileId) });
+  const result = await exportNotebookPdf({
+    theme,
+    printThemeMode,
+    inkPreserveOriginalColors,
+    pages: [prepared],
+    loadImage: fileId => canvasRepository.getImage(fileId),
+  });
   return { result, fileName: page.title };
 }
 
@@ -59,7 +68,9 @@ async function preparePage(page: NotebookPage, notebook: Notebook, workspaceId: 
 }
 
 async function generateNotebook(target: NotebookExportTarget, options: NotebookPdfCommandOptions = {}) {
-  const theme = currentPresentationTheme();
+  const printThemeMode = getPrintThemeMode();
+  const inkPreserveOriginalColors = getInkPreserveOriginalColors();
+  const theme = resolvePrintPresentationTheme(printThemeMode, currentPresentationTheme(), inkPreserveOriginalColors);
   const catalog = await loadCanonicalExportCatalog();
   const { notebook, workspaceId } = resolveNotebookExportTarget(catalog, target);
   const sections = catalog.notebookSections.filter(section => section.notebookId === notebook.id);
@@ -82,6 +93,8 @@ async function generateNotebook(target: NotebookExportTarget, options: NotebookP
     }));
   const result = await exportNotebookPdf({
     theme,
+    printThemeMode,
+    inkPreserveOriginalColors,
     sections: sectionInputs,
     cover: { notebookName: notebook.name, cover: notebook.cover },
     loadImage: fileId => canvasRepository.getImage(fileId),
@@ -90,17 +103,21 @@ async function generateNotebook(target: NotebookExportTarget, options: NotebookP
 }
 
 async function generateSection(target: SectionExportTarget, options: NotebookPdfCommandOptions = {}) {
-  const theme = currentPresentationTheme();
+  const printThemeMode = getPrintThemeMode();
+  const inkPreserveOriginalColors = getInkPreserveOriginalColors();
+  const theme = resolvePrintPresentationTheme(printThemeMode, currentPresentationTheme(), inkPreserveOriginalColors);
   const catalog = await loadCanonicalExportCatalog();
   const { section, notebook, workspaceId } = resolveSectionExportTarget(catalog, target);
   const ordered = orderNotebookPages(
     [section],
-    catalog.notebookPages.filter(page => page.sectionId === section.id),
+    catalog.notebookPages.filter(page => section.id === page.sectionId),
   );
   const pages: NotebookPdfPageInput[] = [];
   for (const page of ordered) pages.push(await preparePage(page, notebook, workspaceId, options));
   const result = await exportNotebookPdf({
     theme,
+    printThemeMode,
+    inkPreserveOriginalColors,
     sections: [{ id: section.id, name: section.name, notebookName: notebook.name, pages }],
     loadImage: fileId => canvasRepository.getImage(fileId),
   });

@@ -78,6 +78,8 @@ export interface SyncV2BaselineStore {
   saveProfile(profile: SyncV2ProfileState): Awaitable<void>;
   loadWorkspace(workspaceId: string): Awaitable<SyncV2BaselineRecord[]>;
   saveWorkspace(workspaceId: string, records: SyncV2BaselineRecord[]): Awaitable<void>;
+  loadCleanWorkspaceRevisions?(accountIdentifier: string): Awaitable<Record<string, number>>;
+  saveCleanWorkspaceRevisions?(accountIdentifier: string, revisions: Record<string, number>): Awaitable<void>;
   /** Removes the device-local V2 profile and all workspace BASE records. */
   clear?(): Awaitable<void>;
 }
@@ -156,6 +158,8 @@ export interface SyncV2LocalSource {
   scanWorkspaceIncludingUnowned?(workspaceId: string, options?: { slicer?: SyncTimeSlicer }): Promise<ScannedSyncEntity[]>;
   /** Bypasses the cycle snapshot for edit detection and post-apply baselines. */
   scanFreshWorkspace?(workspaceId: string, options?: { slicer?: SyncTimeSlicer }): Promise<ScannedSyncEntity[]>;
+  /** Drops cached cycle snapshot rows for a workspace (or all) while keeping digest caches. */
+  invalidateWorkspaceSnapshot?(workspaceId?: string): void;
   /**
    * Returns only a trusted, canonical workspace-root recovery record. It must
    * never include page/document payloads. Missing or untrusted recovery is

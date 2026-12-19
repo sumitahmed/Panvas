@@ -50,6 +50,8 @@ export function CloudSyncPanel() {
     lastSyncedByProvider,
     autoSync,
     setAutoSync,
+    deviceSyncMode,
+    needsBrowserReauth,
     requestConnect,
     requestDisconnect,
     triggerSync,
@@ -71,6 +73,8 @@ export function CloudSyncPanel() {
     lastSyncedByProvider: state.lastSyncedByProvider,
     autoSync: state.autoSync,
     setAutoSync: state.setAutoSync,
+    deviceSyncMode: state.deviceSyncMode,
+    needsBrowserReauth: state.needsBrowserReauth,
     requestConnect: state.requestConnect,
     requestDisconnect: state.requestDisconnect,
     triggerSync: state.triggerSync,
@@ -130,7 +134,13 @@ export function CloudSyncPanel() {
   const isElectron = typeof window !== 'undefined' && Boolean(window.panvas);
   const browserConfigured = isElectron || isBrowserGoogleConfigured();
   const hasRecoveryOnly = gdStatus === 'synced-review' && workspaceRecoveryIssues.length > 0 && reviewItems.length === 0;
-  const publicStatusLabel = hasRecoveryOnly ? 'Synced — some older data was preserved' : STATUS_LABELS[gdStatus];
+  const showResumeSync = gdConnected && !isElectron && needsBrowserReauth && gdStatus !== 'auth-expired';
+  const modeLabel = deviceSyncMode === 'upload-only' ? 'Upload-Only' : deviceSyncMode === 'download-only' ? 'Download-Only' : null;
+  const publicStatusLabel = showResumeSync
+    ? 'Paused — tap Resume Sync'
+    : hasRecoveryOnly
+      ? 'Synced — some older data was preserved'
+      : STATUS_LABELS[gdStatus];
   const isFailureStatus = isCloudSyncFailureStatus(gdStatus);
 
   useEffect(() => {
@@ -172,7 +182,7 @@ export function CloudSyncPanel() {
   };
 
   const handleSyncNow = async () => {
-    if (syncNowInFlightRef.current) return;
+    if (syncNowInFlightRef.current || isSyncing) return;
     syncNowInFlightRef.current = true;
     try {
       await triggerSync();
@@ -300,22 +310,26 @@ export function CloudSyncPanel() {
               <div className="flex w-full items-center gap-2 sm:w-auto sm:self-auto">
                 <button
                   type="button"
-                  // V2's SinglePendingRunner deliberately coalesces a second
-                  // request while an automatic run is active. Keep the button
-                  // clickable so Sync now is never a dead control during that
-                  // window; only the connection transition must block input.
-                  disabled={isConnecting}
+                  disabled={isConnecting || isSyncing || gdStatus === 'syncing'}
                   onClick={gdStatus === 'auth-expired' ? handleGoogleConnect : handleSyncNow}
-                  className="panvas-action-button panvas-action-button--secondary min-w-0 flex-1 text-xs focus-ring sm:flex-none"
-                  title="Sync all changes immediately"
+                  className="panvas-action-button panvas-action-button--secondary min-w-0 flex-1 text-xs transition-transform duration-150 ease-out active:scale-[0.97] focus-ring disabled:cursor-not-allowed disabled:opacity-60 sm:flex-none"
+                  title={showResumeSync ? 'Resume Google Drive sync' : 'Sync all changes immediately'}
                 >
                   <RefreshCw size={13} className={isSyncing || gdStatus === 'syncing' ? 'animate-spin' : ''} />
-                  <span>{gdStatus === 'auth-expired' ? 'Reconnect' : isSyncing || gdStatus === 'syncing' ? 'Syncing…' : 'Sync now'}</span>
+                  <span>
+                    {gdStatus === 'auth-expired'
+                      ? 'Reconnect'
+                      : isSyncing || gdStatus === 'syncing'
+                        ? 'Syncing…'
+                        : showResumeSync
+                          ? 'Resume Sync'
+                          : 'Sync now'}
+                  </span>
                 </button>
                 <button
                   type="button"
                   onClick={handleGoogleDisconnect}
-                  className="panvas-action-button panvas-action-button--secondary text-xs text-panvas-accent-rose hover:bg-panvas-accent-rose/10 focus-ring"
+                  className="panvas-action-button panvas-action-button--secondary text-xs text-panvas-accent-rose transition-colors duration-150 ease-out hover:bg-panvas-accent-rose/10 active:scale-[0.97] focus-ring"
                 >
                   Disconnect
                 </button>
@@ -349,6 +363,11 @@ export function CloudSyncPanel() {
                   <span className="h-2 w-2 rounded-full bg-panvas-text-tertiary" />
                 )}
                 <span className="font-medium text-panvas-text-secondary">{publicStatusLabel}</span>
+                {modeLabel && (
+                  <span className="rounded-md border border-panvas-border-default bg-panvas-bg-elevated px-1.5 py-0.5 text-[10px] font-medium text-panvas-text-secondary">
+                    {modeLabel}
+                  </span>
+                )}
               </div>
               <div className="text-2xs text-panvas-text-tertiary">
                 Last synced: {formatLastSynced(lastSyncedByProvider.googledrive)}

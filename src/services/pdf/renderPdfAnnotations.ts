@@ -8,8 +8,8 @@ import type { PdfPageState } from '@/types/notebook';
 import { normalizePdfPageState } from './pdfPageOperations.ts';
 import { pdfSurroundingGeometry } from '../../components/notebook/engine/pdfCoordinates.ts';
 import { resolvePageNoteSpace } from '../../lib/pageProperties.ts';
-import { currentPresentationTheme, presentationData, presentationImage } from '../../lib/themePresentation.ts';
-import type { PanvasTheme } from '../../lib/theme.ts';
+import { currentPresentationTheme, presentationData, presentationImage, printPresentationData } from '../../lib/themePresentation.ts';
+import type { PanvasTheme, PrintThemeMode } from '../../lib/theme.ts';
 
 export interface PdfAnnotationRenderResult {
   bytes: Uint8Array;
@@ -27,7 +27,10 @@ export async function renderPdfAnnotations(
   pageState?: PdfPageState,
   loadImage?: (fileId: string) => Promise<NotebookExportImage | undefined>,
   theme: PanvasTheme = currentPresentationTheme(),
+  printThemeMode?: PrintThemeMode,
 ): Promise<PdfAnnotationRenderResult> {
+  const explicitPrintSurface = printThemeMode === 'light' || printThemeMode === 'dark' || printThemeMode === 'ink';
+  const darkPrint = explicitPrintSurface && theme === 'dark';
   const document = await PDFDocument.load(originalBytes, { ignoreEncryption: false });
   const normalizedState = normalizePdfPageState(pageState, document.getPageCount());
   const sourcePages = document.getPages();
@@ -43,7 +46,9 @@ export async function renderPdfAnnotations(
 
   for (let pageIndex = 0; pageIndex < document.getPageCount(); pageIndex += 1) {
     const sourcePageNumber = normalizedState.pageOrder[pageIndex];
-    const drawing = presentationData(drawingsByPage[sourcePageNumber - 1], theme);
+    const drawing = explicitPrintSurface
+      ? printPresentationData(drawingsByPage[sourcePageNumber - 1], theme)
+      : presentationData(drawingsByPage[sourcePageNumber - 1], theme);
     const objects = drawing ? visibleObjects(drawing) : [];
     const pdfPage = document.getPage(pageIndex);
     // Enlarge only the exported sheet. Translate existing PDF streams upward
@@ -87,7 +92,7 @@ export async function renderPdfAnnotations(
           sourceY: geometry.offset.y,
           sourceWidth,
           sourceHeight,
-        }, fonts, report, String(sourcePageNumber)); exportedObjects += 1;
+        }, fonts, report, String(sourcePageNumber), darkPrint); exportedObjects += 1;
       } else if (object.type === 'image') {
         try {
           let image = imageCache.get(object.fileId);

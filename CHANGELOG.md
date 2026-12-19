@@ -2,6 +2,25 @@
 
 All notable Panvas changes are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.17.1] - 2026-12-19
+
+### Added
+
+- **Customization Settings Hub (`Settings -> Customization`)**: Lazy-loaded settings section grouping Print Output Theme selection, Ink / Brown theme original-colour preservation, and per-device Cloud Sync controls (`Two-Way`, `Upload-Only`, `Download-Only`) with a **Restore Previous Sync Snapshot** list and inline confirmation.
+- **Print Output Theme Modes**: Added `Follow current theme`, `Always Light (White)`, `Always Dark`, and `Always Ink` modes persisted in `localStorage` (`panvas-print-theme-mode`) and applied consistently across browser `@media print` (`html[data-print-theme]`), `beforeprint` handling, notebook PDF exports, and annotated PDF exports.
+- **Ink / Brown Theme Original-Colour Preservation**: Added a toggle (`panvas-ink-preserve-colors`) that keeps the warm Ink workspace chrome while disabling `--content-filter` saturation toning on canvas ink, paper backgrounds, and Follow-theme prints.
+- **Selected Ink Stroke Floating Toolbar & Context Menu Editing**: Added `FloatingInkSelectionToolbar` (8 curated colour swatches, custom colour picker, thickness presets `1.5`, `3`, `5`, `8`, and `0.5-16px` slider) anchored with viewport-clamped hysteresis next to selected strokes, plus Stroke Colour and Stroke Size presets (`Fine`, `Medium`, `Bold`, `Heavy`) inside `NotebookContextMenu`.
+- **Custom Notebook Cover Spine Matching & Manual Picker**: Extended custom image covers with optional `spineColor` and `spineColorMode` (`'auto' | 'manual'`), strict Electron IPC hex/mode validation, pure pixel-buffer dominant spine colour extraction (`extractDominantSpineColorFromPixels`), WCAG-AA contrast-safe spine ink derivation, preset swatches, custom color input, and an **Auto from cover** reset control in `NotebookCoverPicker`.
+- **Background Cloud Sync, Single-Pass Deduplication & Rollback Snapshots**: Added persistent `autoSync` and device-local `deviceSyncMode` (`two-way` / `upload-only` / `download-only`), `focus`/`visible`/`pageshow` and idle-gated `60 s` check triggers, `sessionStorage` session token continuity with `Resume Sync` CTAs, nested remote-apply guard, dirty-epoch single-pass deduplication, singleton browser digest caching, persisted clean workspace revisions, single end-of-cycle `catalog.json` writes with abort-safe baseline commits, and IndexedDB/Electron rollback snapshots (max 5).
+- **Library Folder Management, Drag-and-Drop & Custom Template Deletion**: Added global right-click `RenameEntityModal`, folder context and 3-dot menus, safe move-to-root folder deletion confirmation, `Move to folder…` / `Remove from folder` actions (including docs, slides, and PDF owning-notebook resolution), Library drag-and-drop into folders and `All Files`, and custom template deletion in both Library and `CreateDialog` (without cluttering TopBar breadcrumbs or the 3D Bookshelf action bar).
+- **Non-Blocking AI Context Snapshots & Streaming**: Added async `surfaceSnapshotAsync.ts` capture, lightweight `NotebookEngine.getDrawingSummary()`, and documented non-blocking streaming for linked builds while keeping the OSS Core build isolated.
+
+### Fixed
+
+- **Drawing Over Images & Ink Gesture Latency**: Promoted `WetInkSurface` and static `LayerCanvas` to isolated GPU compositor layers (`translateZ(0)`, `contain: 'strict'`), removed duplicate outer page shadow blur, routed highlighter (GPU `mixBlendMode: 'multiply'`), marker, pencil, and patterned pen through `WetInkSurface` instead of copying `liveSnapshotCanvas` or redrawing images on live strokes, bypassed `pencilSurface` for unclipped pencil strokes, only fell back to dirty-rect redraw when a shape on the same layer intersects, debounced overview repaints (`250 ms`), deferred mip-tier promotion redraws during drawing, decimated coarse-to-fine gesture recognition (`<= 128` pts), added monotonic zero-sort `inkSamples` fast path, removed the synchronous hold-snap backstop from `continueDrawing`, and kept Spacebar hand-pan selection intact while clearing on explicit Hand tool / non-edit switches.
+- **General Main-Thread Stutters**: Converted root/overlay/view bare Zustand subscriptions (`useKeyboardShortcuts`, `App`, `Toast`, `ContextMenu`, `CreateDialog`, `TrashSection`, `LibraryWorkspace`, `CommandPalette`, `ReferencePagePane`, `NotebookSidebar`, `useAutosave`) to targeted selectors / `getState()`.
+- **Double-Execution Undo Bug in Ink Colour Editing**: Updated `SelectionEngine.changeColor` to record already-applied mutations via `historyManager.pushExecuted(...)` and added atomic batch preview/commit helpers (`beginStrokeStyleBatch`, `previewSelectedStrokeColor`, `previewSelectedStrokeThickness`, `commitStrokeStyleBatch`) so slider drags repaint live and undo in a single `Ctrl+Z` step.
+
 ## [0.1.17] - 2026-12-03
 
 ### Added

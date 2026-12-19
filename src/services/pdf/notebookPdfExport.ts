@@ -18,8 +18,15 @@ import { DEFAULT_PAGE_LAYER_ID, createDefaultPageLayer } from '../../components/
 import type { NotebookCover, NotebookPage, NotebookSection } from '../../types/notebook.ts';
 import { resolveNotebookCover } from '../../lib/notebookCover.ts';
 import { resolveBasePageDimensions, resolvePageNoteSpace } from '../../lib/pageProperties.ts';
-import { currentPresentationTheme, presentationColor, presentationData, presentationImage } from '../../lib/themePresentation.ts';
-import type { PanvasTheme } from '../../lib/theme.ts';
+import {
+  currentPresentationTheme,
+  presentationColor,
+  presentationData,
+  presentationImage,
+  printPresentationData,
+  resolvePrintPresentationTheme,
+} from '../../lib/themePresentation.ts';
+import { getInkPreserveOriginalColors, type PanvasTheme, type PrintThemeMode } from '../../lib/theme.ts';
 import { marginRuling, MARGIN_RULE_ACCENT } from '../../components/notebook/templates/marginRuling.ts';
 import { documentInsets, positionedContentBottom } from '../../components/notebook/documentFlowGeometry.ts';
 
@@ -81,6 +88,10 @@ export interface NotebookPdfExportResult {
 export interface NotebookPdfExportInput {
   /** Current visual presentation; application chrome is not part of the sheet. */
   theme?: PanvasTheme;
+  /** Optional explicit print output mode from Customization settings. */
+  printThemeMode?: PrintThemeMode;
+  /** Optional Ink theme color-preservation override. */
+  inkPreserveOriginalColors?: boolean;
   pages?: NotebookPdfPageInput[];
   sections?: NotebookPdfSectionInput[];
   /** Present only for whole-notebook export. Page and section exports omit it. */
@@ -264,11 +275,12 @@ function drawSectionDivider(
   properties: PageProperties,
   fonts: Record<string, PDFFont>,
   result: NotebookPdfExportResult,
+  darkPrint = false,
 ) {
   const geometry = resolveNotebookPageGeometry(properties);
   if (!geometry) throw new Error(`Section “${section.name}” uses Custom size, but the current page schema stores no custom dimensions.`);
   const page = pdf.addPage([geometry.pdfWidth, geometry.pdfHeight]);
-  page.drawRectangle({ x: 0, y: 0, width: geometry.pdfWidth, height: geometry.pdfHeight, color: color(properties.paperColor, '#ffffff') });
+  page.drawRectangle({ x: 0, y: 0, width: geometry.pdfWidth, height: geometry.pdfHeight, color: color(properties.paperColor, darkPrint ? '#1A1D21' : '#ffffff') });
   const { sectionName, notebookName } = getSectionDividerContent(section);
   const titleSize = 30;
   const supportingSize = 12;
@@ -280,13 +292,13 @@ function drawSectionDivider(
     y: centerY,
     size: titleSize,
     font: fonts.bold,
-    color: color('#202124'),
+    color: color(darkPrint ? '#dce3eb' : '#202124'),
   });
   page.drawLine({
     start: { x: geometry.pdfWidth * 0.34, y: centerY - 20 },
     end: { x: geometry.pdfWidth * 0.66, y: centerY - 20 },
     thickness: 0.8,
-    color: color(properties.ruleLineColor, '#c8c3b8'),
+    color: color(properties.ruleLineColor, darkPrint ? '#52606f' : '#c8c3b8'),
     opacity: 0.8,
   });
   page.drawText(notebookName, {
@@ -294,7 +306,7 @@ function drawSectionDivider(
     y: centerY - 45,
     size: supportingSize,
     font: fonts.regular,
-    color: color('#666666'),
+    color: color(darkPrint ? '#a6b1be' : '#666666'),
   });
   result.sectionDividers.push({
     sectionId: section.id,
@@ -610,7 +622,7 @@ function textLines(content: any, result: NotebookPdfExportResult, pageId: string
 
 function fontFor(fonts: Record<string, PDFFont>, run: TextRun) { return fonts[run.bold ? (run.italic ? 'boldItalic' : 'bold') : (run.italic ? 'italic' : 'regular')]; }
 
-export function drawTextObject(page: PDFPage, object: TextObject, g: NotebookPageGeometry, fonts: Record<string, PDFFont>, result: NotebookPdfExportResult, pageId: string) {
+export function drawTextObject(page: PDFPage, object: TextObject, g: NotebookPageGeometry, fonts: Record<string, PDFFont>, result: NotebookPdfExportResult, pageId: string, darkPrint = false) {
   const sticky = object.metadata?.isStickyNote === true;
   const cx = (object.x + object.width / 2) * g.scaleX, cy = page.getHeight() - (object.y + (object.height ?? 180) / 2) * g.scaleY;
   const rotation = -(object.rotation ?? 0) * Math.PI / 180;
@@ -634,9 +646,10 @@ export function drawTextObject(page: PDFPage, object: TextObject, g: NotebookPag
   const warningCount = result.warnings.length;
   const rawMetaSize = object.metadata?.handwritingFontSize;
   const metaSize = typeof rawMetaSize === 'number' && Number.isFinite(rawMetaSize) && rawMetaSize > 0 ? rawMetaSize : 14;
-  const metaColor = typeof object.metadata?.color === 'string' ? object.metadata.color : '#000000';
+  const fallbackTextColor = darkPrint ? '#dce3eb' : '#000000';
+  const metaColor = typeof object.metadata?.color === 'string' ? object.metadata.color : fallbackTextColor;
   for (const line of textLines(object.content, result, pageId, object.id, metaSize, metaColor)) {
-    const rawRuns = line.prefix ? [{ text: line.prefix, bold: false, italic: false, size: 14, color: '#000000' }, ...line.runs] : line.runs;
+    const rawRuns = line.prefix ? [{ text: line.prefix, bold: false, italic: false, size: 14, color: fallbackTextColor }, ...line.runs] : line.runs;
     const runs = rawRuns.map(run => {
       const font = fontFor(fonts, run);
       return { ...run, font, safeText: safePdfText(font, run.text) };
@@ -658,7 +671,12 @@ export function drawTextObject(page: PDFPage, object: TextObject, g: NotebookPag
 }
 
 export async function exportNotebookPdf(input: NotebookPdfExportInput): Promise<NotebookPdfExportResult> {
-  const theme = input.theme ?? currentPresentationTheme();
+  const activeTheme = input.theme ?? currentPresentationTheme();
+  const printMode = input.printThemeMode;
+  const preserveInk = input.inkPreserveOriginalColors ?? getInkPreserveOriginalColors();
+  const theme = printMode ? resolvePrintPresentationTheme(printMode, activeTheme, preserveInk) : activeTheme;
+  const explicitPrintSurface = printMode === 'light' || printMode === 'dark' || printMode === 'ink';
+  const darkPrint = explicitPrintSurface && theme === 'dark';
   const result: NotebookPdfExportResult = { success: false, bytes: null, pageCount: 0, exportedObjects: 0, approximatedObjects: 0, unsupportedObjects: 0, warnings: [], sectionDividers: [], notebookCover: null };
   try {
     const sections = (input.sections ?? []).filter(section => section.pages.length > 0);
@@ -678,9 +696,9 @@ export async function exportNotebookPdf(input: NotebookPdfExportInput): Promise<
     }
     standalonePages.forEach(source => entries.push({ source }));
     for (const entry of entries) {
-      const source = presentationData(entry.source, theme);
+      const source = explicitPrintSurface ? printPresentationData(entry.source, theme) : presentationData(entry.source, theme);
       const section = entry.section;
-      if (section) drawSectionDivider(pdf, section, source.properties.pageSize === 'Infinite' ? { ...source.properties, pageSize: 'A4' } : source.properties, fonts, result);
+      if (section) drawSectionDivider(pdf, section, source.properties.pageSize === 'Infinite' ? { ...source.properties, pageSize: 'A4' } : source.properties, fonts, result, darkPrint);
       if (source.loadImportedPdf) {
         const imported = await source.loadImportedPdf(), original = await PDFDocument.load(imported.bytes);
         for (const page of await pdf.copyPages(original, original.getPageIndices())) pdf.addPage(page);
@@ -706,15 +724,15 @@ export async function exportNotebookPdf(input: NotebookPdfExportInput): Promise<
       try {
       for (let sheet = 0; sheet < sheetCount; sheet++) {
       const page = pdf.addPage([g.pdfWidth, g.pdfHeight]); sheets.push(page);
-      page.drawRectangle({ x: 0, y: 0, width: g.pdfWidth, height: g.pdfHeight, color: color(source.properties.paperColor, '#ffffff') });
+      page.drawRectangle({ x: 0, y: 0, width: g.pdfWidth, height: g.pdfHeight, color: color(source.properties.paperColor, darkPrint ? '#1A1D21' : '#ffffff') });
       drawTemplate(page, printProperties, g, result, source.id, theme);
       const hasNoteSpace = g.sourceX > 0 || g.sourceY > 0 || g.sourceWidth < g.logicalWidth || g.sourceHeight < g.logicalHeight;
-      if (hasNoteSpace) page.drawRectangle({ x: g.sourceX * g.scaleX, y: g.pdfHeight - (g.sourceY + g.sourceHeight) * g.scaleY, width: g.sourceWidth * g.scaleX, height: g.sourceHeight * g.scaleY, borderColor: color(source.properties.ruleLineColor, '#c8c3b8'), borderWidth: 0.35, opacity: 0.45 });
+      if (hasNoteSpace) page.drawRectangle({ x: g.sourceX * g.scaleX, y: g.pdfHeight - (g.sourceY + g.sourceHeight) * g.scaleY, width: g.sourceWidth * g.scaleX, height: g.sourceHeight * g.scaleY, borderColor: color(source.properties.ruleLineColor, darkPrint ? '#52606f' : '#c8c3b8'), borderWidth: 0.35, opacity: 0.45 });
       page.pushOperators(pushGraphicsState(), rectangle(0, 0, g.pdfWidth, g.pdfHeight), clip(), endPath(), concatTransformationMatrix(1, 0, 0, 1, g.sourceX * g.scaleX, (sheet * stride - g.sourceY) * g.scaleY));
       for (const object of visibleObjects(source.drawing)) {
         if (object.type === 'stroke') drawStroke(page, object, g);
         else if (object.type === 'shape') drawShape(page, object, g, result, source.id);
-        else if (object.type === 'text') drawTextObject(page, object, g, fonts, result, source.id);
+        else if (object.type === 'text') drawTextObject(page, object, g, fonts, result, source.id, darkPrint);
         else if (object.type === 'image') {
           try {
             let embedded = imageCache.get(object.fileId);

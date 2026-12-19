@@ -21,7 +21,8 @@ export const syncV2LocalSource: SyncV2LocalSource = {
   scanWorkspace: (workspaceId, options) => payloadSource.scanWorkspace(workspaceId, options),
   scanWorkspaceSnapshot: (workspaceId, options) => payloadSource.scanWorkspaceSnapshot(workspaceId, options),
   scanWorkspaceIncludingUnowned: (workspaceId, options) => payloadSource.scanWorkspaceIncludingUnowned!(workspaceId, options),
-  scanFreshWorkspace: (workspaceId, options) => new LocalSyncPayloadSource().scanWorkspaceIncludingUnowned!(workspaceId, options),
+  scanFreshWorkspace: (workspaceId, options) => payloadSource.scanFreshWorkspaceIncludingUnowned(workspaceId, options),
+  invalidateWorkspaceSnapshot: (workspaceId) => payloadSource.invalidateWorkspaceSnapshot(workspaceId),
   getRecoveryWorkspaceRoot: workspaceId => payloadSource.getRecoveryWorkspaceRoot(workspaceId),
 };
 
@@ -31,9 +32,9 @@ export const syncV2LocalAdapter: SyncV2LocalAdapter = {
     try {
       assertCurrent();
       traceSyncStage('adapter', 'apply-start', { workspace: anonymizeWorkspaceId(workspaceId), expected: expected.length, downloads: downloads.length, allowStaleOwnershipRepair });
-      // Validate outside the write transaction. Chromium can return an empty
-      // nested read transaction when the database is already being written.
-      const fresh = await new LocalSyncPayloadSource().scanWorkspaceIncludingUnowned(workspaceId, { slicer });
+      // Validate outside the write transaction using the reused payload source
+      // so digest caches survive across scan and apply without redundant re-hashing.
+      const fresh = await payloadSource.scanFreshWorkspaceIncludingUnowned(workspaceId, { slicer });
       const byKey = new Map(fresh.map(item => [`${item.entityType}:${item.entityId}`, item]));
       for (const item of expected) {
         if (slicer?.shouldYield()) await slicer.checkpoint();

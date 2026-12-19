@@ -19,6 +19,24 @@ import {
 
 type ContextMenuExportTarget = NotebookExportCommandTarget | PageExportCommandTarget | SectionExportCommandTarget;
 
+export type RenameEntityType = 'workspace' | 'folder' | 'notebook' | 'section' | 'page' | 'canvas' | 'document' | 'presentation';
+
+export interface RenameModalTarget {
+  id: string;
+  type: RenameEntityType;
+  currentName: string;
+}
+
+export interface DeleteFolderPromptTarget {
+  id: string;
+  name: string;
+}
+
+export interface ContextMenuMeta {
+  name?: string;
+  folderId?: string | null;
+}
+
 /** Stored theme + its resolved value, read once at store creation. */
 function readStoredTheme(): { theme: PanvasTheme; resolved: ResolvedTheme } {
   const theme = readAndMigrateTheme();
@@ -82,15 +100,32 @@ interface UIState {
     x: number;
     y: number;
     targetId: string | null;
-    targetType: 'workspace' | 'folder' | 'notebook' | 'section' | 'page' | 'canvas' | 'document' | 'presentation' | null;
+    targetType: RenameEntityType | null;
     exportTarget: ContextMenuExportTarget | null;
+    targetName: string | null;
+    targetFolderId: string | null;
   };
-  openContextMenu: (x: number, y: number, targetId: string, targetType: 'workspace' | 'folder' | 'notebook' | 'section' | 'page' | 'canvas' | 'document' | 'presentation', exportTarget?: ContextMenuExportTarget | null) => void;
+  openContextMenu: (
+    x: number,
+    y: number,
+    targetId: string,
+    targetType: RenameEntityType,
+    exportTarget?: ContextMenuExportTarget | null,
+    meta?: ContextMenuMeta | null,
+  ) => void;
   closeContextMenu: () => void;
 
   // Rename
   renamingId: string | null;
   setRenamingId: (id: string | null) => void;
+  renameModalTarget: RenameModalTarget | null;
+  openRenameModal: (target: RenameModalTarget) => void;
+  closeRenameModal: () => void;
+
+  // Safe delete folder confirmation prompt
+  deleteFolderPrompt: DeleteFolderPromptTarget | null;
+  openDeleteFolderPrompt: (target: DeleteFolderPromptTarget) => void;
+  closeDeleteFolderPrompt: () => void;
 
   // Toast notifications
   toast: { message: string; type: 'info' | 'success' | 'error' } | null;
@@ -165,8 +200,6 @@ export const useUIStore = create<UIState>()(
   closeInlineCreate: () => set({ inlineCreate: null }),
 
   // Context menu
-
-  // Context menu
   contextMenu: {
     isOpen: false,
     x: 0,
@@ -174,17 +207,45 @@ export const useUIStore = create<UIState>()(
     targetId: null,
     targetType: null,
     exportTarget: null,
+    targetName: null,
+    targetFolderId: null,
   },
-  openContextMenu: (x, y, targetId, targetType, exportTarget = null) => set({
-    contextMenu: { isOpen: true, x, y, targetId, targetType, exportTarget },
+  openContextMenu: (x, y, targetId, targetType, exportTarget = null, meta = null) => set({
+    contextMenu: {
+      isOpen: true,
+      x,
+      y,
+      targetId,
+      targetType,
+      exportTarget,
+      targetName: meta?.name ?? null,
+      targetFolderId: meta?.folderId ?? null,
+    },
   }),
   closeContextMenu: () => set({
-    contextMenu: { isOpen: false, x: 0, y: 0, targetId: null, targetType: null, exportTarget: null },
+    contextMenu: {
+      isOpen: false,
+      x: 0,
+      y: 0,
+      targetId: null,
+      targetType: null,
+      exportTarget: null,
+      targetName: null,
+      targetFolderId: null,
+    },
   }),
 
   // Rename
   renamingId: null,
   setRenamingId: (id) => set({ renamingId: id }),
+  renameModalTarget: null,
+  openRenameModal: (target) => set({ renameModalTarget: target }),
+  closeRenameModal: () => set({ renameModalTarget: null }),
+
+  // Safe delete folder confirmation prompt
+  deleteFolderPrompt: null,
+  openDeleteFolderPrompt: (target) => set({ deleteFolderPrompt: target }),
+  closeDeleteFolderPrompt: () => set({ deleteFolderPrompt: null }),
 
   // Toast
   toast: null,

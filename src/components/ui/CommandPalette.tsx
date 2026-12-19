@@ -44,12 +44,24 @@ interface CommandItem {
 
 export function CommandPalette() {
   const [, navigate] = useLocation();
-  const { isCommandPaletteOpen, closeCommandPalette, openCreateDialog, toggleSidebar } = useUIStore();
-  const {
-    activeWorkspaceId, folders, canvasFiles, notebooks, notebookSections, notebookPages,
-    setActiveWorkspace, loadWorkspaceContents, setActiveCanvas, setActiveNotebook, setActiveNotebookSection, setActivePage,
-  } = useWorkspaceStore();
-  const { addBlock, currentData } = useCanvasStore();
+  const isCommandPaletteOpen = useUIStore(state => state.isCommandPaletteOpen);
+  const closeCommandPalette = useUIStore(state => state.closeCommandPalette);
+  const openCreateDialog = useUIStore(state => state.openCreateDialog);
+  const toggleSidebar = useUIStore(state => state.toggleSidebar);
+  const activeWorkspaceId = useWorkspaceStore(state => state.activeWorkspaceId);
+  const folders = useWorkspaceStore(state => state.folders);
+  const canvasFiles = useWorkspaceStore(state => state.canvasFiles);
+  const notebooks = useWorkspaceStore(state => state.notebooks);
+  const notebookSections = useWorkspaceStore(state => state.notebookSections);
+  const notebookPages = useWorkspaceStore(state => state.notebookPages);
+  const setActiveWorkspace = useWorkspaceStore(state => state.setActiveWorkspace);
+  const loadWorkspaceContents = useWorkspaceStore(state => state.loadWorkspaceContents);
+  const setActiveCanvas = useWorkspaceStore(state => state.setActiveCanvas);
+  const setActiveNotebook = useWorkspaceStore(state => state.setActiveNotebook);
+  const setActiveNotebookSection = useWorkspaceStore(state => state.setActiveNotebookSection);
+  const setActivePage = useWorkspaceStore(state => state.setActivePage);
+  const addBlock = useCanvasStore(state => state.addBlock);
+  const currentData = useCanvasStore(state => state.currentData);
   const userId = useAuthStore(state => state.user?.id ?? null);
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);

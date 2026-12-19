@@ -136,6 +136,26 @@ function writeStoredIdDeferred(key: string, value: string | null, delayMs = 500)
   (deferredStorageTimer as unknown as { unref?: () => void })?.unref?.();
 }
 
+/** Collects active entities directly inside a folder that must be moved to root before deleting it. */
+export function collectFolderContentsToMoveToRoot(
+  folderId: string,
+  state: {
+    folders: ReadonlyArray<Folder>;
+    notebooks: ReadonlyArray<Notebook>;
+    canvasFiles: ReadonlyArray<CanvasFile>;
+  },
+): {
+  childFolders: Folder[];
+  childNotebooks: Notebook[];
+  childCanvases: CanvasFile[];
+} {
+  return {
+    childFolders: state.folders.filter(item => item.parentId === folderId && !item.deletedAt),
+    childNotebooks: state.notebooks.filter(item => item.folderId === folderId && !item.deletedAt),
+    childCanvases: state.canvasFiles.filter(item => item.folderId === folderId && !item.deletedAt),
+  };
+}
+
 interface WorkspaceState {
   // Data
   workspaces: Workspace[];
@@ -201,6 +221,7 @@ interface WorkspaceState {
   renameFolder: (id: string, name: string) => Promise<void>;
   updateFolderAppearance: (id: string, appearance: Pick<Folder, 'color' | 'icon'>) => Promise<void>;
   deleteFolder: (id: string) => Promise<void>;
+  deleteFolderMoveContentsToRoot: (id: string) => Promise<void>;
   toggleFolderExpanded: (id: string) => Promise<void>;
   moveFolder: (id: string, newWorkspaceId: string, newParentId?: string | null) => Promise<void>;
 
@@ -908,10 +929,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   renameFolder: async (id: string, name: string) => {
-    const wsId = get().activeWorkspaceId;
+    const wsId = get().folders.find(item => item.id === id)?.workspaceId ?? get().activeWorkspaceId;
     if (!wsId) return;
     const userId = useAuthStore.getState().user?.id ?? null;
     await folderRepository.rename(userId, wsId, id, name);
+    journalChange({ entityType: 'folder', entityId: id, workspaceId: wsId, operation: 'update', payload: { name } });
     await get().loadWorkspaceContents(wsId);
   },
 
@@ -931,6 +953,63 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     journalChange({ entityType: 'folder', entityId: id, workspaceId: wsId, operation: 'delete', deletedAt: Date.now() });
     await get().loadWorkspaceContents(wsId);
     await get().loadTrash();
+  },
+
+  deleteFolderMoveContentsToRoot: async (id: string) => {
+    const state = get();
+    const folder = state.folders.find(item => item.id === id);
+    const wsId = folder?.workspaceId ?? state.activeWorkspaceId;
+    if (!wsId || !folder) return;
+    const userId = useAuthStore.getState().user?.id ?? null;
+    const { childFolders, childNotebooks, childCanvases } = collectFolderContentsToMoveToRoot(id, state);
+
+    for (const childFolder of childFolders) {
+      await folderRepository.move(userId, childFolder.id, wsId, null);
+      journalChange({ entityType: 'folder', entityId: childFolder.id, workspaceId: wsId, operation: 'update', payload: { parentId: null } });
+    }
+
+    for (const notebook of childNotebooks) {
+      await notebookRepository.move(notebook.id, wsId, null, notebook.parentNotebookId ?? null);
+      journalChange({ entityType: 'notebook', entityId: notebook.id, workspaceId: wsId, operation: 'update', payload: { folderId: null } });
+    }
+
+    for (const canvas of childCanvases) {
+      await canvasRepository.move(userId, canvas.id, wsId, null, canvas.notebookId ?? null, canvas.sectionId ?? null);
+      journalChange({ entityType: 'canvasFile', entityId: canvas.id, workspaceId: wsId, operation: 'update', payload: { folderId: null } });
+    }
+
+    try {
+      const { getProFeaturesExtension } = await import('@/lib/proExtensionRegistry');
+      const pro = getProFeaturesExtension();
+      if (pro) {
+        const [docs, decks] = await Promise.all([
+          pro.listWordDocs(wsId),
+          pro.listSlideDecks(wsId),
+        ]);
+        for (const doc of docs) {
+          if (doc.folderId === id && !doc.deletedAt) {
+            await pro.moveWordDocLocation(doc.id, {
+              notebookId: doc.notebookId ?? null,
+              sectionId: doc.sectionId ?? null,
+              folderId: null,
+            });
+          }
+        }
+        for (const deck of decks) {
+          if (deck.folderId === id && !deck.deletedAt) {
+            await pro.moveSlideDeckLocation(deck.id, {
+              notebookId: deck.notebookId ?? null,
+              sectionId: deck.sectionId ?? null,
+              folderId: null,
+            });
+          }
+        }
+      }
+    } catch {
+      // Pro office extensions are optional; core folder deletion still proceeds safely.
+    }
+
+    await get().deleteFolder(id);
   },
 
   toggleFolderExpanded: async (id: string) => {
@@ -1270,9 +1349,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   renameNotebook: async (id: string, name: string) => {
-    const wsId = get().activeWorkspaceId;
+    const wsId = get().notebooks.find(item => item.id === id)?.workspaceId ?? get().activeWorkspaceId;
     if (!wsId) return;
     await notebookRepository.rename(wsId, id, name);
+    journalChange({ entityType: 'notebook', entityId: id, workspaceId: wsId, operation: 'update', payload: { name } });
     await get().loadWorkspaceContents(wsId);
   },
   updateNotebookCover: async (id: string, cover: NotebookCover) => {

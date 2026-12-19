@@ -228,7 +228,7 @@ test('cloud entry points use the canonical Google Drive Cloud Sync workspace', a
   ]);
   assert.match(topbar, /SyncIndicator onOpenCloudSync={openCloudSync}/);
   assert.match(topbar, /navigateToLibraryView\('cloud'\)/);
-  assert.match(indicator, /aria-label=\{onOpenCloudSync \? 'Open Cloud Sync'/);
+  assert.match(indicator, /aria-label=\{showResumeSync \? 'Resume Sync' : onOpenCloudSync \? 'Open Cloud Sync'/);
   assert.match(guard, /navigateToLibraryView\('cloud'\)/);
   assert.doesNotMatch(guard, /navigate\('\/auth\/(login|signup)'\)/);
   assert.match(palette, /label: 'Cloud Sync'/);

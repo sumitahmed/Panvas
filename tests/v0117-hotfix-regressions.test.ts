@@ -772,8 +772,8 @@ test('Adaptive dual-lane transfer scheduler runs 6 small + 2 large on manual, st
   assert.equal(manualPolicy.largeConcurrency, 2);
 
   const bgPolicy = transferPolicyForMode(false);
-  assert.equal(bgPolicy.largeConcurrency, 1);
-  assert.equal(bgPolicy.smallConcurrency, 2);
+  assert.equal(bgPolicy.largeConcurrency, 2);
+  assert.equal(bgPolicy.smallConcurrency, 4);
 
   // 2. Step-down 6 -> 3 -> 2 on rate limits
   const controller = new AdaptiveConcurrencyController(manualPolicy);

@@ -7,6 +7,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { OverlayManager } from '@/components/ui/OverlayManager';
 import type { Editor } from '@tiptap/core';
 import { DocumentationControls } from './DocumentationControls';
+import { INK_SELECTION_SWATCHES } from './FloatingInkSelectionToolbar';
 import type { NotebookEngine } from './engine/NotebookEngine';
 import { canUseDocumentLayoutHistory, runDocumentLayoutHistory } from './documentLayoutTransition';
 import {
@@ -129,9 +130,27 @@ export const NotebookContextMenu: React.FC<NotebookContextMenuProps> = ({
   if (!state.isOpen) return null;
 
   const editor = state.editor && !state.editor.isDestroyed ? state.editor : null;
+  const hasSelectedStrokes = Boolean(engine && engine.selection.hasSelectedStrokes());
+  const strokeSummary = hasSelectedStrokes && engine ? engine.selection.getSelectedStrokeStyleSummary() : null;
   const menuWidth = editor ? 310 : 216;
   const handleAction = (cmd: ContextMenuCommand) => {
     onCommand(cmd);
+    onClose();
+  };
+
+  const handleStrokeColor = (color: string) => {
+    if (!engine) return;
+    if (engine.selection.changeColor(color)) {
+      engine.input.notifyChange();
+    }
+    onClose();
+  };
+
+  const handleStrokeThickness = (thickness: number) => {
+    if (!engine) return;
+    if (engine.selection.changeThickness(thickness)) {
+      engine.input.notifyChange();
+    }
     onClose();
   };
 
@@ -188,6 +207,65 @@ export const NotebookContextMenu: React.FC<NotebookContextMenuProps> = ({
               <MenuItem icon={<Wand2 size={13} className={secIcon} />} label="Tidy Handwriting" onClick={() => handleAction('tidyHandwriting')} />
               <MenuItem icon={<Languages size={13} className="text-blue-400" />} label="Convert to Text" onClick={() => handleAction('convertHandwriting')} />
               <MenuItem icon={<Sigma size={13} className="text-purple-400" />} label="Convert to Math" onClick={() => handleAction('convertHandwritingMath')} />
+            </>
+          )}
+
+          {hasSelectedStrokes && !state.isTextEditing && (
+            <>
+              <div className="my-1 border-t border-panvas-border-subtle" />
+              <div className="px-2.5 py-1.5" role="group" aria-label="Stroke Colour">
+                <p className="mb-1.5 text-2xs font-medium text-panvas-text-secondary">Stroke Colour</p>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {INK_SELECTION_SWATCHES.map(swatch => {
+                    const active = strokeSummary?.color?.toLowerCase() === swatch.toLowerCase();
+                    return (
+                      <button
+                        key={swatch}
+                        type="button"
+                        aria-label={`Set stroke colour ${swatch}`}
+                        aria-pressed={active}
+                        onClick={() => handleStrokeColor(swatch)}
+                        className={`h-5 w-5 rounded-full border transition-transform duration-150 ease-out hover:scale-110 active:scale-[0.97] focus-ring ${
+                          active
+                            ? 'border-panvas-accent-blue ring-2 ring-panvas-accent-blue/40'
+                            : 'border-panvas-border-strong'
+                        }`}
+                        style={{ backgroundColor: swatch }}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+              <div className="px-2.5 py-1.5" role="group" aria-label="Stroke Size">
+                <p className="mb-1.5 text-2xs font-medium text-panvas-text-secondary">Stroke Size</p>
+                <div className="grid grid-cols-4 gap-1">
+                  {([
+                    { label: 'Fine', size: 1.5 },
+                    { label: 'Medium', size: 3 },
+                    { label: 'Bold', size: 5 },
+                    { label: 'Heavy', size: 8 },
+                  ] as const).map(preset => {
+                    const active = strokeSummary?.thickness !== null
+                      && strokeSummary?.thickness !== undefined
+                      && Math.abs(strokeSummary.thickness - preset.size) < 0.05;
+                    return (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => handleStrokeThickness(preset.size)}
+                        className={`rounded-md border px-1 py-1 text-2xs font-medium transition-colors duration-150 ease-out active:scale-[0.97] focus-ring ${
+                          active
+                            ? 'border-panvas-accent-blue bg-panvas-bg-active text-panvas-text-primary'
+                            : 'border-panvas-border-subtle bg-panvas-bg-secondary text-panvas-text-secondary hover:bg-panvas-bg-hover hover:text-panvas-text-primary'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </>
           )}
 

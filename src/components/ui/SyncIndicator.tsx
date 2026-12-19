@@ -11,10 +11,21 @@ import { CLOUD_SYNC_ENABLED, CLOUD_SYNC_V2_ENABLED } from '@/config/features';
 import { getCloudSyncPresentation } from '@/services/cloudsync/presentation';
 
 export function SyncIndicator({ onOpenCloudSync }: { onOpenCloudSync?: () => void } = {}) {
-  const { statusByProvider, connectionByProvider, triggerSync, lastError, reviewItems, workspaceRecoveryIssues } = useCloudSyncStore(
+  const {
+    statusByProvider,
+    connectionByProvider,
+    deviceSyncMode,
+    needsBrowserReauth,
+    triggerSync,
+    lastError,
+    reviewItems,
+    workspaceRecoveryIssues,
+  } = useCloudSyncStore(
     useShallow(state => ({
       statusByProvider: state.statusByProvider,
       connectionByProvider: state.connectionByProvider,
+      deviceSyncMode: state.deviceSyncMode,
+      needsBrowserReauth: state.needsBrowserReauth,
       triggerSync: state.triggerSync,
       lastError: state.lastError,
       reviewItems: state.reviewItems,
@@ -23,15 +34,29 @@ export function SyncIndicator({ onOpenCloudSync }: { onOpenCloudSync?: () => voi
   );
   const gdConnection = connectionByProvider.googledrive;
   const gdStatus = statusByProvider.googledrive;
+  const isElectron = typeof window !== 'undefined' && Boolean(window.panvas);
   const recoveryOnly = gdStatus === 'synced-review' && workspaceRecoveryIssues.length > 0 && reviewItems.length === 0;
+  const showResumeSync = Boolean(gdConnection && gdStatus !== 'disconnected' && !isElectron && needsBrowserReauth && gdStatus !== 'auth-expired');
+  const modeSuffix = deviceSyncMode === 'upload-only'
+    ? 'Upload-Only'
+    : deviceSyncMode === 'download-only'
+      ? 'Download-Only'
+      : null;
 
   const presentation = getCloudSyncPresentation({ enabled: CLOUD_SYNC_V2_ENABLED || CLOUD_SYNC_ENABLED, status: gdStatus, connection: gdConnection, lastError, recoveryOnly });
 
   let icon: React.ReactNode = <Cloud size={13} className="text-panvas-accent-green" aria-hidden="true" />;
-  const label = presentation.indicatorLabel;
-  const title = presentation.title;
+  const label = showResumeSync ? 'Resume Sync' : presentation.indicatorLabel;
+  const title = showResumeSync
+    ? 'Session expired. Click to resume Google Drive sync.'
+    : modeSuffix
+      ? `${presentation.title} (${modeSuffix})`
+      : presentation.title;
   let color = 'text-panvas-text-secondary';
-  if (presentation.kind === 'disconnected') {
+  if (showResumeSync) {
+    icon = <RefreshCw size={12} className="text-panvas-accent-amber" aria-hidden="true" />;
+    color = 'text-panvas-accent-amber';
+  } else if (presentation.kind === 'disconnected') {
     icon = <CloudOff size={13} aria-hidden="true" />;
     color = 'text-panvas-text-tertiary';
   } else if (presentation.kind === 'offline') {
@@ -45,12 +70,31 @@ export function SyncIndicator({ onOpenCloudSync }: { onOpenCloudSync?: () => voi
     color = gdStatus === 'account-migration-required' || gdStatus === 'synced-review' ? 'text-panvas-accent-amber' : 'text-panvas-accent-rose';
   }
 
-  const className = `flex items-center gap-1.5 rounded px-2 py-1 transition-colors focus-ring ${color} ${onOpenCloudSync ? 'hover:bg-panvas-bg-hover hover:text-panvas-text-primary' : ''}`;
-  const handleClick = () => onOpenCloudSync ? onOpenCloudSync() : void triggerSync();
+  const className = `flex items-center gap-1.5 rounded px-2 py-1 transition-colors duration-150 ease-out active:scale-[0.97] focus-ring ${color} ${onOpenCloudSync || showResumeSync ? 'hover:bg-panvas-bg-hover hover:text-panvas-text-primary' : ''}`;
+  const handleClick = () => {
+    if (showResumeSync) {
+      // Preserve synchronous user gesture for GIS token re-authorization.
+      void triggerSync(undefined, { manual: true });
+      return;
+    }
+    if (onOpenCloudSync) onOpenCloudSync();
+    else void triggerSync();
+  };
   return (
-    <button type="button" onClick={handleClick} className={className} title={title} aria-label={onOpenCloudSync ? 'Open Cloud Sync' : label}>
+    <button
+      type="button"
+      onClick={handleClick}
+      className={className}
+      title={title}
+      aria-label={showResumeSync ? 'Resume Sync' : onOpenCloudSync ? 'Open Cloud Sync' : label}
+    >
       {icon}
       <span className="text-[10px] font-medium tracking-wide max-[599px]:sr-only">{label}</span>
+      {modeSuffix && !showResumeSync && gdStatus !== 'disconnected' && (
+        <span className="rounded bg-panvas-bg-secondary px-1 py-0.5 text-[9px] font-medium text-panvas-text-tertiary max-[799px]:hidden">
+          {modeSuffix}
+        </span>
+      )}
     </button>
   );
 }

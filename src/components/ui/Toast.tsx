@@ -8,7 +8,8 @@ import { CheckCircle, AlertCircle, Info, X } from 'lucide-react';
 import { useUIStore } from '@/stores/uiStore';
 
 export function Toast() {
-  const { toast, clearToast } = useUIStore();
+  const toast = useUIStore(state => state.toast);
+  const clearToast = useUIStore(state => state.clearToast);
 
   const icons = {
     info: <Info size={15} className="text-panvas-accent-blue" />,

@@ -22,7 +22,24 @@ export interface LocalChangeRecord {
   deletedAt?: number | null;
 }
 
+let applyingRemoteSyncDepth = 0;
+
+/** Marks remote sync application / projection refresh as active so applied rows
+ *  never re-dirty local epochs or schedule a redundant follow-up sync pass. */
+export function setApplyingRemoteSync(active: boolean): void {
+  if (active) {
+    applyingRemoteSyncDepth += 1;
+  } else if (applyingRemoteSyncDepth > 0) {
+    applyingRemoteSyncDepth -= 1;
+  }
+}
+
+export function isApplyingRemoteSync(): boolean {
+  return applyingRemoteSyncDepth > 0;
+}
+
 export async function recordLocalChange(change: LocalChangeRecord): Promise<void> {
+  if (isApplyingRemoteSync()) return;
   // If IndexedDB is not present in the runtime environment (e.g. Node test runner),
   // safely fail-closed and return immediately.
   if (typeof indexedDB === 'undefined' && typeof (globalThis as any).indexedDB === 'undefined') {

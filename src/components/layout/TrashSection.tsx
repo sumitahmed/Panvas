@@ -7,21 +7,19 @@ import { trashCountdown } from '@/services/cloudsync/trash';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 
 export function TrashSection() {
-  const {
-    workspaces,
-    folders,
-    notebooks,
-    notebookSections,
-    deletedWorkspaces,
-    deletedFolders,
-    deletedCanvases,
-    deletedNotebooks,
-    deletedSections,
-    deletedPages,
-    restoreItem,
-    permanentlyDeleteItem,
-    permanentlyDeleteAllTrash,
-  } = useWorkspaceStore();
+  const workspaces = useWorkspaceStore(state => state.workspaces);
+  const folders = useWorkspaceStore(state => state.folders);
+  const notebooks = useWorkspaceStore(state => state.notebooks);
+  const notebookSections = useWorkspaceStore(state => state.notebookSections);
+  const deletedWorkspaces = useWorkspaceStore(state => state.deletedWorkspaces);
+  const deletedFolders = useWorkspaceStore(state => state.deletedFolders);
+  const deletedCanvases = useWorkspaceStore(state => state.deletedCanvases);
+  const deletedNotebooks = useWorkspaceStore(state => state.deletedNotebooks);
+  const deletedSections = useWorkspaceStore(state => state.deletedSections);
+  const deletedPages = useWorkspaceStore(state => state.deletedPages);
+  const restoreItem = useWorkspaceStore(state => state.restoreItem);
+  const permanentlyDeleteItem = useWorkspaceStore(state => state.permanentlyDeleteItem);
+  const permanentlyDeleteAllTrash = useWorkspaceStore(state => state.permanentlyDeleteAllTrash);
 
   const [isExpanded, setIsExpanded] = React.useState(false);
   const [isDeleteAllDialogOpen, setIsDeleteAllDialogOpen] = React.useState(false);
@@ -29,14 +27,33 @@ export function TrashSection() {
   const totalItems = deletedWorkspaces.length + deletedFolders.length + deletedCanvases.length
     + deletedNotebooks.length + deletedSections.length + deletedPages.length;
 
-  const allWorkspaces = [...workspaces, ...deletedWorkspaces];
-  const allFolders = [...folders, ...deletedFolders];
-  const allNotebooks = [...notebooks, ...deletedNotebooks];
-  const allSections = [...notebookSections, ...deletedSections];
-  const wsMap = new Map(allWorkspaces.map(w => [w.id, w.name]));
-  const folderMap = new Map(allFolders.map(f => [f.id, f]));
-  const nbMap = new Map(allNotebooks.map(n => [n.id, n]));
-  const secMap = new Map(allSections.map(s => [s.id, s]));
+  const { wsMap, folderMap, nbMap, secMap } = React.useMemo(() => {
+    if (!isExpanded) {
+      return {
+        wsMap: new Map<string, string>(),
+        folderMap: new Map<string, typeof folders[number]>(),
+        nbMap: new Map<string, typeof notebooks[number]>(),
+        secMap: new Map<string, typeof notebookSections[number]>(),
+      };
+    }
+    const nextWs = new Map<string, string>();
+    for (const w of workspaces) nextWs.set(w.id, w.name);
+    for (const w of deletedWorkspaces) nextWs.set(w.id, w.name);
+
+    const nextFolders = new Map<string, typeof folders[number]>();
+    for (const f of folders) nextFolders.set(f.id, f);
+    for (const f of deletedFolders) nextFolders.set(f.id, f);
+
+    const nextNbs = new Map<string, typeof notebooks[number]>();
+    for (const n of notebooks) nextNbs.set(n.id, n);
+    for (const n of deletedNotebooks) nextNbs.set(n.id, n);
+
+    const nextSecs = new Map<string, typeof notebookSections[number]>();
+    for (const s of notebookSections) nextSecs.set(s.id, s);
+    for (const s of deletedSections) nextSecs.set(s.id, s);
+
+    return { wsMap: nextWs, folderMap: nextFolders, nbMap: nextNbs, secMap: nextSecs };
+  }, [isExpanded, workspaces, deletedWorkspaces, folders, deletedFolders, notebooks, deletedNotebooks, notebookSections, deletedSections]);
 
   const formatOrigin = (wsId?: string | null, fId?: string | null, nbId?: string | null, sId?: string | null) => {
     const parts: string[] = [];

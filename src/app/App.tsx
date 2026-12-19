@@ -89,8 +89,10 @@ function LegacyAuthFallback() {
 
 export function App() {
   const [isReady, setIsReady] = useState(false);
-  const { loadWorkspaces, loadRecentFiles, loadTrash } = useWorkspaceStore();
-  const { initAuth } = useAuthStore();
+  const loadWorkspaces = useWorkspaceStore(state => state.loadWorkspaces);
+  const loadRecentFiles = useWorkspaceStore(state => state.loadRecentFiles);
+  const loadTrash = useWorkspaceStore(state => state.loadTrash);
+  const initAuth = useAuthStore(state => state.initAuth);
   const isCommandPaletteOpen = useUIStore(state => state.isCommandPaletteOpen);
   const { features: proFeatures, account: proAccount } = useProExtensionRegistry();
 

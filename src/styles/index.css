@@ -1334,6 +1334,81 @@
   filter: var(--content-filter);
 }
 
+/* Preserve original page backgrounds and ink colours while keeping warm Ink chrome. */
+.theme-ink.panvas-ink-preserve-colors {
+  --content-filter: none;
+}
+.theme-ink.panvas-ink-preserve-colors .panvas-ink-palette,
+.theme-ink.panvas-ink-preserve-colors .panvas-tool-ink-bar,
+.theme-ink.panvas-ink-preserve-colors [data-stable-page-visual] > *,
+.theme-ink.panvas-ink-preserve-colors [data-live-page-visual] > *,
+.theme-ink.panvas-ink-preserve-colors .panvas-colored-content,
+.theme-ink.panvas-ink-preserve-colors [data-text-object-id],
+.theme-ink.panvas-ink-preserve-colors .panvas-notebook-viewport svg[style*="color"],
+.theme-ink.panvas-ink-preserve-colors .panvas-notebook-viewport input[type="color"],
+.theme-ink.panvas-ink-preserve-colors :is(.panvas-toolbar-surface, .panvas-menu, .panvas-overlay, .panvas-floating-surface) svg[style*="color"],
+.theme-ink.panvas-ink-preserve-colors :is(.panvas-toolbar-surface, .panvas-floating-surface) input[type="color"] {
+  filter: none;
+}
+
+@media print {
+  html[data-print-theme="light"],
+  html[data-print-theme="dark"],
+  html[data-print-theme="ink"] {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  html[data-print-theme="light"],
+  html[data-print-theme="light"] body {
+    --content-filter: none;
+    background: #ffffff !important;
+    color: #20242a !important;
+  }
+  html[data-print-theme="light"] .panvas-notebook-viewport,
+  html[data-print-theme="light"] [data-page-id] {
+    background-color: #ffffff !important;
+    color: #20242a !important;
+  }
+  html[data-print-theme="light"] :is([data-stable-page-visual] > *, [data-live-page-visual] > *, .panvas-colored-content, [data-text-object-id]) {
+    filter: none !important;
+  }
+
+  html[data-print-theme="dark"],
+  html[data-print-theme="dark"] body {
+    background: #1a1d21 !important;
+    color: #dce3eb !important;
+  }
+  html[data-print-theme="dark"] .panvas-notebook-viewport,
+  html[data-print-theme="dark"] [data-page-id] {
+    background-color: #1a1d21 !important;
+    color: #dce3eb !important;
+  }
+  html[data-print-theme="dark"] :is(.panvas-document-text, .panvas-document-text .prose, .panvas-document-content) {
+    color: #dce3eb !important;
+    --tw-prose-body: #dce3eb;
+    --tw-prose-headings: #dce3eb;
+    --tw-prose-bold: #dce3eb;
+    --tw-prose-links: #8ab8ff;
+    --tw-prose-code: #dce3eb;
+  }
+
+  html[data-print-theme="ink"],
+  html[data-print-theme="ink"] body {
+    --content-filter: saturate(0.5);
+    background: #f1edde !important;
+    color: #2b2924 !important;
+  }
+  html[data-print-theme="ink"] .panvas-notebook-viewport,
+  html[data-print-theme="ink"] [data-page-id] {
+    background-color: #f1edde !important;
+    color: #2b2924 !important;
+  }
+  html[data-print-theme="ink"] :is([data-stable-page-visual] > *, [data-live-page-visual] > *, .panvas-colored-content, [data-text-object-id]) {
+    filter: saturate(0.5) !important;
+  }
+}
+
 /* Black/graphite tool symbols use a legible dark-theme foreground. The quick
    color swatches continue to show the configured ink, which is never changed. */
 .dark .panvas-tool-glyph:is([style*="color: rgb(0, 0, 0)"], [style*="color: rgb(51, 51, 51)"]) {

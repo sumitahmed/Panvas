@@ -12,6 +12,7 @@ import { validateEntityName } from '@/lib/entityName';
 import { NotebookCoverThumbnail } from '@/components/library/NotebookCoverThumbnail';
 import { MAX_HIERARCHY_DEPTH } from '@/lib/hierarchyTree';
 import { getProFeaturesExtension, useProExtensionRegistry } from '@/lib/proExtensionRegistry';
+import { LIBRARY_ITEM_DND_MIME, parseLibraryDragItem } from '@/components/library/FilePreviewCards';
 
 export type DropPosition = 'before' | 'inside' | 'after';
 
@@ -101,7 +102,7 @@ export const WorkspaceTree = React.memo(function WorkspaceTree({ workspaceId }: 
   const handleRootDrop = async (event: React.DragEvent) => {
     event.preventDefault();
     setIsDragOverRoot(false);
-    const raw = event.dataTransfer.getData('application/json');
+    const raw = event.dataTransfer.getData('application/json') || event.dataTransfer.getData(LIBRARY_ITEM_DND_MIME);
     if (!raw) return;
     try {
       const data = JSON.parse(raw);
@@ -112,6 +113,14 @@ export const WorkspaceTree = React.memo(function WorkspaceTree({ workspaceId }: 
       else if (data.type === 'notebook') {
         const item = notebooks.find(n => n.id === data.id);
         if (item && (item.folderId !== null || item.parentNotebookId != null)) await moveNotebook(data.id, workspaceId, null, null);
+      }
+      else if (data.type === 'pdf') {
+        const page = useWorkspaceStore.getState().notebookPages.find(p => p.id === data.id);
+        const owner = page ? notebooks.find(n => n.id === page.notebookId) : undefined;
+        if (owner && (owner.folderId !== null || owner.parentNotebookId != null)) {
+          await moveNotebook(owner.id, owner.workspaceId, null, null);
+          useUIStore.getState().showToast(`Moved owning notebook "${owner.name}" to root library.`, 'info');
+        }
       }
       else if (data.type === 'folder') {
         const item = folders.find(f => f.id === data.id);
@@ -159,6 +168,7 @@ const FolderNode = React.memo(function FolderNode({ folder, depth }: { folder: W
   const inlineCreate = useUIStore(state => state.inlineCreate);
   const { openContextMenu, setRenamingId } = useUIStore.getState();
   const [value, setValue] = React.useState(folder.name);
+  React.useEffect(() => { setValue(folder.name); }, [folder.name]);
   const save = async () => { if (value.trim() && value !== folder.name) await renameFolder(folder.id, value.trim()); setRenamingId(null); };
 
   const childFolders = React.useMemo(() => folders.filter(item => item.parentId === folder.id), [folders, folder.id]);
@@ -184,7 +194,17 @@ const FolderNode = React.memo(function FolderNode({ folder, depth }: { folder: W
       if (position === 'inside') {
         if (data.type === 'canvas') await moveCanvas(data.id, folder.workspaceId, folder.id, null, null);
         else if (data.type === 'notebook') await moveNotebook(data.id, folder.workspaceId, folder.id, null);
+        else if (data.type === 'pdf') {
+          const page = useWorkspaceStore.getState().notebookPages.find(p => p.id === data.id);
+          const owner = page ? notebooks.find(n => n.id === page.notebookId) : undefined;
+          if (owner) {
+            await moveNotebook(owner.id, owner.workspaceId, folder.id, null);
+            useUIStore.getState().showToast(`Moved owning notebook "${owner.name}" to "${folder.name}".`, 'info');
+          }
+        }
         else if (data.type === 'folder' && data.id !== folder.id) await moveFolder(data.id, folder.workspaceId, folder.id);
+        else if (data.type === 'document') await getProFeaturesExtension()?.moveWordDocLocation(data.id, { notebookId: null, sectionId: null, folderId: folder.id });
+        else if (data.type === 'presentation') await getProFeaturesExtension()?.moveSlideDeckLocation(data.id, { notebookId: null, sectionId: null, folderId: folder.id });
       } else {
         if (data.type !== 'folder') return;
         const siblings = folders.filter(f => f.workspaceId === folder.workspaceId && f.parentId === folder.parentId);
@@ -243,6 +263,7 @@ const NotebookNode = React.memo(function NotebookNode({ notebook, depth }: { not
   const inlineCreate = useUIStore(state => state.inlineCreate);
   const { openContextMenu, setRenamingId } = useUIStore.getState();
   const [value, setValue] = React.useState(notebook.name);
+  React.useEffect(() => { setValue(notebook.name); }, [notebook.name]);
   const save = async () => { if (value.trim() && value !== notebook.name) await renameNotebook(notebook.id, value.trim()); setRenamingId(null); };
 
   const childNotebooks = React.useMemo(
@@ -370,6 +391,7 @@ const SectionNode = React.memo(function SectionNode({ section, pages, depth }: {
   const inlineCreate = useUIStore(state => state.inlineCreate);
   const { openContextMenu, setRenamingId } = useUIStore.getState();
   const [value, setValue] = React.useState(section.name);
+  React.useEffect(() => { setValue(section.name); }, [section.name]);
   const save = async () => { if (value.trim() && value !== section.name) await renameNotebookSection(section.id, value.trim()); setRenamingId(null); };
 
   const workspaceId = notebooks.find(n => n.id === section.notebookId)?.workspaceId || '';
@@ -547,6 +569,7 @@ const PageNode = React.memo(function PageNode({ page, depth }: { page: NotebookP
   const { setActivePage, renameNotebookPage, moveNotebookPage, reorderItems } = useWorkspaceStore.getState();
   const { openContextMenu, setRenamingId } = useUIStore.getState();
   const [value, setValue] = React.useState(page.title);
+  React.useEffect(() => { setValue(page.title); }, [page.title]);
   const save = async () => { if (value.trim() && value !== page.title) await renameNotebookPage(page.id, value.trim()); setRenamingId(null); };
 
   const handleDropItem = async (data: any, position: DropPosition) => {
@@ -616,6 +639,7 @@ const CanvasNode = React.memo(function CanvasNode({ canvas, depth }: { canvas: C
   const { setActiveCanvas, renameCanvas, moveCanvas, reorderItems } = useWorkspaceStore.getState();
   const { openContextMenu, setRenamingId } = useUIStore.getState();
   const [value, setValue] = React.useState(canvas.name);
+  React.useEffect(() => { setValue(canvas.name); }, [canvas.name]);
   const save = async () => { if (value.trim() && value !== canvas.name) await renameCanvas(canvas.id, value.trim()); setRenamingId(null); };
 
   const handleDropItem = async (data: any, position: DropPosition) => {
@@ -729,10 +753,10 @@ function TreeRow({ itemId, groupId, name, depth, label, icon, rowVariant = 'defa
     e.stopPropagation();
     const pos = computeDropPosition(e);
     setDragPosition(null);
-    const raw = e.dataTransfer.getData('application/json');
+    const raw = e.dataTransfer.getData('application/json') || e.dataTransfer.getData(LIBRARY_ITEM_DND_MIME);
     if (!raw && (!e.dataTransfer.files || e.dataTransfer.files.length === 0)) return;
     try {
-      const data = raw ? JSON.parse(raw) : null;
+      const data = raw ? (parseLibraryDragItem(raw) ?? JSON.parse(raw)) : null;
       onDropItem?.(data, pos, e.dataTransfer.files);
     } catch {}
   };
@@ -748,6 +772,7 @@ function TreeRow({ itemId, groupId, name, depth, label, icon, rowVariant = 'defa
     <div
       ref={ref}
       data-tree-id={itemId}
+      data-tree-rename-id={itemId}
       role="treeitem"
       aria-level={depth + 2}
       aria-expanded={onToggle ? Boolean(expanded) : undefined}

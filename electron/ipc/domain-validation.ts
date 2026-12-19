@@ -47,7 +47,7 @@ export function requireNotebookCover(value: unknown): void {
     return;
   }
   if (value.kind === 'image') {
-    if (Object.keys(value).some(key => !['kind', 'dataUrl', 'position'].includes(key))) {
+    if (Object.keys(value).some(key => !['kind', 'dataUrl', 'position', 'spineColor', 'spineColorMode'].includes(key))) {
       throw new Error('Invalid notebook cover.');
     }
     if (
@@ -59,6 +59,12 @@ export function requireNotebookCover(value: unknown): void {
     }
     if (value.position !== undefined && (typeof value.position !== 'string' || value.position.length > 80)) {
       throw new Error('Invalid notebook cover position.');
+    }
+    if (value.spineColor !== undefined && (typeof value.spineColor !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(value.spineColor))) {
+      throw new Error('Invalid notebook cover spine color.');
+    }
+    if (value.spineColorMode !== undefined && value.spineColorMode !== 'auto' && value.spineColorMode !== 'manual') {
+      throw new Error('Invalid notebook cover spine color mode.');
     }
     return;
   }
