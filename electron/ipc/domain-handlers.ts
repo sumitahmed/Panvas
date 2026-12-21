@@ -1,4 +1,4 @@
-import { ipcMain, app, dialog, clipboard, BrowserWindow, type IpcMainInvokeEvent } from 'electron';
+import { ipcMain, app, dialog, clipboard, nativeImage, BrowserWindow, type IpcMainInvokeEvent } from 'electron';
 import path from 'path';
 import fs from 'fs';
 import { promises as fsPromises } from 'fs';
@@ -43,6 +43,28 @@ const MAX_BACKUP_BYTES = 100 * 1024 * 1024;
 // Imported documents (textbooks etc.) legitimately exceed the JSON payload
 // bound; binaries get their own, larger limit.
 const MAX_BINARY_BYTES = 200 * 1024 * 1024;
+const MAX_CLIPBOARD_IMAGE_BYTES = 32 * 1024 * 1024;
+const PNG_MAGIC_BYTES = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] as const;
+
+function extractPngBuffer(payload: unknown): Buffer {
+  let bytes: Uint8Array;
+  if (payload instanceof ArrayBuffer) {
+    bytes = new Uint8Array(payload);
+  } else if (ArrayBuffer.isView(payload)) {
+    bytes = new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength);
+  } else {
+    throw new Error('Invalid clipboard PNG payload.');
+  }
+  if (bytes.byteLength < PNG_MAGIC_BYTES.length || bytes.byteLength > MAX_CLIPBOARD_IMAGE_BYTES) {
+    throw new Error('Clipboard PNG image size out of bounds.');
+  }
+  for (let i = 0; i < PNG_MAGIC_BYTES.length; i += 1) {
+    if (bytes[i] !== PNG_MAGIC_BYTES[i]) {
+      throw new Error('Clipboard image must be a valid PNG.');
+    }
+  }
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+}
 const PAGE_TEMPLATES = new Set([
   'Blank', 'Ruled', 'Narrow ruled', 'Wide ruled', 'Large ruled with margin', 'Double margin ruled',
   'Legal', 'Single column', 'Single column mix', 'Two column', 'Two column left', 'Two column right', 'Three column',
@@ -126,6 +148,7 @@ async function validateArguments(channel: string, args: unknown[]): Promise<void
   for (const index of idArguments[channel] ?? []) requireId(args[index], 'identifier');
 
   if (channel === 'workspace:create') requireName(args[0], 'workspace name');
+  if (channel === 'clipboard:writeImage') extractPngBuffer(args[0]);
   if (channel === 'window:setFullScreen' && typeof args[0] !== 'boolean') throw new Error('Invalid fullscreen state.');
   if (channel === 'storage:getOverview' && args[0] !== undefined && typeof args[0] !== 'boolean') throw new Error('Invalid storage refresh option.');
   if (channel === 'storage:setRoot' && (typeof args[0] !== 'string' || args[0].length > 4096)) throw new Error('Invalid storage folder.');
@@ -452,6 +475,13 @@ export function registerDomainHandlers() {
     if (typeof text !== 'string' || Buffer.byteLength(text, 'utf8') > MAX_JSON_PAYLOAD_BYTES) throw new Error('Invalid clipboard text.');
     clipboard.writeText(text);
     if (clipboard.readText().replace(/\r\n/g, '\n') !== text.replace(/\r\n/g, '\n')) throw new Error('Clipboard is unavailable.');
+  });
+  registerHandler('clipboard:writeImage', (_event, payload: ArrayBuffer | Uint8Array) => {
+    const buffer = extractPngBuffer(payload);
+    const img = nativeImage.createFromBuffer(buffer);
+    if (img.isEmpty()) throw new Error('Invalid clipboard PNG image.');
+    clipboard.writeImage(img);
+    return true;
   });
   registerHandler('print:pdf', async (event, payload: ArrayBuffer) => {
     const parent = BrowserWindow.fromWebContents(event.sender) ?? undefined;

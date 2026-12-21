@@ -48,6 +48,7 @@ import {
 import type { PagePropertyChangeSource } from '../notebookPageRenderState';
 import { gate0Profiler } from '../../../dev/gate0Profiler.ts';
 import { SceneMutationCoordinator } from './sceneMutationCoordinator';
+import { getNextLayerZIndex } from './zOrder';
 
 export interface NotebookEngineOptions {
   recognitionProvider?: HandwritingRecognitionProvider;
@@ -108,6 +109,22 @@ export class NotebookEngine {
   private unsubscribeHistoryRevision: (() => void) | null = null;
   private sceneMutations = new SceneMutationCoordinator();
   private sceneMutationListeners = new Set<(reason?: 'document-text') => void>();
+  private pendingMaxZByLayer = new Map<string, number>();
+
+  /** Reserve a strictly increasing intra-layer zIndex, safe across async image decodes. */
+  allocateNextZIndex(layerId?: string): number {
+    const targetLayerId = layerId ?? this.layers.getActiveLayerId();
+    const allObjects: NotebookObject[] = [
+      ...this.drawing.getStrokes(),
+      ...this.shapes.getShapes(),
+      ...this.texts.getTexts(),
+      ...this.images.getImages(),
+    ];
+    const floor = this.pendingMaxZByLayer.get(targetLayerId) ?? 0;
+    const nextZ = getNextLayerZIndex(allObjects, targetLayerId, floor);
+    this.pendingMaxZByLayer.set(targetLayerId, nextZ);
+    return nextZ;
+  }
 
   constructor(options: NotebookEngineOptions = {}) {
     this.viewport = new ViewportManager();
@@ -119,6 +136,12 @@ export class NotebookEngine {
     this.texts = new TextManager(this.layers);
     this.images = new ImageManager(this.viewport, this.layers);
     this.drawing = new DrawingEngine(this.viewport, this.shapes, this.images, this.layers);
+    this.drawing.setTextManager(this.texts);
+    const allocateZ = (layerId?: string) => this.allocateNextZIndex(layerId);
+    this.drawing.setZIndexAllocator(allocateZ);
+    this.shapes.setZIndexAllocator(allocateZ);
+    this.texts.setZIndexAllocator(allocateZ);
+    this.images.setZIndexAllocator(allocateZ);
     this.ruler = this.drawing.getRulerManager();
     this.laser = this.drawing.getLaserManager();
     this.eraser = new EraserEngine(this.drawing, this.history);
@@ -231,7 +254,7 @@ export class NotebookEngine {
     this.handwriting.invalidateScope();
     this.laser.clear();
     this.input.detach();
-    this.drawing.detachCanvas();
+    this.drawing.detachCanvas(true);
     this.viewport.setRenderWindowOrigin(0);
   }
 
@@ -352,6 +375,7 @@ export class NotebookEngine {
     })() : null;
     this.sceneOwnerPageId = pageId;
     this.drawingRevision += 1;
+    this.pendingMaxZByLayer.clear();
     this.selection.resetPageScope();
     this.handwriting.setPageId(pageId);
     if (!ownedData) {
@@ -374,8 +398,12 @@ export class NotebookEngine {
         layerId: object.layerId && validLayerIds.has(object.layerId) ? object.layerId : fallbackLayerId,
       });
       if (ownedData.version === 1) {
-        this.drawing.setStrokes((ownedData.strokes || []).map(normalizeLayer), pathSource, false);
-        this.shapes.setShapes((ownedData.shapes || []).map(normalizeLayer));
+        const legacyObjects = [
+          ...(ownedData.strokes || []).map(normalizeLayer),
+          ...(ownedData.shapes || []).map(normalizeLayer),
+        ];
+        this.drawing.setStrokes(legacyObjects.filter(o => o.type === 'stroke') as Stroke[], pathSource, false);
+        this.shapes.setShapes(legacyObjects.filter(o => o.type === 'shape') as Shape[]);
         this.texts.setTexts([]);
         this.images.clearImages();
       } else {

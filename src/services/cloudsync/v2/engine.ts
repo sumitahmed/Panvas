@@ -215,7 +215,10 @@ async function resolveEntityBytes(entity: ScannedSyncEntity, slicer?: SyncTimeSl
   if (!entity.loadBytes) return null;
   if (slicer) await slicer.checkpoint();
   const loaded = await entity.loadBytes();
-  if (loaded) entity.bytes = loaded;
+  // Never pin large binary assets or payloads >256 KiB on the scanned entity.
+  if (loaded && entity.entityType !== 'asset' && loaded.byteLength <= 256 * 1024) {
+    entity.bytes = loaded;
+  }
   return loaded;
 }
 
@@ -847,7 +850,12 @@ export async function runCloudSyncV2(input: {
       const keys = [...new Set([...localByKey.keys(), ...remoteByKey.keys()])].sort();
       const downloads: Array<{ record: SyncV2Record; bytes: Uint8Array }> = [];
       const preservedDuringAdoption = new Set<string>();
-      const uploads: Array<{ record: SyncV2Record; bytes: Uint8Array | null }> = [];
+      const uploads: Array<{
+        record: SyncV2Record;
+        bytes: Uint8Array | null;
+        byteLength?: number;
+        loadBytes?: () => Promise<Uint8Array | null>;
+      }> = [];
       let remoteDivergentSkippedInUploadOnly = 0;
       const nextRecords = new Map(remoteByKey);
       const nextBaselines = new Map<string, SyncV2BaselineRecord>();
@@ -1013,11 +1021,17 @@ export async function runCloudSyncV2(input: {
           // The upload must carry the record's actual tombstone state: a
           // locally deleted record that was never published is a tombstone
           // upload (null hash), never a live record with a null hash.
-          const uploadBytes = local.entity.tombstone ? null : await resolveEntityBytes(local.entity, slicer);
-          if (!local.entity.tombstone && !uploadBytes) {
+          const isLazyLargeAsset = !local.entity.tombstone && local.entity.entityType === 'asset' && Boolean(local.entity.loadBytes) && !local.entity.bytes;
+          const uploadBytes = local.entity.tombstone || isLazyLargeAsset ? null : await resolveEntityBytes(local.entity, slicer);
+          if (!local.entity.tombstone && !isLazyLargeAsset && !uploadBytes) {
             throw v2Failure('local-scan', 'local-payload-unavailable', 'load-local', local.entity.entityType);
           }
-          uploads.push({ record: { kind: local.entity.entityType, id: local.entity.entityId, parentId: local.entity.parentId, hash: local.hash, baseHash: base?.baseHash ?? null, tombstone: local.entity.tombstone, ...(local.entity.entityType === 'asset' && !local.entity.tombstone ? { encoding: 'asset-envelope-v1' as const } : {}) }, bytes: uploadBytes });
+          uploads.push({
+            record: { kind: local.entity.entityType, id: local.entity.entityId, parentId: local.entity.parentId, hash: local.hash, baseHash: base?.baseHash ?? null, tombstone: local.entity.tombstone, ...(local.entity.entityType === 'asset' && !local.entity.tombstone ? { encoding: 'asset-envelope-v1' as const } : {}) },
+            bytes: uploadBytes,
+            byteLength: uploadBytes?.byteLength ?? local.entity.byteLength,
+            loadBytes: isLazyLargeAsset ? () => resolveEntityBytes(local.entity, slicer) : undefined,
+          });
           return;
         }
         if (!local && remote) {
@@ -1051,7 +1065,13 @@ export async function runCloudSyncV2(input: {
           return;
         }
 
-        const localBytesForDiff = !local.entity.tombstone ? await resolveEntityBytes(local.entity, slicer) : null;
+        const isLazyAssetUploadOnly = deviceMode === 'upload-only'
+          && !local.entity.tombstone
+          && local.entity.entityType === 'asset'
+          && Boolean(local.entity.loadBytes)
+          && !local.entity.bytes
+          && Boolean(base);
+        const localBytesForDiff = !local.entity.tombstone && !isLazyAssetUploadOnly ? await resolveEntityBytes(local.entity, slicer) : null;
         // Even with an incomplete baseline, identical document content is
         // proof of convergence. Browser ownership/bookkeeping bytes need not
         // match the desktop wire hash. Do this BEFORE the missing-base branch.
@@ -1097,10 +1117,15 @@ export async function runCloudSyncV2(input: {
             // Remote moved ahead while this device didn't edit locally: skip overwriting local.
             return;
           }
-          if (!local.entity.tombstone && !localBytesForDiff) {
+          if (!local.entity.tombstone && !isLazyAssetUploadOnly && !localBytesForDiff) {
             throw v2Failure('local-scan', 'local-payload-unavailable', 'load-local', local.entity.entityType);
           }
-          uploads.push({ record: { kind: local.entity.entityType, id: local.entity.entityId, parentId: local.entity.parentId, hash: local.hash, baseHash: remote.hash ?? base?.baseHash ?? null, tombstone: local.entity.tombstone, ...(local.entity.entityType === 'asset' && !local.entity.tombstone ? { encoding: 'asset-envelope-v1' as const } : {}) }, bytes: localBytesForDiff });
+          uploads.push({
+            record: { kind: local.entity.entityType, id: local.entity.entityId, parentId: local.entity.parentId, hash: local.hash, baseHash: remote.hash ?? base?.baseHash ?? null, tombstone: local.entity.tombstone, ...(local.entity.entityType === 'asset' && !local.entity.tombstone ? { encoding: 'asset-envelope-v1' as const } : {}) },
+            bytes: localBytesForDiff,
+            byteLength: localBytesForDiff?.byteLength ?? local.entity.byteLength,
+            loadBytes: isLazyAssetUploadOnly ? () => resolveEntityBytes(local.entity, slicer) : undefined,
+          });
           return;
         }
 
@@ -1243,22 +1268,38 @@ export async function runCloudSyncV2(input: {
         currentEntity = upload.record;
         currentStage = 'object-upload';
         assertCurrent();
-        if (!upload.record.tombstone && upload.record.hash && upload.bytes) {
-          const byteLen = upload.bytes.byteLength;
+        if (!upload.record.tombstone && upload.record.hash && (upload.bytes || upload.loadBytes)) {
           const alreadyPresentSize = precheckedUploadHashes.get(upload.record.hash);
-          if (alreadyPresentSize !== undefined && alreadyPresentSize === byteLen) {
+          const knownLocalLen = upload.bytes?.byteLength ?? upload.byteLength;
+          if (alreadyPresentSize !== undefined && (knownLocalLen === undefined || alreadyPresentSize === knownLocalLen)) {
             upload.bytes = null;
           } else {
-            const put = await input.provider.putObjectIfAbsent(
-              upload.record.hash,
-              upload.bytes,
-              hasBatchCheck ? { skipExistenceCheck: true } : undefined,
-            );
-            if (put === 'uploaded') result.uploaded += 1;
-            const metadata = await input.provider.getObjectMetadata(upload.record.hash);
-            if (!metadata || metadata.size !== byteLen) throw v2Failure('object-upload', 'uploaded-object-unavailable', 'verify-upload', upload.record.kind);
-            upload.bytes = null;
-            uploadTracker.addBytes(byteLen);
+            let loadedBytes = upload.bytes;
+            try {
+              if (!loadedBytes && upload.loadBytes) {
+                loadedBytes = await upload.loadBytes();
+              }
+              if (!loadedBytes) {
+                throw v2Failure('local-scan', 'local-payload-unavailable', 'load-local', upload.record.kind);
+              }
+              const byteLen = loadedBytes.byteLength;
+              if (alreadyPresentSize !== undefined && alreadyPresentSize === byteLen) {
+                // Already verified present with matching byte length.
+              } else {
+                const put = await input.provider.putObjectIfAbsent(
+                  upload.record.hash,
+                  loadedBytes,
+                  hasBatchCheck ? { skipExistenceCheck: true } : undefined,
+                );
+                if (put === 'uploaded') result.uploaded += 1;
+                const metadata = await input.provider.getObjectMetadata(upload.record.hash);
+                if (!metadata || metadata.size !== byteLen) throw v2Failure('object-upload', 'uploaded-object-unavailable', 'verify-upload', upload.record.kind);
+                uploadTracker.addBytes(byteLen);
+              }
+            } finally {
+              upload.bytes = null;
+              loadedBytes = null;
+            }
           }
           completedChanges += 1;
           const rate = formatTransferRate(uploadTracker.bytesPerSecond());
@@ -1278,7 +1319,7 @@ export async function runCloudSyncV2(input: {
       const childUploads = uploads.filter(upload => phase[upload.record.kind] > 0);
       if (childUploads.length > 0) {
         await runDualLaneAdaptive(childUploads, {
-          isLarge: item => !item.record.tombstone && Boolean(item.bytes && item.bytes.byteLength > LARGE_TRANSFER_THRESHOLD_BYTES),
+          isLarge: item => !item.record.tombstone && ((item.bytes?.byteLength ?? item.byteLength ?? 0) > LARGE_TRANSFER_THRESHOLD_BYTES || item.record.kind === 'asset' && Boolean(item.loadBytes)),
           controller: transferController,
           slicer,
           worker: uploadOne,

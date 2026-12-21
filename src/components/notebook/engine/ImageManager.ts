@@ -21,8 +21,12 @@ class ImageCacheCompatibilityMap extends Map<string, CanvasImageSource> {
   }
 
   override set(fileId: string, drawable: CanvasImageSource): this {
-    super.set(fileId, drawable);
     imageAssetCache.seedExternalDrawable(fileId, drawable);
+    if (!imageAssetCache.hasDrawable(fileId)) {
+      super.set(fileId, drawable);
+    } else {
+      super.delete(fileId);
+    }
     return this;
   }
 
@@ -60,6 +64,7 @@ export class ImageManager {
   private viewport: ViewportManager;
   private redrawCallback?: () => void;
   private layerManager: LayerManager;
+  private zIndexAllocator?: (layerId?: string) => number;
   private pending = new Set<string>();
   private generation = 0;
   private decodedListeners = new Set<() => void>();
@@ -126,6 +131,10 @@ export class ImageManager {
     this.redrawCallback = cb;
   }
 
+  setZIndexAllocator(allocator?: (layerId?: string) => number): void {
+    this.zIndexAllocator = allocator;
+  }
+
   getImages(): ImageObject[] {
     return this.images;
   }
@@ -165,6 +174,9 @@ export class ImageManager {
       this.objectUrls.delete(id);
       gate0Profiler.resource('objectUrls', -1);
     }
+    for (const key of [...this.imageCache.keys()]) {
+      if (!retained.has(key)) this.imageCache.delete(key);
+    }
 
     if (options?.skipPreload) return;
 
@@ -175,6 +187,9 @@ export class ImageManager {
 
   addImage(image: ImageObject): void {
     image.layerId ??= this.layerManager.getActiveLayerId();
+    if (!Number.isFinite(image.zIndex) && this.zIndexAllocator) {
+      image.zIndex = this.zIndexAllocator(image.layerId);
+    }
     this.images.push(image);
     imageAssetCache.pin(this.scopeId, this.images.map(item => item.fileId));
     this.preloadImage(image.fileId);
@@ -186,6 +201,10 @@ export class ImageManager {
     const [removed] = this.images.splice(index, 1);
     const retained = new Set(this.images.map(item => item.fileId).filter(Boolean));
     imageAssetCache.pin(this.scopeId, retained);
+    if (removed.fileId && !retained.has(removed.fileId)) {
+      this.imageCache.delete(removed.fileId);
+      this.unmarkDecodedCounted(removed.fileId);
+    }
     this.prunePendingUpgrades(retained);
     return removed;
   }
@@ -202,9 +221,32 @@ export class ImageManager {
     if (removed.length > 0) {
       const retained = new Set(this.images.map(item => item.fileId).filter(Boolean));
       imageAssetCache.pin(this.scopeId, retained);
+      for (const item of removed) {
+        if (item.fileId && !retained.has(item.fileId)) {
+          this.imageCache.delete(item.fileId);
+          this.unmarkDecodedCounted(item.fileId);
+        }
+      }
       this.prunePendingUpgrades(retained);
     }
     return removed;
+  }
+
+  async cacheImageFromBlob(
+    fileId: string,
+    blob: Blob,
+    naturalWidth: number,
+    naturalHeight: number,
+    desiredTier: 128 | 256 | 512 | 1024 | 2048 | 'original' = INITIAL_PRELOAD_TIER,
+  ): Promise<void> {
+    if (!fileId || !blob) return;
+    const generation = this.generation;
+    const drawable = await imageAssetCache.seedFromBlob(fileId, blob, naturalWidth, naturalHeight, desiredTier);
+    if (drawable && generation === this.generation) {
+      this.markDecodedCounted(fileId);
+      this.redrawCallback?.();
+      for (const listener of this.decodedListeners) listener();
+    }
   }
 
   cacheImage(fileId: string, img: HTMLImageElement, objectUrl?: string): void {

@@ -51,7 +51,6 @@ export function Sidebar() {
     expandedWorkspaceIds,
     activeNotebookId,
     activeNotebookSectionId,
-    activePageId,
     notebooks,
     canvasFiles,
     deletedWorkspaces,
@@ -65,7 +64,6 @@ export function Sidebar() {
     expandedWorkspaceIds: state.expandedWorkspaceIds,
     activeNotebookId: state.activeNotebookId,
     activeNotebookSectionId: state.activeNotebookSectionId,
-    activePageId: state.activePageId,
     notebooks: state.notebooks,
     canvasFiles: state.canvasFiles,
     deletedWorkspaces: state.deletedWorkspaces,
@@ -268,7 +266,7 @@ export function Sidebar() {
               {hasProOneNote && <NewItemAction icon={<FileUp size={14} strokeWidth={1.75} />} label="Import OneNote (.one, .onepkg)" description="Sections, ink, outlines, and images" onClick={() => window.dispatchEvent(new CustomEvent('panvas:open-onenote-import', { detail: { targetNotebookId: activeNotebookId ?? undefined } }))} close={() => setIsNewMenuOpen(false)} />}
               {(hasProWord || hasProSlides) && <NewItemAction icon={<FileUp size={14} strokeWidth={1.75} />} label="Import Word / PowerPoint" description="Import .docx or .pptx files" onClick={() => window.dispatchEvent(new CustomEvent('panvas:import-office-file', { detail: { accept: '.docx,.pptx', notebookId: activeNotebookId ?? undefined, sectionId: activeNotebookSectionId ?? undefined } }))} close={() => setIsNewMenuOpen(false)} />}
               {(hasProFlashcards || hasProVideo) && <div className="my-1 h-px bg-panvas-border-subtle" />}
-              {hasProFlashcards && <NewItemAction icon={<Layers size={14} strokeWidth={1.75} />} label="New Flashcard" description="Create an active-recall card" onClick={() => window.dispatchEvent(new CustomEvent('panvas:create-flashcard', { detail: { notebookId: activeNotebookId ?? undefined, pageId: activePageId ?? undefined } }))} close={() => setIsNewMenuOpen(false)} />}
+              {hasProFlashcards && <NewItemAction icon={<Layers size={14} strokeWidth={1.75} />} label="New Flashcard" description="Create an active-recall card" onClick={() => window.dispatchEvent(new CustomEvent('panvas:create-flashcard', { detail: { notebookId: activeNotebookId ?? undefined, pageId: useWorkspaceStore.getState().activePageId ?? undefined } }))} close={() => setIsNewMenuOpen(false)} />}
               {hasProVideo && <NewItemAction icon={<Video size={14} strokeWidth={1.75} />} label="Add Lecture Video" description="Local video or YouTube lecture" onClick={() => window.dispatchEvent(new CustomEvent('panvas:open-video-player', { detail: { mode: 'add-modal', notebookId: activeNotebookId ?? undefined, sectionId: activeNotebookSectionId ?? undefined } }))} close={() => setIsNewMenuOpen(false)} />}
             </div>
           )}

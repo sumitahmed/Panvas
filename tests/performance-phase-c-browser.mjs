@@ -416,6 +416,11 @@ try {
       const startupPreGc = await snapshotRam('AFTER_STARTUP_IDLE_PRE_GC', false);
       const startupPostGc = await snapshotRam('AFTER_STARTUP_IDLE_POST_GC', true);
 
+      const dismissPro = realPage.locator('button[aria-label="Dismiss Panvas Pro launch modal"]');
+      if (await dismissPro.isVisible().catch(() => false)) {
+        await dismissPro.click();
+        await realPage.waitForTimeout(200);
+      }
       const cont = realPage.locator('button:has-text("Continue locally")');
       if (await cont.isVisible().catch(() => false)) await cont.click();
       await realPage.waitForTimeout(300);

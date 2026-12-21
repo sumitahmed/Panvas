@@ -18,8 +18,10 @@ export class ShapeManager {
   private shapes: Shape[] = [];
   private viewport: ViewportManager;
   private layerManager: LayerManager;
+  private zIndexAllocator?: (layerId?: string) => number;
   private fullDarkView = false;
   setFullDarkView(enabled: boolean): void { this.fullDarkView = enabled; }
+  setZIndexAllocator(allocator?: (layerId?: string) => number): void { this.zIndexAllocator = allocator; }
 
   constructor(viewport: ViewportManager, layerManager: LayerManager = new LayerManager()) {
     this.viewport = viewport;
@@ -40,6 +42,9 @@ export class ShapeManager {
 
   addShape(shape: Shape): void {
     shape.layerId ??= this.layerManager.getActiveLayerId();
+    if (!Number.isFinite(shape.zIndex) && this.zIndexAllocator) {
+      shape.zIndex = this.zIndexAllocator(shape.layerId);
+    }
     this.shapes.push(shape);
   }
 

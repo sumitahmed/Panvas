@@ -300,7 +300,7 @@ try {
 
   // Wait until V2 sync actively enters workspace scan/hash/upload before starting interactive strokes
   await page.waitForFunction(
-    () => (window.__syncLagEvents ?? []).some(e => typeof e.syncProgress === 'string' && e.syncProgress.startsWith('Syncing workspace')),
+    () => (window.__syncLagEvents ?? []).some(e => typeof e.syncProgress === 'string' && /^Syncing\s/.test(e.syncProgress)),
     null,
     { timeout: 5_000 },
   );

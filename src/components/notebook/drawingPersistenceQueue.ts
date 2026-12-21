@@ -38,7 +38,7 @@ interface ScheduledSave {
   revision: number;
   sequence: number;
   fingerprint: string;
-  data: DrawingData;
+  data: DrawingData | null;
 }
 
 interface PersistedSave {
@@ -168,6 +168,7 @@ export class DrawingPersistenceQueue {
       // An older write that finishes while a newer one is queued must not
       // flash "Saved" or overwrite the newer status.
       if (completion.latestScheduled && completion.latestPersisted) {
+        if (latestScheduled) latestScheduled.data = null;
         callbacks.onStatus?.(snapshot, 'saved');
       }
     }).catch(error => {

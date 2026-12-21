@@ -36,11 +36,11 @@ export class WetInkSurface {
   private bounds: InkBounds | null = null;
   private previewBounds: InkBounds | null = null;
   private prefixDirty = false;
-  private readonly zIndex: string;
+  private zIndex: string;
   private lastOpacity = '';
   private lastBlendMode = '';
   private fullClearOnPause = false;
-  constructor(target: CanvasRenderingContext2D, transform: DOMMatrix) {
+  constructor(target: CanvasRenderingContext2D, transform: DOMMatrix, zIndexOverride?: string) {
     this.target = target;
     this.transform = transform;
     this.canvas = document.createElement('canvas');
@@ -56,7 +56,7 @@ export class WetInkSurface {
     // Using inline z-index or default 10 avoids forced synchronous style
     // recalculation via getComputedStyle during pen interaction. Promote to an
     // isolated GPU compositor layer so live ink never forces image repainting.
-    this.zIndex = target.canvas.style.zIndex || '10';
+    this.zIndex = zIndexOverride || target.canvas.style.zIndex || '10';
     Object.assign(this.canvas.style, {
       position: 'absolute',
       left: target.canvas.style.left || '0px',
@@ -70,6 +70,11 @@ export class WetInkSurface {
       contain: 'strict',
     });
     target.canvas.insertAdjacentElement('afterend', this.canvas);
+  }
+  setZIndex(zIndex: string): void {
+    if (!zIndex || this.zIndex === zIndex) return;
+    this.zIndex = zIndex;
+    this.canvas.style.zIndex = zIndex;
   }
   /** Retain a clean buffer briefly between adjacent handwriting strokes. */
   pause(): void {

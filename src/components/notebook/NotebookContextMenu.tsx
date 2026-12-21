@@ -92,6 +92,7 @@ function MenuItem({
     <button
       type="button"
       disabled={disabled}
+      onMouseDown={(e) => e.preventDefault()}
       onClick={onClick}
       className={danger ? MENU_BTN_DANGER : MENU_BTN_DEFAULT}
     >
@@ -224,6 +225,7 @@ export const NotebookContextMenu: React.FC<NotebookContextMenuProps> = ({
                         type="button"
                         aria-label={`Set stroke colour ${swatch}`}
                         aria-pressed={active}
+                        onMouseDown={(e) => e.preventDefault()}
                         onClick={() => handleStrokeColor(swatch)}
                         className={`h-5 w-5 rounded-full border transition-transform duration-150 ease-out hover:scale-110 active:scale-[0.97] focus-ring ${
                           active
@@ -253,6 +255,7 @@ export const NotebookContextMenu: React.FC<NotebookContextMenuProps> = ({
                         key={preset.label}
                         type="button"
                         aria-pressed={active}
+                        onMouseDown={(e) => e.preventDefault()}
                         onClick={() => handleStrokeThickness(preset.size)}
                         className={`rounded-md border px-1 py-1 text-2xs font-medium transition-colors duration-150 ease-out active:scale-[0.97] focus-ring ${
                           active

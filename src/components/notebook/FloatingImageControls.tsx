@@ -40,8 +40,11 @@ export function FloatingImageControls({ image, engine }: { image: ImageObject; e
   }, [engine, panel]);
 
   useEffect(() => {
-    let frame: number;
+    let frame = 0;
+    let disposed = false;
     const update = () => {
+      frame = 0;
+      if (disposed) return;
       const canvas = engine.drawing.getCanvasElement();
       if (canvas) {
         const rect = canvas.getBoundingClientRect();
@@ -102,10 +105,34 @@ export function FloatingImageControls({ image, engine }: { image: ImageObject; e
         };
         if (rect.width && rect.height) setPosition(previous => previous && Object.keys(next).every(key => previous[key as keyof ImageControlPosition] === next[key as keyof ImageControlPosition]) ? previous : next);
       }
+    };
+    const scheduleUpdate = () => {
+      if (disposed || frame) return;
       frame = requestAnimationFrame(update);
     };
-    frame = requestAnimationFrame(update);
-    return () => cancelAnimationFrame(frame);
+    const onPointerMove = (event: PointerEvent) => {
+      if (event.buttons > 0) scheduleUpdate();
+    };
+    const scroller = engine.drawing.getCanvasElement()?.closest('.notebook-viewport') ?? document.querySelector('.notebook-viewport');
+    const unsubViewport = engine.viewport.subscribe(scheduleUpdate);
+    const unsubSelection = engine.selection.subscribe(scheduleUpdate);
+    const unsubMutation = engine.onSceneMutation(scheduleUpdate);
+    window.addEventListener('resize', scheduleUpdate);
+    scroller?.addEventListener('scroll', scheduleUpdate, { passive: true });
+    window.addEventListener('pointermove', onPointerMove, { passive: true });
+    window.addEventListener('pointerup', scheduleUpdate, { passive: true });
+    update();
+    return () => {
+      disposed = true;
+      if (frame) cancelAnimationFrame(frame);
+      unsubViewport();
+      unsubSelection();
+      unsubMutation();
+      window.removeEventListener('resize', scheduleUpdate);
+      scroller?.removeEventListener('scroll', scheduleUpdate);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', scheduleUpdate);
+    };
   }, [engine, image, panel]);
 
   const notify = () => { engine.drawing.redraw(); engine.input.notifyChange(); };

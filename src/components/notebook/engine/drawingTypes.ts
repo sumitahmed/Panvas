@@ -34,6 +34,8 @@ export interface BasePageObject {
   metadata?: Record<string, any>;
   /** Stable owning layer. Missing legacy values migrate to the default layer. */
   layerId?: string;
+  /** Unified intra-layer stacking order (higher renders in front). Optional for legacy files. */
+  zIndex?: number;
 }
 
 export interface PageLayer {
@@ -291,6 +293,8 @@ export interface HistoryCommand {
   execute: () => void;
   /** Reverse the command on undo. */
   undo: () => void;
+  /** Optional approximate retained heap size for HistoryManager byte-budget trimming. */
+  estimatedBytes?: number;
 }
 
 // ---- Viewport ----

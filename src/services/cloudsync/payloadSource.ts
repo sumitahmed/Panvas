@@ -103,8 +103,27 @@ async function readBrowserSnapshot(slicer?: SyncTimeSlicer) {
   const contents = await readTableSliced(db.notebookPageContents, slicer);
   const drawings = await readTableSliced(db.notebookPageDrawings, slicer);
   const scenes = await readTableSliced(db.canvasData, slicer);
-  const pdfs = await readTableSliced(db.pdfFiles, slicer);
-  const media = await readTableSliced(db.imageFiles, slicer);
+  // Only project lightweight binary metadata during snapshot creation so
+  // large PDF/screenshot ArrayBuffers are never materialized concurrently in RAM.
+  const pdfs = await readTableProjectedSliced(db.pdfFiles, row => ({
+    id: row.id,
+    canvasFileId: row.canvasFileId,
+    fileName: row.fileName,
+    createdAt: row.createdAt,
+    updatedAt: (row as { updatedAt?: number }).updatedAt,
+    userId: row.userId,
+    byteLength: row.data?.byteLength ?? 0,
+  }), slicer);
+  const media = await readTableProjectedSliced(db.imageFiles, row => ({
+    id: row.id,
+    canvasFileId: row.canvasFileId,
+    fileName: row.fileName,
+    mimeType: row.mimeType,
+    createdAt: row.createdAt,
+    updatedAt: (row as { updatedAt?: number }).updatedAt,
+    userId: row.userId,
+    byteLength: row.data?.byteLength ?? 0,
+  }), slicer);
   return {
     // Keep the snapshot complete. Normal scans filter to the authenticated
     // owner; verified returning-device recovery may inspect stale ownership
@@ -690,6 +709,7 @@ export class LocalSyncPayloadSource implements SyncPayloadSource {
           workspaceId,
           parentId: item.ownerId,
           bytes: null,
+          byteLength: stat.size,
           precomputedHash: cachedDigest.hash,
           loadBytes: () => loadEncodedAssetBytes(item),
           tombstone: false,
@@ -716,6 +736,7 @@ export class LocalSyncPayloadSource implements SyncPayloadSource {
         workspaceId,
         parentId: item.ownerId,
         bytes: keepInline ? envelopeBytes : null,
+        byteLength: envelopeBytes.byteLength,
         precomputedHash: digest,
         loadBytes: () => loadEncodedAssetBytes(item),
         tombstone: false,
@@ -826,24 +847,30 @@ export class LocalSyncPayloadSource implements SyncPayloadSource {
       }
       const owner = normalizeUserId(item.userId);
       const ownership = recoveryOwnership(owner, includeUnowned);
-      const updatedAt = 'updatedAt' in item && typeof (item as { updatedAt?: number }).updatedAt === 'number'
-        ? (item as { updatedAt?: number }).updatedAt!
+      const updatedAt = typeof item.updatedAt === 'number'
+        ? item.updatedAt
         : (typeof item.createdAt === 'number' ? item.createdAt : 0);
-      const byteLength = item.data?.byteLength ?? 0;
+      const inlinePdfData = (item as { data?: ArrayBuffer }).data;
+      const byteLength = item.byteLength ?? inlinePdfData?.byteLength ?? 0;
       const digestKey = `${workspaceId}:asset:${item.id}:${item.canvasFileId}`;
-      const encodePdf = () => encodeAssetEnvelope(
-        { id: item.id, ownerId: item.canvasFileId, fileName: item.fileName, mimeType: 'application/pdf', assetKind: 'pdf', createdAt: item.createdAt, userId: null },
-        new Uint8Array(item.data),
-      );
+      const loadPdfEnvelope = async (): Promise<Uint8Array | null> => {
+        const row = inlinePdfData ? { ...item, data: inlinePdfData } : await db.pdfFiles.get(item.id);
+        if (!row) return null;
+        return encodeAssetEnvelope(
+          { id: row.id, ownerId: row.canvasFileId, fileName: row.fileName, mimeType: 'application/pdf', assetKind: 'pdf', createdAt: row.createdAt, userId: null },
+          new Uint8Array(row.data),
+        );
+      };
       const cached = this.browserEntityDigestCache.get(digestKey);
       if (cached && cached.updatedAt === updatedAt && cached.byteLength === byteLength) {
-        result.push({ entityType: 'asset', entityId: item.id, workspaceId, parentId: item.canvasFileId, bytes: null, precomputedHash: cached.hash, loadBytes: async () => encodePdf(), tombstone: false, deletedAt: null, ownership });
+        result.push({ entityType: 'asset', entityId: item.id, workspaceId, parentId: item.canvasFileId, bytes: null, byteLength, precomputedHash: cached.hash, loadBytes: loadPdfEnvelope, tombstone: false, deletedAt: null, ownership });
         continue;
       }
-      const envelopeBytes = encodePdf();
+      const envelopeBytes = await loadPdfEnvelope();
+      if (!envelopeBytes) continue;
       const hash = await sha256Bytes(envelopeBytes);
       this.setBrowserDigest(digestKey, { updatedAt, byteLength, hash });
-      result.push({ entityType: 'asset', entityId: item.id, workspaceId, parentId: item.canvasFileId, bytes: envelopeBytes.byteLength <= 256 * 1024 ? envelopeBytes : null, precomputedHash: hash, loadBytes: async () => encodePdf(), tombstone: false, deletedAt: null, ownership });
+      result.push({ entityType: 'asset', entityId: item.id, workspaceId, parentId: item.canvasFileId, bytes: envelopeBytes.byteLength <= 256 * 1024 ? envelopeBytes : null, byteLength: envelopeBytes.byteLength, precomputedHash: hash, loadBytes: loadPdfEnvelope, tombstone: false, deletedAt: null, ownership });
     }
     for (const item of media.filter(item => ownerIds.has(item.canvasFileId))) {
       if (slicer?.shouldYield()) await slicer.checkpoint();
@@ -854,25 +881,31 @@ export class LocalSyncPayloadSource implements SyncPayloadSource {
       }
       const owner = normalizeUserId(item.userId);
       const ownership = recoveryOwnership(owner, includeUnowned);
-      const updatedAt = 'updatedAt' in item && typeof (item as { updatedAt?: number }).updatedAt === 'number'
-        ? (item as { updatedAt?: number }).updatedAt!
+      const updatedAt = typeof item.updatedAt === 'number'
+        ? item.updatedAt
         : (typeof item.createdAt === 'number' ? item.createdAt : 0);
-      const byteLength = item.data?.byteLength ?? 0;
+      const inlineMediaData = (item as { data?: ArrayBuffer }).data;
+      const byteLength = item.byteLength ?? inlineMediaData?.byteLength ?? 0;
       const digestKey = `${workspaceId}:asset:${item.id}:${item.canvasFileId}`;
-      const assetKind = /^audio\//i.test(item.mimeType) ? 'audio' : 'image';
-      const encodeMedia = () => encodeAssetEnvelope(
-        { id: item.id, ownerId: item.canvasFileId, fileName: item.fileName, mimeType: item.mimeType, assetKind, createdAt: item.createdAt, userId: null },
-        new Uint8Array(item.data),
-      );
+      const loadMediaEnvelope = async (): Promise<Uint8Array | null> => {
+        const row = inlineMediaData ? { ...item, data: inlineMediaData } : await db.imageFiles.get(item.id);
+        if (!row) return null;
+        const assetKind = /^audio\//i.test(row.mimeType) ? 'audio' : 'image';
+        return encodeAssetEnvelope(
+          { id: row.id, ownerId: row.canvasFileId, fileName: row.fileName, mimeType: row.mimeType, assetKind, createdAt: row.createdAt, userId: null },
+          new Uint8Array(row.data),
+        );
+      };
       const cached = this.browserEntityDigestCache.get(digestKey);
       if (cached && cached.updatedAt === updatedAt && cached.byteLength === byteLength) {
-        result.push({ entityType: 'asset', entityId: item.id, workspaceId, parentId: item.canvasFileId, bytes: null, precomputedHash: cached.hash, loadBytes: async () => encodeMedia(), tombstone: false, deletedAt: null, ownership });
+        result.push({ entityType: 'asset', entityId: item.id, workspaceId, parentId: item.canvasFileId, bytes: null, byteLength, precomputedHash: cached.hash, loadBytes: loadMediaEnvelope, tombstone: false, deletedAt: null, ownership });
         continue;
       }
-      const envelopeBytes = encodeMedia();
+      const envelopeBytes = await loadMediaEnvelope();
+      if (!envelopeBytes) continue;
       const hash = await sha256Bytes(envelopeBytes);
       this.setBrowserDigest(digestKey, { updatedAt, byteLength, hash });
-      result.push({ entityType: 'asset', entityId: item.id, workspaceId, parentId: item.canvasFileId, bytes: envelopeBytes.byteLength <= 256 * 1024 ? envelopeBytes : null, precomputedHash: hash, loadBytes: async () => encodeMedia(), tombstone: false, deletedAt: null, ownership });
+      result.push({ entityType: 'asset', entityId: item.id, workspaceId, parentId: item.canvasFileId, bytes: envelopeBytes.byteLength <= 256 * 1024 ? envelopeBytes : null, byteLength: envelopeBytes.byteLength, precomputedHash: hash, loadBytes: loadMediaEnvelope, tombstone: false, deletedAt: null, ownership });
     }
     return result;
   }

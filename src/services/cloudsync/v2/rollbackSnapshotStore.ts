@@ -262,7 +262,9 @@ export async function clearRollbackSnapshots(): Promise<void> {
 /** Captures lightweight local workspace records (no PDF/image blobs) for rollback. */
 export async function captureLocalWorkspaceRecords(
   workspaceId: string,
+  yieldEvery = 4,
 ): Promise<{ workspaceName: string; records: CloudSyncRollbackSnapshotRecord[] }> {
+  const yieldCooperatively = () => new Promise<void>(resolve => setTimeout(resolve, 0));
   const records: CloudSyncRollbackSnapshotRecord[] = [];
   let workspaceName = workspaceId;
 
@@ -298,7 +300,10 @@ export async function captureLocalWorkspaceRecords(
     for (const section of sections) {
       records.push({ workspaceId, kind: 'notebookSection', id: section.id, parentId: section.notebookId, tombstone: Boolean(section.deletedAt), payload: section });
     }
+    let pageIndex = 0;
     for (const page of pages) {
+      if (pageIndex > 0 && pageIndex % yieldEvery === 0) await yieldCooperatively();
+      pageIndex += 1;
       records.push({ workspaceId, kind: 'notebookPage', id: page.id, parentId: page.sectionId ?? page.notebookId, tombstone: Boolean(page.deletedAt), payload: page });
       if (page.deletedAt) continue;
       const [content, drawing] = await Promise.all([
@@ -341,7 +346,10 @@ export async function captureLocalWorkspaceRecords(
         });
       }
     }
+    let canvasIndex = 0;
     for (const canvas of canvases) {
+      if (canvasIndex > 0 && canvasIndex % yieldEvery === 0) await yieldCooperatively();
+      canvasIndex += 1;
       records.push({ workspaceId, kind: 'canvasFile', id: canvas.id, parentId: canvas.folderId ?? canvas.notebookId ?? workspaceId, tombstone: Boolean(canvas.deletedAt), payload: canvas });
       if (canvas.deletedAt) continue;
       const scene = await api.canvas.load(workspaceId, canvas.id).catch(() => null);

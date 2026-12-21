@@ -3,6 +3,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 contextBridge.exposeInMainWorld('panvas', {
   clipboard: {
     writeText: (text: string) => ipcRenderer.invoke('clipboard:writeText', text),
+    writeImage: (pngBytes: Uint8Array | ArrayBuffer) => ipcRenderer.invoke('clipboard:writeImage', pngBytes),
   },
   workspace: {
     create: (name: string) => ipcRenderer.invoke('workspace:create', name),

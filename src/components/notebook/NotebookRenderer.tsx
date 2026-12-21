@@ -277,6 +277,7 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
         }
         delete trimmed[id];
         delete sectionDataRevisionRef.current[id];
+        latestCapturedDrawingRef.current.delete(id);
         count -= 1;
       } else if (trimmed[id] !== undefined) {
         remainingOrder.push(id);
@@ -341,6 +342,63 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
   const loadedSceneRevisionRef = useRef<number | null>(null);
   const residentImageManagersRef = useRef(new Map<string, ImageManager>());
   const residentDrawingEnginesRef = useRef(new Map<string, NotebookEngine['drawing']>());
+  const pruneOffscreenDrawingEngines = useCallback((protectedPageId?: string) => {
+    const sampleCount = (id: string, engine: NotebookEngine['drawing']) => {
+      const strokes = engine.getStrokes();
+      if (strokes.length) return strokes.reduce((count, stroke) => count + stroke.points.length, 0);
+      const data = sectionDataCacheRef.current[id];
+      return (data?.strokes ?? data?.objects?.filter(object => object.type === 'stroke') ?? [])
+        .reduce((count, stroke) => count + stroke.points.length, 0);
+    };
+
+    const entries = [...residentDrawingEnginesRef.current.entries()];
+    let offscreenCount = 0;
+    let offscreenBytes = 0;
+    let totalSamples = 0;
+    for (const [id, engine] of entries) {
+      totalSamples += sampleCount(id, engine);
+      if (id !== protectedPageId && id !== focusedPageIdRef.current && !residentIdsRef.current.has(id)) {
+        offscreenCount += 1;
+        offscreenBytes += engine.getEstimatedBackingBytes?.() ?? 0;
+      }
+    }
+
+    const {
+      maxOffscreenEngines,
+      maxOffscreenVramBytes,
+      maxTotalEngines,
+    } = residencyLimitsRef.current;
+
+    for (const [id, engine] of entries) {
+      if (offscreenCount <= maxOffscreenEngines
+        && offscreenBytes <= maxOffscreenVramBytes
+        && totalSamples <= 1_000_000) {
+        break;
+      }
+      if (id === protectedPageId || id === focusedPageIdRef.current || residentIdsRef.current.has(id)) continue;
+      offscreenCount -= 1;
+      offscreenBytes -= engine.getEstimatedBackingBytes?.() ?? 0;
+      totalSamples -= sampleCount(id, engine);
+      residentDrawingEnginesRef.current.delete(id);
+      if (engine !== notebookEngine.drawing) {
+        engine.detachCanvas(true);
+      }
+    }
+
+    if (residentDrawingEnginesRef.current.size > maxTotalEngines || totalSamples > 1_000_000) {
+      for (const [id, engine] of [...residentDrawingEnginesRef.current.entries()]) {
+        if (residentDrawingEnginesRef.current.size <= maxTotalEngines && totalSamples <= 1_000_000) break;
+        // Never detach or zero canvases that belong to currently mounted resident pages.
+        if (id === protectedPageId || id === focusedPageIdRef.current || residentIdsRef.current.has(id)) continue;
+        totalSamples -= sampleCount(id, engine);
+        residentDrawingEnginesRef.current.delete(id);
+        if (engine !== notebookEngine.drawing) {
+          engine.detachCanvas(true);
+        }
+      }
+    }
+  }, [notebookEngine]);
+
   const registerPageImages = useCallback((pageId: string, images: ImageManager | null, drawing?: NotebookEngine['drawing']) => {
     if (images) residentImageManagersRef.current.set(pageId, images);
     else residentImageManagersRef.current.delete(pageId);
@@ -349,63 +407,9 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
       if (cached && cached !== drawing) drawing.retainStrokePaths(cached);
       residentDrawingEnginesRef.current.delete(pageId);
       residentDrawingEnginesRef.current.set(pageId, drawing);
-
-      const sampleCount = (id: string, engine: NotebookEngine['drawing']) => {
-        const strokes = engine.getStrokes();
-        if (strokes.length) return strokes.reduce((count, stroke) => count + stroke.points.length, 0);
-        const data = sectionDataCacheRef.current[id];
-        return (data?.strokes ?? data?.objects?.filter(object => object.type === 'stroke') ?? [])
-          .reduce((count, stroke) => count + stroke.points.length, 0);
-      };
-
-      const entries = [...residentDrawingEnginesRef.current.entries()];
-      let offscreenCount = 0;
-      let offscreenBytes = 0;
-      let totalSamples = 0;
-      for (const [id, engine] of entries) {
-        totalSamples += sampleCount(id, engine);
-        if (id !== pageId && id !== focusedPageIdRef.current && !residentIdsRef.current.has(id)) {
-          offscreenCount += 1;
-          offscreenBytes += engine.getEstimatedBackingBytes?.() ?? 0;
-        }
-      }
-
-      const {
-        maxOffscreenEngines,
-        maxOffscreenVramBytes,
-        maxTotalEngines,
-      } = residencyLimitsRef.current;
-
-      for (const [id, engine] of entries) {
-        if (offscreenCount <= maxOffscreenEngines
-          && offscreenBytes <= maxOffscreenVramBytes
-          && totalSamples <= 1_000_000) {
-          break;
-        }
-        if (id === pageId || id === focusedPageIdRef.current || residentIdsRef.current.has(id)) continue;
-        offscreenCount -= 1;
-        offscreenBytes -= engine.getEstimatedBackingBytes?.() ?? 0;
-        totalSamples -= sampleCount(id, engine);
-        residentDrawingEnginesRef.current.delete(id);
-        if (engine !== notebookEngine.drawing) {
-          engine.detachCanvas(true);
-        }
-      }
-
-      if (residentDrawingEnginesRef.current.size > maxTotalEngines || totalSamples > 1_000_000) {
-        for (const [id, engine] of [...residentDrawingEnginesRef.current.entries()]) {
-          if (residentDrawingEnginesRef.current.size <= maxTotalEngines && totalSamples <= 1_000_000) break;
-          // Never detach or zero canvases that belong to currently mounted resident pages.
-          if (id === pageId || id === focusedPageIdRef.current || residentIdsRef.current.has(id)) continue;
-          totalSamples -= sampleCount(id, engine);
-          residentDrawingEnginesRef.current.delete(id);
-          if (engine !== notebookEngine.drawing) {
-            engine.detachCanvas(true);
-          }
-        }
-      }
     }
-  }, [notebookEngine]);
+    pruneOffscreenDrawingEngines(drawing ? pageId : undefined);
+  }, [pruneOffscreenDrawingEngines]);
 
   useEffect(() => () => {
     for (const engine of residentDrawingEnginesRef.current.values()) {
@@ -2538,6 +2542,9 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
     return initial;
   });
   residentIdsRef.current = residentIds;
+  useEffect(() => {
+    pruneOffscreenDrawingEngines();
+  }, [residentIds, focusedPageId, pruneOffscreenDrawingEngines]);
 
   // On-demand resident loader: ensure scrolling or jumping to any page fetches
   // full drawing payloads for active/focused/resident pages first, plus nearby
@@ -2981,16 +2988,19 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
         x: position.x,
         y: position.y,
       });
+      sticky.zIndex = notebookEngine.allocateNextZIndex();
 
       const insert = () => {
         if (!notebookEngine.texts.getTexts().some(text => text.id === sticky.id)) {
           notebookEngine.texts.addText(sticky);
         }
         setTextObjects([...notebookEngine.texts.getTexts()]);
+        setLayerRevision(v => v + 1);
         notebookEngine.selection.clearSelection();
-        notebookEngine.selection.selectAt(sticky.x + 10, sticky.y + 10, false);
+        notebookEngine.selection.select(sticky.id, 'text', false);
         notebookEngine.tools.setMode('text');
         notebookEngine.drawing.redraw();
+        notebookEngine.input.notifyChange();
       };
 
       insert();
@@ -3001,7 +3011,9 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
           notebookEngine.texts.removeText(sticky.id);
           notebookEngine.selection.clearSelection();
           setTextObjects([...notebookEngine.texts.getTexts()]);
+          setLayerRevision(v => v + 1);
           notebookEngine.drawing.redraw();
+          notebookEngine.input.notifyChange();
         },
       });
       persistDrawing(captureEngineOwnedDrawing(notebookEngine, notebook?.id, targetPageId));
@@ -3026,62 +3038,157 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
   // Import image (used by drag-and-drop and clipboard paste)
   const importImage = useCallback(async (file: File, clientX?: number, clientY?: number) => {
     if (!notebookEngine.drawing.canEditActiveLayer()) return;
-    const targetPageId = focusedPageId || activePageId;
+    const targetPageId = focusedPageIdRef.current || activePageId;
     if (!targetPageId) return;
+    // Reserve strictly monotonic zIndex synchronously before any await so rapid
+    // back-to-back pastes always land in exact paste order (Image 2 on top of Image 1).
+    const assignedZIndex = notebookEngine.allocateNextZIndex();
     try {
-      const buffer = await file.arrayBuffer();
-      const { canvasRepository } = await import('@/repositories/CanvasRepository');
-      const imgData = await canvasRepository.storeImage(useAuthStore.getState().user?.id || null, targetPageId, file.name || `image_${Date.now()}.png`, file.type || 'image/png', buffer, workspace?.id);
-      const imgUrl = URL.createObjectURL(file);
-      const img = new Image();
-      img.onload = () => {
-        const r = Math.min(1, 450 / Math.max(img.width, img.height, 1));
-        const width = Math.round(img.width * r), height = Math.round(img.height * r);
-        let pageX = paperDimensions.width / 2, pageY = paperDimensions.height / 3;
-        const pageElem = document.getElementById(`page-${targetPageId}`);
-        if (clientX !== undefined && clientY !== undefined && pageElem) {
-          const rect = pageElem.getBoundingClientRect();
-          const pt = notebookEngine.viewport.screenToPage(clientX - rect.left, clientY - rect.top);
-          pageX = pt.x; pageY = pt.y + (logicalScrollBases[targetPageId] ?? 0);
-        } else {
-          const pos = getSensiblePastePosition(width, height);
-          pageX = pos.x + width / 2; pageY = pos.y + height / 2;
+      const storedId = await (async () => {
+        const buffer = await file.arrayBuffer();
+        const stored = await canvasRepository.storeImage(
+          useAuthStore.getState().user?.id || null,
+          targetPageId,
+          file.name || `image_${Date.now()}.png`,
+          file.type || 'image/png',
+          buffer,
+          workspace?.id,
+        );
+        return stored.id;
+      })();
+      const imageId = storedId;
+
+      let natW = 0;
+      let natH = 0;
+      if (typeof createImageBitmap === 'function') {
+        let bmp: ImageBitmap | null = null;
+        try {
+          bmp = await createImageBitmap(file);
+          natW = bmp.width;
+          natH = bmp.height;
+        } finally {
+          try { bmp?.close(); } catch { /* ignore */ }
         }
-        const newImg = { type: 'image' as const, id: imgData.id, x: Math.max(10, Math.min(paperDimensions.width - width - 10, pageX - width / 2)), y: Math.max(10, Math.min(paperDimensions.height - height - 10, pageY - height / 2)), width, height, fileId: imgData.id, rotation: 0, createdAt: Date.now() };
-        notebookEngine.images.cacheImage(imgData.id, img);
-        URL.revokeObjectURL(imgUrl);
-        if ((focusedPageIdRef.current || activePageId) !== targetPageId || !notebookEngine.drawing.canEditActiveLayer()) return;
-        notebookEngine.images.addImage(newImg);
-        notebookEngine.drawing.redraw();
-        notebookEngine.tools.setMode('select');
-        notebookEngine.selection.clearSelection();
-        notebookEngine.selection.selectAt(newImg.x + 10, newImg.y + 10, false);
-        notebookEngine.history.pushExecuted({
-          description: 'Insert image',
-          execute: () => { notebookEngine.images.addImage(newImg); notebookEngine.drawing.redraw(); },
-          undo: () => { notebookEngine.images.removeImage(imgData.id); notebookEngine.drawing.redraw(); },
-        });
-        if (workspace && notebook && targetPageId) persistDrawing(captureEngineOwnedDrawing(notebookEngine, notebook.id, targetPageId));
+      }
+      if (!natW || !natH) {
+        const imgUrl = URL.createObjectURL(file);
+        const img = new Image();
+        try {
+          await new Promise<void>((resolve, reject) => {
+            img.onload = () => resolve();
+            img.onerror = () => reject(new Error('Failed to decode pasted image'));
+            img.src = imgUrl;
+          });
+          natW = img.naturalWidth || img.width;
+          natH = img.naturalHeight || img.height;
+        } finally {
+          img.src = '';
+          URL.revokeObjectURL(imgUrl);
+        }
+      }
+      if (!natW || !natH) return;
+
+      await notebookEngine.images.cacheImageFromBlob(imageId, file, natW, natH);
+      if ((focusedPageIdRef.current || activePageId) !== targetPageId || !notebookEngine.drawing.canEditActiveLayer()) return;
+
+      const r = Math.min(1, 450 / Math.max(natW, natH, 1));
+      const width = Math.round(natW * r);
+      const height = Math.round(natH * r);
+      let pageX = paperDimensions.width / 2;
+      let pageY = paperDimensions.height / 3;
+      const pageElem = document.getElementById(`page-${targetPageId}`);
+      if (clientX !== undefined && clientY !== undefined && pageElem) {
+        const rect = pageElem.getBoundingClientRect();
+        const pt = notebookEngine.viewport.screenToPage(clientX - rect.left, clientY - rect.top);
+        pageX = pt.x;
+        pageY = pt.y + (logicalScrollBases[targetPageId] ?? 0);
+      } else {
+        const pos = getSensiblePastePosition(width, height);
+        pageX = pos.x + width / 2;
+        pageY = pos.y + height / 2;
+      }
+      const newImg = {
+        type: 'image' as const,
+        id: imageId,
+        x: Math.max(10, Math.min(paperDimensions.width - width - 10, pageX - width / 2)),
+        y: Math.max(10, Math.min(paperDimensions.height - height - 10, pageY - height / 2)),
+        width,
+        height,
+        fileId: imageId,
+        rotation: 0,
+        zIndex: assignedZIndex,
+        createdAt: Date.now(),
       };
-      img.onerror = () => URL.revokeObjectURL(imgUrl);
-      img.src = imgUrl;
-    } catch (err) { console.error('Failed to store image:', err); }
-  }, [focusedPageId, activePageId, notebookEngine, paperDimensions, getSensiblePastePosition, workspace, notebook, logicalScrollBases]);
+      const snapshot = { ...newImg };
+      notebookEngine.images.addImage(snapshot);
+      notebookEngine.drawing.invalidateRenderedSurface();
+      notebookEngine.drawing.redraw();
+      setLayerRevision(v => v + 1);
+      notebookEngine.tools.setMode('select');
+      notebookEngine.selection.clearSelection();
+      notebookEngine.selection.select(snapshot.id, 'image', false);
+      notebookEngine.input.notifyChange();
+      notebookEngine.history.pushExecuted({
+        description: 'Insert image',
+        estimatedBytes: 1024,
+        execute: () => {
+          notebookEngine.images.addImage({ ...snapshot });
+          notebookEngine.drawing.invalidateRenderedSurface();
+          notebookEngine.drawing.redraw();
+          setLayerRevision(v => v + 1);
+          notebookEngine.input.notifyChange();
+        },
+        undo: () => {
+          notebookEngine.images.removeImage(imageId);
+          notebookEngine.drawing.invalidateRenderedSurface();
+          notebookEngine.drawing.redraw();
+          setLayerRevision(v => v + 1);
+          notebookEngine.input.notifyChange();
+        },
+      });
+      if (workspace && notebook && targetPageId) {
+        persistDrawing(captureEngineOwnedDrawing(notebookEngine, notebook.id, targetPageId));
+      }
+    } catch (err) {
+      console.error('Failed to store image:', err);
+    }
+  }, [activePageId, notebookEngine, paperDimensions, getSensiblePastePosition, workspace, notebook, logicalScrollBases, persistDrawing]);
 
   const commitPastedText = useCallback((targetPageId: string, newText: TextObject, description: string) => {
+    if (typeof newText.zIndex !== 'number') {
+      newText.zIndex = notebookEngine.allocateNextZIndex(newText.layerId);
+    }
     notebookEngine.texts.addText(newText);
     setTextObjects([...notebookEngine.texts.getTexts()]);
+    setLayerRevision(v => v + 1);
     notebookEngine.tools.setMode('select');
     notebookEngine.selection.clearSelection();
-    notebookEngine.selection.selectAt(newText.x + 10, newText.y + 10, false);
+    notebookEngine.selection.select(newText.id, 'text', false);
+    notebookEngine.drawing.invalidateRenderedSurface();
     notebookEngine.drawing.redraw();
+    notebookEngine.input.notifyChange();
     notebookEngine.history.pushExecuted({
       description,
-      execute: () => { notebookEngine.texts.addText(newText); setTextObjects([...notebookEngine.texts.getTexts()]); notebookEngine.drawing.redraw(); },
-      undo: () => { notebookEngine.texts.removeText(newText.id); notebookEngine.selection.clearSelection(); setTextObjects([...notebookEngine.texts.getTexts()]); notebookEngine.drawing.redraw(); },
+      execute: () => {
+        notebookEngine.texts.addText(newText);
+        setTextObjects([...notebookEngine.texts.getTexts()]);
+        setLayerRevision(v => v + 1);
+        notebookEngine.drawing.invalidateRenderedSurface();
+        notebookEngine.drawing.redraw();
+        notebookEngine.input.notifyChange();
+      },
+      undo: () => {
+        notebookEngine.texts.removeText(newText.id);
+        notebookEngine.selection.clearSelection();
+        setTextObjects([...notebookEngine.texts.getTexts()]);
+        setLayerRevision(v => v + 1);
+        notebookEngine.drawing.invalidateRenderedSurface();
+        notebookEngine.drawing.redraw();
+        notebookEngine.input.notifyChange();
+      },
     });
     if (workspace && notebook && targetPageId) persistDrawing(captureEngineOwnedDrawing(notebookEngine, notebook.id, targetPageId));
-  }, [notebook, notebookEngine, workspace]);
+  }, [notebook, notebookEngine, workspace, persistDrawing]);
 
   // Import rich text formatted content as editable TextObject (OneNote style paste)
   const importRichText = useCallback((content: any, customX?: number, customY?: number, pastePresentation?: 'sticky-note' | 'mixed-paste') => {
@@ -3344,6 +3451,8 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
       }
       if (notebookEngine.selection.pasteInternalClipboard()) {
         e.preventDefault();
+        setTextObjects([...notebookEngine.texts.getTexts()]);
+        setLayerRevision(v => v + 1);
         notebookEngine.input.notifyChange();
       }
       return;
@@ -3375,7 +3484,11 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
       const text = navigator.clipboard?.readText ? await navigator.clipboard.readText().catch(() => '') : '';
       if (!stillOnPage()) return;
       if (text.trim() && pasteTextOrHtml('', text)) return;
-      if (notebookEngine.selection.pasteInternalClipboard()) notebookEngine.input.notifyChange();
+      if (notebookEngine.selection.pasteInternalClipboard()) {
+        setTextObjects([...notebookEngine.texts.getTexts()]);
+        setLayerRevision(v => v + 1);
+        notebookEngine.input.notifyChange();
+      }
     } catch (err) {
       console.error('Failed to paste from clipboard:', err);
     }
@@ -3588,6 +3701,7 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
       mode,
     });
     if (ok) useUIStore.getState().showToast(mode === 'page' ? 'Copied page as PNG image' : 'Copied selection as PNG image', 'info');
+    else useUIStore.getState().showToast('Could not copy image to clipboard. Check clipboard permissions and try again.', 'error');
     return ok;
   }, [activePageId, notebookEngine]);
 
@@ -3599,9 +3713,22 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
     return () => { notebookEngine.selection.setPngCopyHandler(undefined); unsub(); };
   }, [copySnapshotForMode, notebookEngine]);
 
+  const getFocusedFloatingTextId = useCallback((): string | null => {
+    const active = document.activeElement as HTMLElement | null;
+    if (!active || active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) return null;
+    if (active.closest('[data-document-body]')) return null;
+    const textHost = active.closest<HTMLElement>('[data-text-object-id]');
+    const textId = textHost?.dataset.textObjectId;
+    if (!textId) return null;
+    const textObj = notebookEngine.texts.getTexts().find(t => t.id === textId);
+    if (!textObj || textObj.metadata?.documentRole === 'body') return null;
+    return textId;
+  }, [notebookEngine]);
+
   // Centralized command dispatcher shared between context menu & keyboard
   const executeCommand = useCallback(async (command: 'undo' | 'redo' | 'cut' | 'copy' | 'copyPageAsImage' | 'copySelectionAsImage' | 'paste' | 'duplicate' | 'delete' | 'selectAll' | 'bringToFront' | 'bringForward' | 'sendBackward' | 'sendToBack' | 'convertHandwriting' | 'convertHandwritingMath' | 'tidyHandwriting') => {
     const isTextEditing = isEditingElement();
+    const floatingTextId = getFocusedFloatingTextId();
 
     switch (command) {
       case 'undo':
@@ -3614,6 +3741,8 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
         } else if (command === 'undo' ? notebookEngine.history.canUndo() : notebookEngine.history.canRedo()) {
           notebookEngine.history[command]();
           setTextObjects([...notebookEngine.texts.getTexts()]);
+          setLayerRevision(v => v + 1);
+          notebookEngine.drawing.invalidateRenderedSurface();
           notebookEngine.drawing.redraw();
         }
         break;
@@ -3623,6 +3752,9 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
         } else {
           await notebookEngine.selection.cutSelection();
           setTextObjects([...notebookEngine.texts.getTexts()]);
+          setLayerRevision(v => v + 1);
+          notebookEngine.drawing.invalidateRenderedSurface();
+          notebookEngine.drawing.redraw();
         }
         break;
       case 'copy':
@@ -3637,10 +3769,17 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
         }
         break;
       case 'copyPageAsImage':
-        if (!isTextEditing) await copySnapshotForMode('page');
+        if (!isTextEditing || floatingTextId) await copySnapshotForMode('page');
         break;
       case 'copySelectionAsImage':
-        if (!isTextEditing && notebookEngine.selection.getSelectedElements().length > 0) await copySnapshotForMode('selection');
+        if (!isTextEditing || floatingTextId) {
+          if (notebookEngine.selection.getSelectedElements().length === 0 && floatingTextId) {
+            notebookEngine.selection.select(floatingTextId, 'text', false);
+          }
+          if (notebookEngine.selection.getSelectedElements().length > 0) {
+            await copySnapshotForMode('selection');
+          }
+        }
         break;
       case 'paste':
         if (isTextEditing) {
@@ -3653,20 +3792,37 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
         if (!isTextEditing) {
           await notebookEngine.selection.duplicateSelection();
           setTextObjects([...notebookEngine.texts.getTexts()]);
+          setLayerRevision(v => v + 1);
+          notebookEngine.drawing.invalidateRenderedSurface();
+          notebookEngine.drawing.redraw();
         }
         break;
       case 'bringToFront':
       case 'bringForward':
       case 'sendBackward':
       case 'sendToBack': {
-        const zFn = command === 'bringToFront' ? notebookEngine.bringSelectionToFront : command === 'bringForward' ? notebookEngine.bringSelectionForward : command === 'sendBackward' ? notebookEngine.sendSelectionBackward : notebookEngine.sendSelectionToBack;
-        if (!isTextEditing && zFn.call(notebookEngine)) setTextObjects([...notebookEngine.texts.getTexts()]);
+        if (!isTextEditing || floatingTextId) {
+          if (notebookEngine.selection.getSelectedElements().length === 0 && floatingTextId) {
+            notebookEngine.selection.select(floatingTextId, 'text', false);
+          }
+          const zFn = command === 'bringToFront' ? notebookEngine.bringSelectionToFront : command === 'bringForward' ? notebookEngine.bringSelectionForward : command === 'sendBackward' ? notebookEngine.sendSelectionBackward : notebookEngine.sendSelectionToBack;
+          if (zFn.call(notebookEngine)) {
+            setTextObjects([...notebookEngine.texts.getTexts()]);
+            setLayerRevision(v => v + 1);
+            notebookEngine.input.notifyChange();
+            const targetPageId = focusedPageIdRef.current || activePageId;
+            if (targetPageId) persistDrawing(captureEngineOwnedDrawing(notebookEngine, notebook?.id, targetPageId));
+          }
+        }
         break;
       }
       case 'delete':
         if (!isTextEditing) {
           notebookEngine.selection.deleteSelection();
           setTextObjects([...notebookEngine.texts.getTexts()]);
+          setLayerRevision(v => v + 1);
+          notebookEngine.drawing.invalidateRenderedSurface();
+          notebookEngine.drawing.redraw();
         }
         break;
       case 'selectAll':
@@ -3695,7 +3851,7 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
         }
         break;
     }
-  }, [copySnapshotForMode, notebookEngine, handlePasteFromClipboard, openHandwritingConversion]);
+  }, [activePageId, copySnapshotForMode, getFocusedFloatingTextId, handlePasteFromClipboard, notebook?.id, notebookEngine, openHandwritingConversion, persistDrawing]);
 
   const handleTidyHandwriting = useCallback(() => {
     void executeCommand('tidyHandwriting');
@@ -3753,7 +3909,7 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
         }
 
         if (e.code === 'BracketRight' || e.code === 'BracketLeft') {
-          if (!isTextEditing) {
+          if (!isTextEditing || Boolean(getFocusedFloatingTextId())) {
             e.preventDefault();
             if (e.code === 'BracketRight') {
               executeCommand(e.shiftKey ? 'bringToFront' : 'bringForward');
@@ -3849,7 +4005,7 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [notebookEngine, notebookModeLevel, handlePanelZoom, executeCommand, setWorkspaceViewMode, workspaceViewMode]);
+  }, [notebookEngine, notebookModeLevel, handlePanelZoom, executeCommand, getFocusedFloatingTextId, setWorkspaceViewMode, workspaceViewMode]);
 
   // Window paste event listener
   useEffect(() => {
@@ -3865,22 +4021,56 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
   const handleContextMenu = (e: React.MouseEvent) => {
     e.preventDefault();
     const target = e.target as HTMLElement;
-    const editor = notebookEngine.texts.getTexts().map(object => notebookEngine.texts.getEditor(object.id))
+    const docBodyEditor = notebookEngine.texts.getTexts()
+      .filter(object => object.metadata?.documentRole === 'body')
+      .map(object => notebookEngine.texts.getEditor(object.id))
       .find(candidate => candidate && !candidate.isDestroyed && candidate.isEditable && candidate.view.dom.contains(target));
     const blockId = target.closest<HTMLElement>('[data-block-id]')?.dataset.blockId;
-    if (editor && blockId && !target.closest('[data-block-id]')?.contains(editor.view.domAtPos(editor.state.selection.from).node)) {
-      editor.commands.focusDocumentationBlock(blockId);
+    if (docBodyEditor && blockId && !target.closest('[data-block-id]')?.contains(docBodyEditor.view.domAtPos(docBodyEditor.state.selection.from).node)) {
+      docBodyEditor.commands.focusDocumentationBlock(blockId);
     }
+
+    if (!docBodyEditor) {
+      const targetPageId = focusedPageIdRef.current || activePageId;
+      const pageElem = targetPageId ? document.getElementById(`page-${targetPageId}`) : null;
+      let hit: { id: string; type: 'stroke' | 'shape' | 'text' | 'image' } | null = null;
+      if (pageElem) {
+        const rect = pageElem.getBoundingClientRect();
+        const pt = notebookEngine.viewport.screenToPage(e.clientX - rect.left, e.clientY - rect.top);
+        const pageY = pt.y + (targetPageId ? (logicalScrollBases[targetPageId] ?? 0) : 0);
+        hit = notebookEngine.selection.hitTest(pt.x, pageY);
+      }
+      if (!hit) {
+        const textId = target.closest<HTMLElement>('[data-text-object-id]')?.dataset.textObjectId;
+        if (textId) {
+          const textObj = notebookEngine.texts.getTexts().find(t => t.id === textId);
+          if (textObj && textObj.metadata?.documentRole !== 'body') {
+            hit = { id: textId, type: 'text' };
+          }
+        }
+      }
+      if (hit) {
+        const currentSelected = notebookEngine.selection.getSelectedElements();
+        if (!currentSelected.some(el => el.id === hit!.id)) {
+          notebookEngine.selection.select(hit.id, hit.type, false);
+        }
+      }
+    }
+
+    const hasActiveTextRange = isEditingElement()
+      && Boolean(window.getSelection?.()?.toString().trim())
+      && Boolean(target.closest('.ProseMirror, input, textarea'));
+
     setContextMenu({
       isOpen: true,
       x: e.clientX,
       y: e.clientY,
       hasSelection: notebookEngine.selection.getSelectedElements().length > 0,
-      isTextEditing: isEditingElement(),
+      isTextEditing: docBodyEditor ? isEditingElement() : hasActiveTextRange,
       canUndo: notebookEngine.history.canUndo(),
       canRedo: notebookEngine.history.canRedo(),
       canConvertHandwriting: notebookEngine.selection.hasSelectedStrokes(),
-      editor: editor ?? null,
+      editor: docBodyEditor ?? null,
       blockId,
     });
   };

@@ -525,7 +525,7 @@ try {
   }
   await page.waitForTimeout(420); // first timer tick fires at 21px -> fails
   await page.mouse.move(lockoutPts[2].x, lockoutPts[2].y); // +10px within <=14px anchor -> total 31px
-  await page.waitForTimeout(300); // 100% motionless -> retry timer MUST fire!
+  await page.waitForTimeout(420); // 100% motionless -> retry timer (350ms) MUST fire!
   const lockoutPreview = await page.evaluate(() => window.navProbe.engine().drawing.livePreviewShape?.shapeType ?? null);
   await page.mouse.up();
   await page.waitForTimeout(80);

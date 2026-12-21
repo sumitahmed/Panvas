@@ -6,8 +6,16 @@ import type { InkFamily } from './drawingTypes.ts';
 // Renders strokes onto an HTML5 Canvas.
 // No React dependency — pure TypeScript class.
 
-import type { Stroke, StrokePoint, Shape, ImageObject, DrawingToolId, StrokePattern, DrawingData } from './drawingTypes.ts';
+import type { Stroke, StrokePoint, Shape, ImageObject, TextObject, DrawingToolId, StrokePattern, DrawingData } from './drawingTypes.ts';
 import { DEFAULT_PAGE_LAYER_ID } from './drawingTypes.ts';
+import type { TextManager } from './TextManager.ts';
+import {
+  buildObjectsRenderSignature,
+  compareZOrder,
+  computeLayerZBands,
+  type CanvasDrawableObject,
+  type ComputedLayerZBands,
+} from './zOrder.ts';
 
 /**
  * A 3 ms JS budget is not a GPU budget: once paths are warm a slice can record
@@ -78,6 +86,11 @@ export class DrawingEngine {
   private viewport: ViewportManager;
   private shapeManager: ShapeManager;
   private imageManager: ImageManager;
+  private textManager?: TextManager;
+  private staticTexts: readonly TextObject[] = [];
+  private zIndexAllocator?: (layerId?: string) => number;
+  private bandSignatureListener?: () => void;
+  private lastBandSignature = '';
   private selectionEngine?: SelectionEngine;
   private canvas: HTMLCanvasElement | null = null;
   private layerManager: LayerManager;
@@ -104,6 +117,7 @@ export class DrawingEngine {
   private renderedSurfaceActiveLayerId: unknown = null;
   private renderedSurfaceVersion: unknown = null;
   private renderedSurfaceRevision: unknown = null;
+  private renderedSurfaceSignature = '';
   private renderedSurfaceOriginX = 0;
   private renderedSurfaceOriginY = 0;
   private renderedSurfaceCssWidth = 0;
@@ -111,6 +125,7 @@ export class DrawingEngine {
   private pendingPaintKey: unknown = null;
   private pendingPaintObjects: unknown = null;
   private pendingPaintRevision: unknown = null;
+  private pendingPaintSignature = '';
   private pendingPaintOriginX = 0;
   private pendingPaintOriginY = 0;
   private pendingPaintCssWidth = 0;
@@ -201,7 +216,80 @@ export class DrawingEngine {
     if (retained) {
       this.cancelPaint();
       this.pendingLayerRedraw = false;
+      this.releaseSpareWetInk();
+      this.releasePencilSurface();
     }
+  }
+
+  setTextManager(textManager?: TextManager): void {
+    this.textManager = textManager;
+  }
+
+  setStaticTexts(texts: readonly TextObject[]): void {
+    this.staticTexts = texts;
+  }
+
+  setZIndexAllocator(allocator?: (layerId?: string) => number): void {
+    this.zIndexAllocator = allocator;
+  }
+
+  onBandLayoutChange(listener?: () => void): void {
+    this.bandSignatureListener = listener;
+  }
+
+  private getTextsForBands(): readonly TextObject[] {
+    return this.textManager ? this.textManager.getTexts() : this.staticTexts;
+  }
+
+  private collectLayerCanvasObjects(layerId: string): CanvasDrawableObject[] {
+    const items: CanvasDrawableObject[] = [];
+    for (const img of this.imageManager.getImages()) {
+      if ((img.layerId ?? DEFAULT_PAGE_LAYER_ID) === layerId) items.push(img);
+    }
+    for (const stroke of this.strokes) {
+      if ((stroke.layerId ?? DEFAULT_PAGE_LAYER_ID) === layerId) items.push(stroke);
+    }
+    for (const shape of this.shapeManager.getShapes()) {
+      if ((shape.layerId ?? DEFAULT_PAGE_LAYER_ID) === layerId) items.push(shape);
+    }
+    return items;
+  }
+
+  getLayerZBands(layerId: string, layerOrder: number, canvasObjects?: readonly CanvasDrawableObject[]): ComputedLayerZBands {
+    return computeLayerZBands(
+      layerId,
+      layerOrder,
+      canvasObjects ?? this.collectLayerCanvasObjects(layerId),
+      this.getTextsForBands(),
+    );
+  }
+
+  getCombinedBandSignature(): string {
+    const layers = this.layerManager.getLayers();
+    return layers.filter(l => l.visible).map((l, order) => this.getLayerZBands(l.id, order).signature).join(';;');
+  }
+
+  private notifyIfBandLayoutChanged(signature: string): void {
+    if (signature !== this.lastBandSignature) {
+      this.lastBandSignature = signature;
+      this.bandSignatureListener?.();
+    }
+  }
+
+  private getBandCtx(layerId: string, bandKey: string): CanvasRenderingContext2D | null {
+    return this.layerCanvases.get(bandKey) ?? this.layerCanvases.get(layerId) ?? this.ctx;
+  }
+
+  private getTopBandSurfaceForLayer(layerId: string): { ctx: CanvasRenderingContext2D; wetInkZIndex: number } | null {
+    const layers = this.layerManager.getLayers();
+    const order = Math.max(0, layers.findIndex(l => l.id === layerId));
+    const computed = this.getLayerZBands(layerId, order);
+    for (let i = computed.bands.length - 1; i >= 0; i -= 1) {
+      const ctx = this.layerCanvases.get(computed.bands[i].canvasKey);
+      if (ctx) return { ctx, wetInkZIndex: computed.wetInkZIndex };
+    }
+    const fallback = this.layerCanvases.get(layerId) ?? this.ctx;
+    return fallback ? { ctx: fallback, wetInkZIndex: computed.wetInkZIndex } : null;
   }
 
   releaseSelectionBackings(): void {
@@ -297,12 +385,14 @@ export class DrawingEngine {
     ctx.imageSmoothingQuality = 'medium';
     for (const layer of this.layerManager.getLayers()) {
       if (!layer.visible) continue;
-      this.imageManager.renderImages(ctx, layer.id);
-      for (const stroke of this.strokes) {
-        if ((stroke.layerId ?? DEFAULT_PAGE_LAYER_ID) !== layer.id) continue;
-        this.renderStroke(ctx, stroke);
+      const ordered = this.collectLayerCanvasObjects(layer.id)
+        .map((obj, index) => ({ obj, index }))
+        .sort((a, b) => compareZOrder(a.obj, b.obj, a.index, b.index));
+      for (const { obj } of ordered) {
+        if (obj.type === 'image') this.imageManager.renderImage(ctx, obj);
+        else if (obj.type === 'stroke') this.renderStroke(ctx, obj);
+        else this.shapeManager.renderShape(ctx, obj);
       }
-      this.shapeManager.renderShapes(ctx, layer.id);
     }
     ctx.restore();
   }
@@ -326,14 +416,28 @@ export class DrawingEngine {
     this.overviewSyncTimer = setTimeout(runSync, 250);
   }
 
-  private selectionSurfaces(): Array<{ layerId: string; ctx: CanvasRenderingContext2D; canvas: HTMLCanvasElement }> {
-    const surfaces: Array<{ layerId: string; ctx: CanvasRenderingContext2D; canvas: HTMLCanvasElement }> = [];
-    for (const layer of this.layerManager.getLayers()) {
-      const ctx = this.layerCanvases.get(layer.id);
-      if (ctx) surfaces.push({ layerId: layer.id, ctx, canvas: ctx.canvas });
+  private selectionSurfaces(): Array<{ layerId: string; bandKey: string; ctx: CanvasRenderingContext2D; canvas: HTMLCanvasElement }> {
+    const surfaces: Array<{ layerId: string; bandKey: string; ctx: CanvasRenderingContext2D; canvas: HTMLCanvasElement }> = [];
+    const layers = this.layerManager.getLayers();
+    for (let order = 0; order < layers.length; order += 1) {
+      const layer = layers[order];
+      const bands = this.getLayerZBands(layer.id, order).bands;
+      const seenKeys = new Set<string>();
+      for (const band of bands) {
+        const ctx = this.layerCanvases.get(band.canvasKey);
+        if (ctx) {
+          seenKeys.add(band.canvasKey);
+          surfaces.push({ layerId: layer.id, bandKey: band.canvasKey, ctx, canvas: ctx.canvas });
+        }
+      }
+      if (seenKeys.size === 0) {
+        const ctx = this.layerCanvases.get(layer.id);
+        if (ctx) surfaces.push({ layerId: layer.id, bandKey: layer.id, ctx, canvas: ctx.canvas });
+      }
     }
     if (surfaces.length === 0 && this.ctx && this.canvas) {
-      surfaces.push({ layerId: this.layerManager.getActiveLayerId(), ctx: this.ctx, canvas: this.canvas });
+      const lid = this.layerManager.getActiveLayerId();
+      surfaces.push({ layerId: lid, bandKey: lid, ctx: this.ctx, canvas: this.canvas });
     }
     return surfaces;
   }
@@ -514,24 +618,42 @@ export class DrawingEngine {
         snapCtx.setTransform(baseTransform);
         this.viewport.applyTransform(snapCtx);
 
+        const layerOrder = Math.max(0, this.layerManager.getLayers().findIndex(l => l.id === surface.layerId));
+        const bandInfo = this.getLayerZBands(surface.layerId, layerOrder);
+        const damageStrokeIds = new Set(this.spatialIndex.query(damage, this.strokes).strokes.map(s => s.id));
+        const surfaceItems: Array<{ obj: CanvasDrawableObject; index: number }> = [];
+        let index = 0;
         for (const img of this.imageManager.getImages()) {
-          if (this.selectionExcludeIds.has(img.id)) continue;
           if ((img.layerId ?? DEFAULT_PAGE_LAYER_ID) !== surface.layerId) continue;
-          if (!boundsOverlap(damage, this.rotatedBoxBounds(img.x, img.y, img.width, img.height ?? 0, img.rotation || 0, 2))) continue;
-          this.imageManager.renderImage(snapCtx, img);
+          const objBand = bandInfo.objectBandKey.get(img.id) ?? surface.layerId;
+          if (objBand !== surface.bandKey && this.layerCanvases.has(objBand)) continue;
+          surfaceItems.push({ obj: img, index: index++ });
         }
-        const damageStrokeQuery = this.spatialIndex.query(damage, this.strokes);
-        for (const stroke of damageStrokeQuery.strokes) {
-          if (this.selectionExcludeIds.has(stroke.id)) continue;
+        for (const stroke of this.strokes) {
           if ((stroke.layerId ?? DEFAULT_PAGE_LAYER_ID) !== surface.layerId) continue;
-          if (!damageStrokeQuery.exactFilterApplied && !boundsOverlap(damage, this.getCachedEraseBounds(stroke))) continue;
-          this.renderStroke(snapCtx, stroke);
+          const objBand = bandInfo.objectBandKey.get(stroke.id) ?? surface.layerId;
+          if (objBand !== surface.bandKey && this.layerCanvases.has(objBand)) continue;
+          surfaceItems.push({ obj: stroke, index: index++ });
         }
         for (const shape of this.shapeManager.getShapes()) {
-          if (this.selectionExcludeIds.has(shape.id)) continue;
           if ((shape.layerId ?? DEFAULT_PAGE_LAYER_ID) !== surface.layerId) continue;
-          if (!boundsOverlap(damage, this.rotatedBoxBounds(shape.x, shape.y, shape.width, shape.height, shape.rotation, (shape.strokeWidth || 2) / 2 + 2))) continue;
-          this.shapeManager.renderShape(snapCtx, shape);
+          const objBand = bandInfo.objectBandKey.get(shape.id) ?? surface.layerId;
+          if (objBand !== surface.bandKey && this.layerCanvases.has(objBand)) continue;
+          surfaceItems.push({ obj: shape, index: index++ });
+        }
+        surfaceItems.sort((a, b) => compareZOrder(a.obj, b.obj, a.index, b.index));
+        for (const { obj } of surfaceItems) {
+          if (this.selectionExcludeIds.has(obj.id)) continue;
+          if (obj.type === 'image') {
+            if (!boundsOverlap(damage, this.rotatedBoxBounds(obj.x, obj.y, obj.width, obj.height ?? 0, obj.rotation || 0, 2))) continue;
+            this.imageManager.renderImage(snapCtx, obj);
+          } else if (obj.type === 'stroke') {
+            if (!damageStrokeIds.has(obj.id) && !boundsOverlap(damage, this.getCachedEraseBounds(obj))) continue;
+            this.renderStroke(snapCtx, obj);
+          } else {
+            if (!boundsOverlap(damage, this.rotatedBoxBounds(obj.x, obj.y, obj.width, obj.height, obj.rotation, (obj.strokeWidth || 2) / 2 + 2))) continue;
+            this.shapeManager.renderShape(snapCtx, obj);
+          }
         }
       }
       snapCtx.restore();
@@ -559,15 +681,26 @@ export class DrawingEngine {
     const strokeQuery = this.spatialIndex.query(windowBounds, this.strokes);
     for (const layer of this.layerManager.getLayers()) {
       if (!layer.visible) continue;
-      this.imageManager.renderImages(targetCtx, layer.id, excludeIds, windowBounds);
-      for (const stroke of strokeQuery.strokes) {
-        if (excludeIds && excludeIds.has(stroke.id)) continue;
-        const strokeLayerId = stroke.layerId ?? DEFAULT_PAGE_LAYER_ID;
-        if (strokeLayerId !== layer.id) continue;
-        if (!strokeQuery.exactFilterApplied && windowBounds && !boundsOverlap(windowBounds, this.getCachedEraseBounds(stroke))) continue;
-        this.renderStroke(targetCtx, stroke);
+      const ordered = this.collectLayerCanvasObjects(layer.id)
+        .map((obj, index) => ({ obj, index }))
+        .sort((a, b) => compareZOrder(a.obj, b.obj, a.index, b.index));
+      const strokeSet = new Set(strokeQuery.strokes.map(s => s.id));
+      for (const { obj } of ordered) {
+        if (excludeIds && excludeIds.has(obj.id)) continue;
+        if (obj.type === 'image') {
+          if (!this.viewport.intersectsRenderWindow(obj)) continue;
+          if (windowBounds && !objectIntersectsBounds(obj, windowBounds)) continue;
+          this.imageManager.renderImage(targetCtx, obj);
+        } else if (obj.type === 'stroke') {
+          if (!strokeSet.has(obj.id)) continue;
+          if (!strokeQuery.exactFilterApplied && windowBounds && !boundsOverlap(windowBounds, this.getCachedEraseBounds(obj))) continue;
+          this.renderStroke(targetCtx, obj);
+        } else {
+          if (!this.viewport.intersectsRenderWindow(obj)) continue;
+          if (windowBounds && !objectIntersectsBounds(obj, windowBounds)) continue;
+          this.shapeManager.renderShape(targetCtx, obj);
+        }
       }
-      this.shapeManager.renderShapes(targetCtx, layer.id, excludeIds, windowBounds);
     }
     targetCtx.restore();
   }
@@ -653,6 +786,10 @@ export class DrawingEngine {
     return () => {
       if (this.layerCanvases.get(id) === ctx) {
         this.layerCanvases.delete(id);
+        if (!this.retainedOffscreen) {
+          ctx.canvas.width = 0;
+          ctx.canvas.height = 0;
+        }
         if (this.isSurfaceDetached()) {
           this.cancelPaint();
           this.pendingLayerRedraw = false;
@@ -888,6 +1025,24 @@ export class DrawingEngine {
     for (const layerCtx of this.layerCanvases.values()) {
       bytes += layerCtx.canvas.width * layerCtx.canvas.height * 4;
     }
+    if (this.overviewCanvas) {
+      bytes += this.overviewCanvas.width * this.overviewCanvas.height * 4;
+    }
+    for (const backing of this.selectionBackingCanvases.values()) {
+      bytes += backing.width * backing.height * 4;
+    }
+    if (this.lassoBackingCanvas) {
+      bytes += this.lassoBackingCanvas.width * this.lassoBackingCanvas.height * 4;
+    }
+    if (this.pencilSurface) {
+      bytes += this.pencilSurface.width * this.pencilSurface.height * 4;
+    }
+    if (this.wetInk) {
+      bytes += this.wetInk.canvas.width * this.wetInk.canvas.height * 4 * 2;
+    }
+    if (this.spareWetInk) {
+      bytes += this.spareWetInk.canvas.width * this.spareWetInk.canvas.height * 4 * 2;
+    }
     return bytes;
   }
 
@@ -900,6 +1055,7 @@ export class DrawingEngine {
     this.renderedSurfaceActiveLayerId = data?.activeLayerId ?? null;
     this.renderedSurfaceVersion = data?.version ?? null;
     this.renderedSurfaceRevision = data?.drawingRevision ?? data?.revision ?? null;
+    this.renderedSurfaceSignature = buildObjectsRenderSignature(data?.objects);
     const origin = this.viewport.getRenderWindowOrigin();
     this.renderedSurfaceOriginX = origin.x;
     this.renderedSurfaceOriginY = origin.y;
@@ -908,6 +1064,7 @@ export class DrawingEngine {
     this.pendingPaintKey = null;
     this.pendingPaintObjects = null;
     this.pendingPaintRevision = null;
+    this.pendingPaintSignature = '';
     this.pendingPaintOriginX = 0;
     this.pendingPaintOriginY = 0;
     this.pendingPaintCssWidth = 0;
@@ -954,13 +1111,14 @@ export class DrawingEngine {
     this.redraw();
   }
 
-  private invalidateRenderedSurface(clearCompletion = false): void {
+  invalidateRenderedSurface(clearCompletion = false): void {
     this.renderedSurfaceKey = null;
     this.renderedSurfaceObjects = null;
     this.renderedSurfaceLayers = null;
     this.renderedSurfaceActiveLayerId = null;
     this.renderedSurfaceVersion = null;
     this.renderedSurfaceRevision = null;
+    this.renderedSurfaceSignature = '';
     this.renderedSurfaceOriginX = 0;
     this.renderedSurfaceOriginY = 0;
     this.renderedSurfaceCssWidth = 0;
@@ -968,6 +1126,7 @@ export class DrawingEngine {
     this.pendingPaintKey = null;
     this.pendingPaintObjects = null;
     this.pendingPaintRevision = null;
+    this.pendingPaintSignature = '';
     this.pendingPaintOriginX = 0;
     this.pendingPaintOriginY = 0;
     this.pendingPaintCssWidth = 0;
@@ -1011,7 +1170,8 @@ export class DrawingEngine {
       && this.renderedSurfaceActiveLayerId === (data.activeLayerId ?? null)
       && this.renderedSurfaceVersion === (data.version ?? null)) {
       if (currentObjs.length === 0) return true;
-      if (currentObjs[0]?.id === nextObjs[0]?.id && currentObjs[currentObjs.length - 1]?.id === nextObjs[nextObjs.length - 1]?.id) {
+      const nextSig = buildObjectsRenderSignature(nextObjs);
+      if (this.renderedSurfaceSignature && this.renderedSurfaceSignature === nextSig) {
         return true;
       }
     }
@@ -1028,6 +1188,7 @@ export class DrawingEngine {
     const d = data as any;
     this.pendingPaintObjects = d?.objects ?? null;
     this.pendingPaintRevision = d?.drawingRevision ?? d?.revision ?? null;
+    this.pendingPaintSignature = buildObjectsRenderSignature(d?.objects);
     const origin = this.viewport.getRenderWindowOrigin();
     this.pendingPaintOriginX = origin.x;
     this.pendingPaintOriginY = origin.y;
@@ -1061,7 +1222,8 @@ export class DrawingEngine {
     const nextObjs = data.objects as any[] | null;
     if (currentObjs && nextObjs && currentObjs.length === nextObjs.length) {
       if (currentObjs.length === 0) return true;
-      if (currentObjs[0]?.id === nextObjs[0]?.id && currentObjs[currentObjs.length - 1]?.id === nextObjs[nextObjs.length - 1]?.id) {
+      const nextSig = buildObjectsRenderSignature(nextObjs);
+      if (this.pendingPaintSignature && this.pendingPaintSignature === nextSig) {
         return true;
       }
     }
@@ -1203,29 +1365,43 @@ export class DrawingEngine {
     }
     type PaintStep =
       | { kind: 'image'; image: ImageObject; layerId: string; ctx: CanvasRenderingContext2D }
-      | { kind: 'shapes'; layerId: string; ctx: CanvasRenderingContext2D }
+      | { kind: 'shape'; shape: Shape; layerId: string; ctx: CanvasRenderingContext2D }
       | { kind: 'stroke'; stroke: Stroke; ctx: CanvasRenderingContext2D }
       | { kind: 'overlays' };
     const steps: PaintStep[] = [];
     const windowBounds = this.viewport.getRenderWindowBounds();
     const strokeQuery = this.spatialIndex.query(windowBounds, this.strokes);
-    const allImages = this.imageManager.getImages();
-    for (const layer of this.layerManager.getLayers()) {
+    const strokeSet = new Set(strokeQuery.strokes.map(s => s.id));
+    const layers = this.layerManager.getLayers();
+    const bandSigs: string[] = [];
+    for (let order = 0; order < layers.length; order += 1) {
+      const layer = layers[order];
       if (!layer.visible) continue;
-      const ctx = this.layerCanvases.get(layer.id) ?? mainCtx;
-      for (const image of allImages) {
-        if ((image.layerId ?? DEFAULT_PAGE_LAYER_ID) !== layer.id) continue;
-        if (!this.viewport.intersectsRenderWindow(image)) continue;
-        if (windowBounds && !objectIntersectsBounds(image, windowBounds)) continue;
-        steps.push({ kind: 'image', image, layerId: layer.id, ctx });
+      const canvasItems = this.collectLayerCanvasObjects(layer.id);
+      const bandInfo = this.getLayerZBands(layer.id, order, canvasItems);
+      bandSigs.push(bandInfo.signature);
+      const ordered = canvasItems
+        .map((obj, idx) => ({ obj, idx }))
+        .sort((a, b) => compareZOrder(a.obj, b.obj, a.idx, b.idx));
+      for (const { obj } of ordered) {
+        const bandKey = bandInfo.objectBandKey.get(obj.id) ?? layer.id;
+        const ctx = this.getBandCtx(layer.id, bandKey) ?? mainCtx;
+        if (obj.type === 'image') {
+          if (!this.viewport.intersectsRenderWindow(obj)) continue;
+          if (windowBounds && !objectIntersectsBounds(obj, windowBounds)) continue;
+          steps.push({ kind: 'image', image: obj, layerId: layer.id, ctx });
+        } else if (obj.type === 'stroke') {
+          if (!strokeSet.has(obj.id)) continue;
+          if (!strokeQuery.exactFilterApplied && windowBounds && !boundsOverlap(windowBounds, this.getCachedEraseBounds(obj))) continue;
+          steps.push({ kind: 'stroke', stroke: obj, ctx });
+        } else {
+          if (!this.viewport.intersectsRenderWindow(obj)) continue;
+          if (windowBounds && !objectIntersectsBounds(obj, windowBounds)) continue;
+          steps.push({ kind: 'shape', shape: obj, layerId: layer.id, ctx });
+        }
       }
-      for (const stroke of strokeQuery.strokes) {
-        if ((stroke.layerId ?? DEFAULT_PAGE_LAYER_ID) !== layer.id) continue;
-        if (!strokeQuery.exactFilterApplied && windowBounds && !boundsOverlap(windowBounds, this.getCachedEraseBounds(stroke))) continue;
-        steps.push({ kind: 'stroke', stroke, ctx });
-      }
-      steps.push({ kind: 'shapes', layerId: layer.id, ctx });
     }
+    this.notifyIfBandLayoutChanged(bandSigs.join(';;'));
     steps.push({ kind: 'overlays' });
     let index = 0;
 
@@ -1294,7 +1470,7 @@ export class DrawingEngine {
       ctx.save();
       try {
         if (step.kind === 'image') this.imageManager.renderImage(ctx, step.image);
-        else if (step.kind === 'shapes') this.shapeManager.renderShapes(ctx, step.layerId, undefined, windowBounds);
+        else if (step.kind === 'shape') this.shapeManager.renderShape(ctx, step.shape);
         else if (step.kind === 'stroke') this.renderStroke(ctx, step.stroke);
       } finally {
         ctx.restore();
@@ -1470,6 +1646,7 @@ export class DrawingEngine {
 
     const useLayerOnly = this.useLayerPresentationOnly || target.useLayerPresentationOnly;
     if (useLayerOnly && (this.layerCanvases.size === 0 || target.layerCanvases.size === 0)) return false;
+    if (this.layerCanvases.size !== target.layerCanvases.size) return false;
     const pairs: Array<[HTMLCanvasElement, CanvasRenderingContext2D]> = useLayerOnly ? [] : [[this.canvas, target.ctx]];
     for (const [id, targetLayer] of target.layerCanvases) {
       const sourceLayer = this.layerCanvases.get(id);
@@ -1615,6 +1792,9 @@ export class DrawingEngine {
   addStroke(stroke: Stroke): void {
     const startedAt = gate0Profiler.isEnabled() ? performance.now() : 0;
     stroke.layerId ??= this.layerManager.getActiveLayerId();
+    if (!Number.isFinite(stroke.zIndex) && this.zIndexAllocator) {
+      stroke.zIndex = this.zIndexAllocator(stroke.layerId);
+    }
     this.strokes.push(stroke);
     this.strokeMap.set(stroke.id, stroke);
     this.spatialIndex.appendStroke(stroke, this.strokes.length);
@@ -1768,28 +1948,50 @@ export class DrawingEngine {
           surface.ctx.restore();
           surface.ctx.save();
           this.viewport.applyTransform(surface.ctx);
-          const dragImages: ImageObject[] = [];
-          const dragStrokes: Stroke[] = [];
-          const dragShapes: Shape[] = [];
-          for (const id of this.selectionExcludeIds) {
-            const image = this.imageManager.getImage(id);
-            if (image) {
-              if ((image.layerId ?? DEFAULT_PAGE_LAYER_ID) === surface.layerId) dragImages.push(image);
-              continue;
-            }
-            const stroke = this.getStrokeById(id);
-            if (stroke) {
-              if ((stroke.layerId ?? DEFAULT_PAGE_LAYER_ID) === surface.layerId) dragStrokes.push(stroke);
-              continue;
-            }
-            const shape = this.shapeManager.getShape(id);
-            if (shape && (shape.layerId ?? DEFAULT_PAGE_LAYER_ID) === surface.layerId) {
-              dragShapes.push(shape);
+          const layerOrder = Math.max(0, this.layerManager.getLayers().findIndex(l => l.id === surface.layerId));
+          const bandInfo = this.getLayerZBands(surface.layerId, layerOrder);
+          const allSurfaceItems = this.collectLayerCanvasObjects(surface.layerId)
+            .filter(obj => {
+              const objBand = bandInfo.objectBandKey.get(obj.id) ?? surface.layerId;
+              return objBand === surface.bandKey || !this.layerCanvases.has(objBand);
+            })
+            .map((obj, index) => ({ obj, index }))
+            .sort((a, b) => compareZOrder(a.obj, b.obj, a.index, b.index));
+
+          const draggedList = allSurfaceItems.filter(entry => this.selectionExcludeIds.has(entry.obj.id));
+          let dragBounds: EraseBounds | null = null;
+          let minDraggedPos = Number.POSITIVE_INFINITY;
+          for (let i = 0; i < allSurfaceItems.length; i += 1) {
+            const entry = allSurfaceItems[i];
+            if (!this.selectionExcludeIds.has(entry.obj.id)) continue;
+            if (i < minDraggedPos) minDraggedPos = i;
+            const b = entry.obj.type === 'stroke'
+              ? this.getCachedEraseBounds(entry.obj)
+              : this.rotatedBoxBounds(entry.obj.x, entry.obj.y, entry.obj.width, entry.obj.height ?? 0, entry.obj.rotation || 0, entry.obj.type === 'shape' ? (entry.obj.strokeWidth || 2) / 2 + 2 : 2);
+            dragBounds = dragBounds
+              ? { left: Math.min(dragBounds.left, b.left), top: Math.min(dragBounds.top, b.top), right: Math.max(dragBounds.right, b.right), bottom: Math.max(dragBounds.bottom, b.bottom) }
+              : b;
+          }
+          for (const { obj } of draggedList) {
+            if (obj.type === 'image') this.imageManager.renderImage(surface.ctx, obj);
+            else if (obj.type === 'stroke') this.renderTransformingStroke(surface.ctx, obj, t);
+            else this.shapeManager.renderShape(surface.ctx, obj);
+          }
+          // Preserve exact visual stacking during drag: overpaint any non-selected
+          // objects on this same surface that sit above the dragged item and overlap it.
+          if (dragBounds && Number.isFinite(minDraggedPos)) {
+            for (let i = minDraggedPos + 1; i < allSurfaceItems.length; i += 1) {
+              const { obj } = allSurfaceItems[i];
+              if (this.selectionExcludeIds.has(obj.id)) continue;
+              const objBounds = obj.type === 'stroke'
+                ? this.getCachedEraseBounds(obj)
+                : this.rotatedBoxBounds(obj.x, obj.y, obj.width, obj.height ?? 0, obj.rotation || 0, obj.type === 'shape' ? (obj.strokeWidth || 2) / 2 + 2 : 2);
+              if (!boundsOverlap(dragBounds, objBounds)) continue;
+              if (obj.type === 'image') this.imageManager.renderImage(surface.ctx, obj);
+              else if (obj.type === 'stroke') this.renderStroke(surface.ctx, obj);
+              else this.shapeManager.renderShape(surface.ctx, obj);
             }
           }
-          for (const image of dragImages) this.imageManager.renderImage(surface.ctx, image);
-          for (const stroke of dragStrokes) this.renderTransformingStroke(surface.ctx, stroke, t);
-          for (const shape of dragShapes) this.shapeManager.renderShape(surface.ctx, shape);
           surface.ctx.restore();
         }
         const top = surfaces[surfaces.length - 1];
@@ -1867,32 +2069,64 @@ export class DrawingEngine {
     const exactStrokeFilter = strokeQuery ? strokeQuery.exactFilterApplied : false;
 
     // INVARIANT: Layer render order determines Z-index. Bottom layer (0) renders first.
-    // Within each layer, entities render in deterministic order: Images -> Strokes -> Shapes.
-    for (const layer of this.layerManager.getLayers()) {
-      const layerCtx = this.layerCanvases.get(layer.id);
-      if (layerCtx && !dirty) clearSurfaceDevice(layerCtx);
+    // Within each layer, objects render in unified ascending zIndex order across
+    // images, strokes, and shapes, routed to their minimal DOM-interleaved band canvas.
+    const layers = this.layerManager.getLayers();
+    const bandSigs: string[] = [];
+    const candidateStrokeIds = new Set(candidateStrokes.map(s => s.id));
+    for (let order = 0; order < layers.length; order += 1) {
+      const layer = layers[order];
+      const canvasItems = this.collectLayerCanvasObjects(layer.id);
+      const bandInfo = this.getLayerZBands(layer.id, order, canvasItems);
+      if (layer.visible) bandSigs.push(bandInfo.signature);
+      const layerCtxSet = new Set<CanvasRenderingContext2D>();
+      for (const band of bandInfo.bands) {
+        const bCtx = this.layerCanvases.get(band.canvasKey);
+        if (bCtx) {
+          if (!dirty) clearSurfaceDevice(bCtx);
+          layerCtxSet.add(bCtx);
+        }
+      }
+      const primaryLayerCtx = this.layerCanvases.get(layer.id);
+      if (primaryLayerCtx && !dirty && !layerCtxSet.has(primaryLayerCtx)) {
+        clearSurfaceDevice(primaryLayerCtx);
+        layerCtxSet.add(primaryLayerCtx);
+      }
       if (!layer.visible) continue;
-      const ctx = layerCtx ?? this.ctx;
-      if (layerCtx) {
-        layerCtx.save();
-        this.viewport.applyTransform(layerCtx);
-        layerCtx.imageSmoothingEnabled = true;
-        layerCtx.imageSmoothingQuality = dirty ? 'medium' : 'high';
+      for (const c of layerCtxSet) {
+        c.save();
+        this.viewport.applyTransform(c);
+        c.imageSmoothingEnabled = true;
+        c.imageSmoothingQuality = dirty ? 'medium' : 'high';
       }
-      this.imageManager.renderImages(ctx, layer.id, excludeIds, sceneCullBounds);
-      for (const stroke of candidateStrokes) {
-        if (excludeIds && excludeIds.has(stroke.id)) continue;
-        const strokeLayerId = stroke.layerId ?? DEFAULT_PAGE_LAYER_ID;
-        if (strokeLayerId !== layer.id) continue;
-        if (!exactStrokeFilter && sceneCullBounds && !boundsOverlap(sceneCullBounds, getBounds(stroke))) continue;
-        this.renderStroke(ctx, stroke);
+      const ordered = canvasItems
+        .map((obj, index) => ({ obj, index }))
+        .sort((a, b) => compareZOrder(a.obj, b.obj, a.index, b.index));
+      for (const { obj } of ordered) {
+        if (excludeIds && excludeIds.has(obj.id)) continue;
+        const bandKey = bandInfo.objectBandKey.get(obj.id) ?? layer.id;
+        const ctx = this.getBandCtx(layer.id, bandKey) ?? this.ctx;
+        if (obj.type === 'image') {
+          if (!this.viewport.intersectsRenderWindow(obj)) continue;
+          if (sceneCullBounds && !objectIntersectsBounds(obj, sceneCullBounds)) continue;
+          this.imageManager.renderImage(ctx, obj);
+        } else if (obj.type === 'stroke') {
+          if (!candidateStrokeIds.has(obj.id)) continue;
+          if (!exactStrokeFilter && sceneCullBounds && !boundsOverlap(sceneCullBounds, getBounds(obj))) continue;
+          this.renderStroke(ctx, obj);
+        } else {
+          if (!this.viewport.intersectsRenderWindow(obj)) continue;
+          if (sceneCullBounds && !objectIntersectsBounds(obj, sceneCullBounds)) continue;
+          this.shapeManager.renderShape(ctx, obj);
+        }
       }
-      this.shapeManager.renderShapes(ctx, layer.id, excludeIds, sceneCullBounds);
       if (this.livePreviewShape && (this.livePreviewShape.layerId ?? this.layerManager.getActiveLayerId()) === layer.id) {
-        this.shapeManager.renderShape(ctx, this.livePreviewShape);
+        const topCtx = this.getTopBandSurfaceForLayer(layer.id)?.ctx ?? primaryLayerCtx ?? this.ctx;
+        this.shapeManager.renderShape(topCtx, this.livePreviewShape);
       }
-      if (layerCtx) ctx.restore();
+      for (const c of layerCtxSet) c.restore();
     }
+    this.notifyIfBandLayoutChanged(bandSigs.join(';;'));
 
     // Restore context to undo viewport transform before rendering selection boxes
     // Actually SelectionEngine handles viewport transform internally, so we restore first.
@@ -2448,7 +2682,8 @@ export class DrawingEngine {
     if (this.liveSnapshotCanvas) return;
     const startedAt = gate0Profiler.isEnabled() ? performance.now() : 0;
     this.isLiveDrawing = true;
-    const targetCtx = this.layerCanvases.get(this.layerManager.getActiveLayerId()) ?? this.ctx;
+    const topBand = this.getTopBandSurfaceForLayer(this.layerManager.getActiveLayerId());
+    const targetCtx = topBand?.ctx ?? this.ctx;
     const targetCanvas = targetCtx.canvas;
     if (!this.liveSnapshotCanvas) {
       this.liveSnapshotCanvas = document.createElement('canvas');
@@ -2500,7 +2735,7 @@ export class DrawingEngine {
       if (this.wetInk.target.canvas.isConnected) {
         this.wetInk.pause();
         this.spareWetInk = this.wetInk;
-        this.spareWetInkTimer = setTimeout(() => this.releaseSpareWetInk(), 30000);
+        this.spareWetInkTimer = setTimeout(() => this.releaseSpareWetInk(), 4000);
       } else this.wetInk.dispose();
     }
     this.wetInk = null;
@@ -2514,7 +2749,7 @@ export class DrawingEngine {
     }
   }
 
-  private ensureWetInk(ctx: CanvasRenderingContext2D): WetInkSurface {
+  private ensureWetInk(ctx: CanvasRenderingContext2D, zIndexOverride?: string): WetInkSurface {
     ctx.save();
     this.viewport.applyTransform(ctx);
     const transform = ctx.getTransform();
@@ -2532,11 +2767,12 @@ export class DrawingEngine {
         this.wetInk.resume(transform);
       } else {
         this.releaseSpareWetInk();
-        this.wetInk = new WetInkSurface(ctx, transform);
+        this.wetInk = new WetInkSurface(ctx, transform, zIndexOverride);
       }
     } else {
       this.wetInk.resume(transform);
     }
+    if (zIndexOverride) this.wetInk.setZIndex(zIndexOverride);
     return this.wetInk;
   }
 
@@ -2567,9 +2803,10 @@ export class DrawingEngine {
     }
     this.pendingInk = null;
     this.livePreviewShape = shape;
-    const ctx = this.layerCanvases.get(this.layerManager.getActiveLayerId()) ?? this.ctx;
+    const topBand = this.getTopBandSurfaceForLayer(this.layerManager.getActiveLayerId());
+    const ctx = topBand?.ctx ?? this.ctx;
     if (ctx.canvas?.parentElement && !this.liveSnapshotCanvas) {
-      const surface = this.ensureWetInk(ctx);
+      const surface = this.ensureWetInk(ctx, topBand ? String(topBand.wetInkZIndex) : undefined);
       surface.renderPreview(
         previewCtx => this.shapeManager.renderShape(previewCtx, shape),
         this.shapePreviewBounds(shape),
@@ -2785,10 +3022,13 @@ export class DrawingEngine {
     const predictedPoints = this.pendingPredictedPoints;
     this.pendingPredictedPoints = undefined;
     const start = performance.now();
-    const ctx = this.layerCanvases.get(this.layerManager.getActiveLayerId()) ?? this.ctx;
+    const activeLayerId = this.layerManager.getActiveLayerId();
+    const topBand = this.getTopBandSurfaceForLayer(activeLayerId);
+    const ctx = topBand?.ctx ?? this.ctx;
+    const wetZ = topBand ? String(topBand.wetInkZIndex) : undefined;
     const trace = this.liveTrace;
     if (stroke.tool === 'pen' && stroke.pattern === 'solid' && ctx.canvas.parentElement) {
-      const work = this.ensureWetInk(ctx).render(this.displayStroke(stroke), revisedFrom, predictedPoints);
+      const work = this.ensureWetInk(ctx, wetZ).render(this.displayStroke(stroke), revisedFrom, predictedPoints);
       if (trace) {
         trace.counters.wetPrimitives = (trace.counters.wetPrimitives ?? 0) + work.primitives;
         trace.counters.wetDirtyPixels = (trace.counters.wetDirtyPixels ?? 0) + work.dirtyPixels;
@@ -2805,7 +3045,7 @@ export class DrawingEngine {
       // during live writing.
       const composite = this.overlayCompositeFor(stroke);
       const bounds = this.overlayStrokeBounds(stroke);
-      this.ensureWetInk(ctx).renderOverlayStroke(
+      this.ensureWetInk(ctx, wetZ).renderOverlayStroke(
         overlayCtx => this.drawOverlayStroke(overlayCtx, stroke),
         bounds,
         composite.opacity,
@@ -2837,7 +3077,13 @@ export class DrawingEngine {
   /** Commit the new mark once. Existing page pixels remain authoritative. */
   commitLiveStroke(stroke: Stroke): void {
     if (!this.ctx || !this.canvas) return;
-    const ctx = this.layerCanvases.get(stroke.layerId ?? this.layerManager.getActiveLayerId()) ?? this.ctx;
+    const strokeLayerId = stroke.layerId ?? this.layerManager.getActiveLayerId();
+    const layerOrder = Math.max(0, this.layerManager.getLayers().findIndex(l => l.id === strokeLayerId));
+    const bandInfo = this.getLayerZBands(strokeLayerId, layerOrder);
+    const targetBandKey = bandInfo.objectBandKey.get(stroke.id) ?? strokeLayerId;
+    const targetBandCtx = this.layerCanvases.get(targetBandKey);
+    const needsBandMount = Boolean(targetBandKey !== strokeLayerId && !targetBandCtx);
+    const ctx = targetBandCtx ?? this.layerCanvases.get(strokeLayerId) ?? this.ctx;
     const strokeBounds = eraseBounds(stroke);
     const isSolidPen = stroke.tool === 'pen' && (!stroke.pattern || stroke.pattern === 'solid');
     const canUseDomOverlay = Boolean(ctx.canvas.parentElement)
@@ -2845,15 +3091,15 @@ export class DrawingEngine {
       && stroke.tool !== 'eraser'
       && stroke.tool !== 'laser';
     // Offscreen / legacy fallback modifies the dry surface directly.
-    if (!canUseDomOverlay) {
+    if (!canUseDomOverlay || needsBandMount) {
+      this.notifyIfBandLayoutChanged(this.getCombinedBandSignature());
       this.redraw(strokeBounds);
       return;
     }
-    // Shapes sit above strokes. Repaint just the new stroke's damage when it
-    // actually intersects a shape on the same layer; otherwise blit wetInk directly.
-    const strokeLayerId = stroke.layerId ?? DEFAULT_PAGE_LAYER_ID;
+    // Shapes or objects strictly above this stroke overlapping its bounds require dirty repaint.
     if (this.shapeManager.getShapes().some(shape =>
       (shape.layerId ?? DEFAULT_PAGE_LAYER_ID) === strokeLayerId
+      && compareZOrder(shape, stroke) > 0
       && objectIntersectsBounds(shape, strokeBounds))) {
       this.redraw(strokeBounds);
       return;

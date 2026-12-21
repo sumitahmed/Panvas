@@ -15,6 +15,7 @@ import {
 } from 'pdf-lib';
 import type { DrawingData, NotebookObject, PageProperties, Shape, Stroke, TextObject } from '../../components/notebook/engine/drawingTypes.ts';
 import { DEFAULT_PAGE_LAYER_ID, createDefaultPageLayer } from '../../components/notebook/engine/drawingTypes.ts';
+import { compareZOrder } from '../../components/notebook/engine/zOrder.ts';
 import type { NotebookCover, NotebookPage, NotebookSection } from '../../types/notebook.ts';
 import { resolveNotebookCover } from '../../lib/notebookCover.ts';
 import { resolveBasePageDimensions, resolvePageNoteSpace } from '../../lib/pageProperties.ts';
@@ -413,7 +414,7 @@ export function visibleObjects(data: DrawingData): NotebookObject[] {
     .map((object, index) => ({ object, index, layer: order.get(object.layerId ?? DEFAULT_PAGE_LAYER_ID) ?? 0 }))
     .filter(entry => visible.has(entry.object.layerId ?? DEFAULT_PAGE_LAYER_ID))
     .filter(entry => !(entry.object.type === 'text' && entry.object.metadata?.documentRole === 'body'))
-    .sort((a, b) => a.layer - b.layer || ({ image: 0, stroke: 1, shape: 2, text: 3 }[a.object.type] - { image: 0, stroke: 1, shape: 2, text: 3 }[b.object.type]) || a.index - b.index)
+    .sort((a, b) => a.layer - b.layer || compareZOrder(a.object, b.object, a.index, b.index))
     .map(entry => entry.object);
 }
 

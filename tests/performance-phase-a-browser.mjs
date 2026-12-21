@@ -526,6 +526,7 @@ try {
           canvas.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerId: 603, pointerType: 'mouse', buttons: 1, clientX: cx - 4 + (dx * s) / 4, clientY: cy - 12 + (dy * s) / 4 }));
         }
         canvas.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 603, pointerType: 'mouse', button: 0, buttons: 0, clientX: cx - 4 + dx, clientY: cy - 12 + dy }));
+        await new Promise(resolve => setTimeout(resolve, 320));
         for (let i = 0; i < 8; i += 1) await new Promise(requestAnimationFrame);
 
         const afterOriginRed = countRedAt(cx - 4, cy - 12);

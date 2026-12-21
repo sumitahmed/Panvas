@@ -15,6 +15,7 @@ import { isDocumentBody, documentExtent, positionedContentBottom, documentInsets
 import { resolveBasePageDimensions } from '../../lib/pageProperties';
 import { nextLogicalScrollBase, LOGICAL_SCROLL_WINDOW } from './logicalScrollWindow';
 import { createEmptyDrawingData, type DrawingData, type TextObject, type ToolState, DEFAULT_PAGE_LAYER_ID } from './engine/drawingTypes';
+import { compareZOrder, computeLayerZBands, type CanvasDrawableObject, type ComputedLayerZBands } from './engine/zOrder';
 import {
   getStickyNoteColor,
   getStickyNoteOpacity,
@@ -122,11 +123,13 @@ export interface NotebookPageViewProps {
 function LayerCanvas({
   drawing,
   id,
+  canvasKey,
+  bandIndex = 0,
   width,
   height,
   scale,
   layerCount,
-  order,
+  zIndex,
   left = 0,
   top = 0,
   visible = true,
@@ -134,25 +137,26 @@ function LayerCanvas({
 }: {
   drawing: DrawingEngine;
   id: string;
+  canvasKey: string;
+  bandIndex?: number;
   width: number;
   height: number;
   scale: number;
   layerCount: number;
-  order: number;
+  zIndex: number;
   left?: number;
   top?: number;
   visible?: boolean;
   ready?: boolean;
 }) {
   const ref = useRef<HTMLCanvasElement>(null);
-  useLayoutEffect(() => (ref.current ? drawing.registerLayerCanvas(id, ref.current) : undefined), [drawing, id]);
+  useLayoutEffect(() => (ref.current ? drawing.registerLayerCanvas(canvasKey, ref.current) : undefined), [drawing, canvasKey]);
   useLayoutEffect(() => {
-    if (ref.current && ready) drawing.configureLayerCanvas(id, ref.current, width, height, scale, layerCount);
-  }, [drawing, id, width, height, scale, layerCount, ready]);
-  // Presentation surfaces sit above the page text so images and ink retain the
-  // existing image-over-text contract. They stay pointer-events:none, leaving
-  // the lower interaction canvas responsible for hit testing and text editing.
-  return <canvas ref={ref} data-panvas-presentation-layer={id} aria-hidden="true" className="absolute pointer-events-none" style={{ left, top, zIndex: 23 + order * 4, visibility: visible ? 'inherit' : 'hidden', transform: 'translateZ(0)', contain: 'strict' }} />;
+    if (ref.current && ready) drawing.configureLayerCanvas(canvasKey, ref.current, width, height, scale, layerCount);
+  }, [drawing, canvasKey, width, height, scale, layerCount, ready]);
+  // Presentation bands stay pointer-events:none and interleave with floating
+  // sticky notes/text boxes via computed zIndex values inside each layer.
+  return <canvas ref={ref} data-panvas-presentation-layer={id} data-panvas-band-index={bandIndex} aria-hidden="true" className="absolute pointer-events-none" style={{ left, top, zIndex, visibility: visible ? 'inherit' : 'hidden', transform: 'translateZ(0)', contain: 'strict' }} />;
 }
 
 const NotebookPageViewComponent: React.FC<NotebookPageViewProps> = ({
@@ -554,6 +558,8 @@ const NotebookPageViewComponent: React.FC<NotebookPageViewProps> = ({
     const fallbackLayerId = engine.layers.getLayers()[0].id;
     const withLayer = (object: any) => ({ ...object, layerId: object.layerId ?? fallbackLayerId });
     const objects = data.objects || [];
+    const previewTexts = (data.version === 1 ? [] : objects.filter(o => o.type === 'text')).map(withLayer) as TextObject[];
+    engine.drawing.setStaticTexts(previewTexts);
     // A retained preview from the previous mount can supply both Path2D geometry
     // and finished pixels. Retaining its paths avoids rebuilding ~90ms of dense
     // ink, and the pixel blit below avoids replaying the whole scene.
@@ -671,10 +677,8 @@ const NotebookPageViewComponent: React.FC<NotebookPageViewProps> = ({
       activeCanvasConfigurationRef.current = null;
       // A different page may already own the engine during React cleanup.
       if (notebookEngine.drawing.getCanvasElement() === canvas) notebookEngine.unmount();
-      if (isCompactOrTouchRef.current) {
-        canvas.width = 0;
-        canvas.height = 0;
-      }
+      canvas.width = 0;
+      canvas.height = 0;
     };
   }, [mountReady, notebookEngine, page.type, page.id]);
 
@@ -730,6 +734,7 @@ const NotebookPageViewComponent: React.FC<NotebookPageViewProps> = ({
   ]);
 
   const renderedTextVersionRef = useRef(-1);
+  const lastBandSignatureRef = useRef('');
   const [selectedTextKey, setSelectedTextKey] = useState('');
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
 
@@ -775,6 +780,14 @@ const NotebookPageViewComponent: React.FC<NotebookPageViewProps> = ({
   useEffect(() => {
     if (!isFocused) return;
     renderedTextVersionRef.current = notebookEngine.texts.getVersion();
+    lastBandSignatureRef.current = notebookEngine.drawing.getCombinedBandSignature();
+    notebookEngine.drawing.onBandLayoutChange(() => {
+      const nextSig = notebookEngine.drawing.getCombinedBandSignature();
+      if (nextSig !== lastBandSignatureRef.current) {
+        lastBandSignatureRef.current = nextSig;
+        setLayerRevision(rev => rev + 1);
+      }
+    });
     const unsubLayers = notebookEngine.layers.subscribe(() => {
       setLayerRevision(rev => rev + 1);
       if (showOverviewBackdrop) notebookEngine.drawing.scheduleOverviewSync();
@@ -783,12 +796,15 @@ const NotebookPageViewComponent: React.FC<NotebookPageViewProps> = ({
       if (reason === 'document-text') return;
       if (showOverviewBackdrop) notebookEngine.drawing.scheduleOverviewSync();
       const nextVersion = notebookEngine.texts.getVersion();
-      if (nextVersion !== renderedTextVersionRef.current) {
+      const nextBandSig = notebookEngine.drawing.getCombinedBandSignature();
+      if (nextVersion !== renderedTextVersionRef.current || nextBandSig !== lastBandSignatureRef.current) {
         renderedTextVersionRef.current = nextVersion;
+        lastBandSignatureRef.current = nextBandSig;
         setLayerRevision(rev => rev + 1);
       }
     });
     return () => {
+      notebookEngine.drawing.onBandLayoutChange(undefined);
       unsubLayers();
       unsubMutation();
     };
@@ -820,11 +836,13 @@ const NotebookPageViewComponent: React.FC<NotebookPageViewProps> = ({
     layers.forEach((l, idx) => orderMap.set(l.id, idx));
     return allTexts
       .filter(object => notebookEngine.layers.isVisible(object.layerId))
+      .map((obj, index) => ({ obj, index }))
       .sort((a, b) => {
-        const orderA = orderMap.get(a.layerId ?? DEFAULT_PAGE_LAYER_ID) ?? 0;
-        const orderB = orderMap.get(b.layerId ?? DEFAULT_PAGE_LAYER_ID) ?? 0;
-        return orderA - orderB;
-      });
+        const orderA = orderMap.get(a.obj.layerId ?? DEFAULT_PAGE_LAYER_ID) ?? 0;
+        const orderB = orderMap.get(b.obj.layerId ?? DEFAULT_PAGE_LAYER_ID) ?? 0;
+        return (orderA - orderB) || compareZOrder(a.obj, b.obj, a.index, b.index);
+      })
+      .map(entry => entry.obj);
   }, [liveSceneReady, notebookEngine, layerRevision]);
   const body = liveTextObjects.find(isDocumentBody);
   const displayedBody = liveSceneReady ? body : staticTextObjects.find(isDocumentBody);
@@ -934,10 +952,49 @@ const NotebookPageViewComponent: React.FC<NotebookPageViewProps> = ({
     }
   };
 
-  const presentationDrawing = page.type !== 'pdf' ? (liveSceneReady ? notebookEngine.drawing : staticDrawing) : null;
-  const textZIndexFor = (layerId: string | undefined, layers: typeof staticLayers) => page.type !== 'pdf' && presentationDrawing
-    ? 21 + Math.max(0, layers.findIndex(layer => layer.id === (layerId ?? DEFAULT_PAGE_LAYER_ID))) * 4
-    : undefined;
+  const staticBands = useMemo<{ bands: Array<{ layerId: string; canvasKey: string; bandIndex: number; zIndex: number }>; textZ: Map<string, number> }>(() => {
+    const layers = staticLayers;
+    const allObjects = (staticTextData?.version === 1
+      ? [...(staticTextData.strokes ?? []), ...(staticTextData.shapes ?? [])]
+      : (staticTextData?.objects ?? [])) as Array<CanvasDrawableObject | TextObject>;
+    const canvasObjs = allObjects.filter(o => o.type !== 'text') as CanvasDrawableObject[];
+    const bands: Array<{ layerId: string; canvasKey: string; bandIndex: number; zIndex: number }> = [];
+    const textZ = new Map<string, number>();
+    layers.forEach((layer, order) => {
+      const info: ComputedLayerZBands = computeLayerZBands(layer.id, order, canvasObjs, staticTextObjects);
+      for (const band of info.bands) {
+        bands.push({ layerId: layer.id, canvasKey: band.canvasKey, bandIndex: band.bandIndex, zIndex: band.zIndex });
+      }
+      for (const [id, z] of info.textZIndices) textZ.set(id, z);
+    });
+    return { bands, textZ };
+  }, [staticLayers, staticTextData, staticTextObjects]);
+
+  const liveBands = useMemo<{ bands: Array<{ layerId: string; canvasKey: string; bandIndex: number; zIndex: number }>; textZ: Map<string, number> }>(() => {
+    if (!liveSceneReady) return { bands: [], textZ: new Map() };
+    const canvasObjs: CanvasDrawableObject[] = [
+      ...notebookEngine.images.getImages(),
+      ...notebookEngine.drawing.getStrokes(),
+      ...notebookEngine.shapes.getShapes(),
+    ];
+    const bands: Array<{ layerId: string; canvasKey: string; bandIndex: number; zIndex: number }> = [];
+    const textZ = new Map<string, number>();
+    liveLayers.forEach((layer, order) => {
+      const info: ComputedLayerZBands = computeLayerZBands(layer.id, order, canvasObjs, liveTextObjects);
+      for (const band of info.bands) {
+        bands.push({ layerId: layer.id, canvasKey: band.canvasKey, bandIndex: band.bandIndex, zIndex: band.zIndex });
+      }
+      for (const [id, z] of info.textZIndices) textZ.set(id, z);
+    });
+    return { bands, textZ };
+  }, [liveSceneReady, notebookEngine, liveLayers, liveTextObjects, layerRevision]);
+
+  const textZIndexFor = (objId: string, layerId: string | undefined, layers: typeof staticLayers, isLive: boolean) => {
+    if (page.type === 'pdf') return undefined;
+    const computed = isLive ? liveBands.textZ.get(objId) : staticBands.textZ.get(objId);
+    if (computed !== undefined) return computed;
+    return 22 + Math.max(0, layers.findIndex(layer => layer.id === (layerId ?? DEFAULT_PAGE_LAYER_ID))) * 200;
+  };
   const textObjectExtentHeight = (obj: TextObject) =>
     obj.height ?? (typeof obj.metadata?.estimatedHeight === 'number' && Number.isFinite(obj.metadata.estimatedHeight) ? obj.metadata.estimatedHeight : 160);
 
@@ -968,12 +1025,12 @@ const NotebookPageViewComponent: React.FC<NotebookPageViewProps> = ({
       >
         {/* This page-owned visual subtree survives every interaction handoff. */}
         <div data-stable-page-visual={page.id} style={{ visibility: liveSceneReady && page.type !== 'pdf' && liveSurfacePainted ? 'hidden' : 'visible' }}>
-        {staticDrawing && staticLayers.map((layer, order) => <LayerCanvas key={layer.id} drawing={staticDrawing} id={layer.id} width={staticRasterWidth} height={staticRasterHeight} left={expandedSurface ? staticRasterLeft : 0} top={expandedSurface ? staticRasterTop - logicalBase : 0} scale={Math.min(renderScale, MAX_INACTIVE_PAGE_RENDER_ZOOM)} layerCount={Math.max(1, staticLayers.length)} order={order} />)}
+        {staticDrawing && staticBands.bands.map(band => <LayerCanvas key={band.canvasKey} drawing={staticDrawing} id={band.layerId} canvasKey={band.canvasKey} bandIndex={band.bandIndex} width={staticRasterWidth} height={staticRasterHeight} left={expandedSurface ? staticRasterLeft : 0} top={expandedSurface ? staticRasterTop - logicalBase : 0} scale={Math.min(renderScale, MAX_INACTIVE_PAGE_RENDER_ZOOM)} layerCount={Math.max(1, staticBands.bands.length)} zIndex={band.zIndex} />)}
         {/* Live text editors already render on focus; keep the static HTML
             hidden so the two copies never stack during a deferred ink handoff. */}
         <div style={{ visibility: liveSceneReady ? 'hidden' : 'visible' }}>
           {staticTextObjects.filter(obj => !isDocumentBody(obj) && (!expandedSurface || (obj.y + pageGeometry.source.top + textObjectExtentHeight(obj) > staticRasterTop && obj.y + pageGeometry.source.top < staticRasterTop + staticRasterHeight))).map(obj => isVoiceNoteObject(obj) ? <StaticVoiceNote key={obj.id} object={obj} note={data?.audioNotes?.find(note => note.id === obj.metadata.audioNoteId)} offset={textPageOffset}/> : (
-            <StaticTextPreview key={obj.id} object={obj} scale={1} zIndex={textZIndexFor(obj.layerId, staticLayers)} offset={textPageOffset} paperColor={properties.paperColor} />
+            <StaticTextPreview key={obj.id} object={obj} scale={1} zIndex={textZIndexFor(obj.id, obj.layerId, staticLayers, false)} offset={textPageOffset} paperColor={properties.paperColor} />
           ))}
         </div>
 
@@ -1001,7 +1058,7 @@ const NotebookPageViewComponent: React.FC<NotebookPageViewProps> = ({
           />
         )}
         {/* Focused live TipTap editors only when selected or actively editing; idle text/math use StaticTextPreview */}
-        {liveSceneReady && liveLayers.map((layer, order) => <LayerCanvas key={layer.id} drawing={notebookEngine.drawing} id={layer.id} width={rasterWidth} height={rasterHeight} left={rasterLeft} top={rasterTop - logicalBase} scale={effectiveLive.scale} layerCount={effectiveLive.layerCount} order={order} visible={liveSurfacePainted} ready={mountReady} />)}
+        {liveSceneReady && liveBands.bands.map(band => <LayerCanvas key={band.canvasKey} drawing={notebookEngine.drawing} id={band.layerId} canvasKey={band.canvasKey} bandIndex={band.bandIndex} width={rasterWidth} height={rasterHeight} left={rasterLeft} top={rasterTop - logicalBase} scale={effectiveLive.scale} layerCount={Math.max(1, liveBands.bands.length)} zIndex={band.zIndex} visible={liveSurfacePainted} ready={mountReady} />)}
         {liveSceneReady && liveTextObjects.filter(obj => !isDocumentBody(obj) && (!expandedSurface || (obj.y + pageGeometry.source.top + textObjectExtentHeight(obj) > rasterTop && obj.y + pageGeometry.source.top < rasterTop + rasterHeight))).map(obj => {
           const selectedTextSet = selectedTextKey ? new Set(selectedTextKey.split('|')) : null;
           const idleInteractiveMode: 'select' | 'text' | 'none' = (editable && (toolState.mode === 'select' || toolState.mode === 'text')) ? toolState.mode : 'none';
@@ -1015,7 +1072,7 @@ const NotebookPageViewComponent: React.FC<NotebookPageViewProps> = ({
                   key={obj.id}
                   object={obj}
                   scale={1}
-                  zIndex={textZIndexFor(obj.layerId, liveLayers)}
+                  zIndex={textZIndexFor(obj.id, obj.layerId, liveLayers, true)}
                   offset={textPageOffset}
                   paperColor={properties.paperColor}
                   engine={notebookEngine}
@@ -1033,7 +1090,7 @@ const NotebookPageViewComponent: React.FC<NotebookPageViewProps> = ({
                 scale={1}
                 pageOffset={textPageOffset}
                 paperColor={properties.paperColor}
-                zIndex={textZIndexFor(obj.layerId, liveLayers)}
+                zIndex={textZIndexFor(obj.id, obj.layerId, liveLayers, true)}
                 toolMode={notebookEngine.layers.isEditable(obj.layerId) ? toolState.mode : 'hand'}
                 onFocus={setActiveEditor}
                 onBlur={ignoreTextEditorBlur}

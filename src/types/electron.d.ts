@@ -22,7 +22,10 @@ export interface PanvasAiSidecarInfo {
 
 export interface PanvasDomainAPI {
   appInfo: () => Promise<{ version: string; platform: string; electron: string; chromium: string }>;
-  clipboard: { writeText: (text: string) => Promise<void> };
+  clipboard: {
+    writeText: (text: string) => Promise<void>;
+    writeImage?: (pngBytes: Uint8Array | ArrayBuffer) => Promise<boolean>;
+  };
   bootstrap: {
     getSnapshot: () => Promise<PanvasBootstrapSnapshot>;
   };

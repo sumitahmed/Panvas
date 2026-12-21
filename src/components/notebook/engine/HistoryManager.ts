@@ -14,14 +14,40 @@ export type HistoryChangeListener = (
   source: HistoryChangeSource,
 ) => void;
 
+const DEFAULT_MAX_HISTORY_BYTES = 24 * 1024 * 1024;
+const MIN_HISTORY_ENTRIES = 10;
+
 export class HistoryManager {
   private undoStack: HistoryCommand[] = [];
   private redoStack: HistoryCommand[] = [];
   private maxSize: number;
+  private maxBytes: number;
+  private undoBytes = 0;
   private listeners: Set<HistoryChangeListener> = new Set();
 
-  constructor(maxSize: number = 200) {
+  constructor(maxSize: number = 200, maxBytes: number = DEFAULT_MAX_HISTORY_BYTES) {
     this.maxSize = maxSize;
+    this.maxBytes = maxBytes;
+  }
+
+  private commandBytes(command: HistoryCommand): number {
+    return typeof command.estimatedBytes === 'number' && Number.isFinite(command.estimatedBytes) && command.estimatedBytes > 0
+      ? command.estimatedBytes
+      : 1024;
+  }
+
+  private trimUndoStack(): void {
+    while (
+      this.undoStack.length > this.maxSize
+      || (this.undoStack.length > MIN_HISTORY_ENTRIES && this.undoBytes > this.maxBytes)
+    ) {
+      const removed = this.undoStack.shift();
+      if (removed) this.undoBytes = Math.max(0, this.undoBytes - this.commandBytes(removed));
+    }
+  }
+
+  getEstimatedBytes(): number {
+    return this.undoBytes + this.redoStack.reduce((sum, cmd) => sum + this.commandBytes(cmd), 0);
   }
 
   /** Subscribe to undo/redo state changes. Returns unsubscribe function. */
@@ -44,11 +70,8 @@ export class HistoryManager {
   push(command: HistoryCommand): void {
     command.execute();
     this.undoStack.push(command);
-
-    // Trim oldest entries if over max size
-    if (this.undoStack.length > this.maxSize) {
-      this.undoStack.shift();
-    }
+    this.undoBytes += this.commandBytes(command);
+    this.trimUndoStack();
 
     // New action invalidates redo
     this.redoStack.length = 0;
@@ -63,11 +86,14 @@ export class HistoryManager {
   pushReplacingCreations(command: HistoryCommand, replacedObjectIds: readonly string[]): void {
     command.execute();
     const replaced = new Set(replacedObjectIds);
-    this.undoStack = this.undoStack.filter(existing => (
-      !existing.createdObjectIds?.some(id => replaced.has(id))
-    ));
+    this.undoStack = this.undoStack.filter(existing => {
+      const drop = Boolean(existing.createdObjectIds?.some(id => replaced.has(id)));
+      if (drop) this.undoBytes = Math.max(0, this.undoBytes - this.commandBytes(existing));
+      return !drop;
+    });
     this.undoStack.push(command);
-    if (this.undoStack.length > this.maxSize) this.undoStack.shift();
+    this.undoBytes += this.commandBytes(command);
+    this.trimUndoStack();
     this.redoStack.length = 0;
     this.notify();
   }
@@ -75,9 +101,8 @@ export class HistoryManager {
   /** Push a command that has ALREADY been executed (e.g., during live drawing). */
   pushExecuted(command: HistoryCommand): void {
     this.undoStack.push(command);
-    if (this.undoStack.length > this.maxSize) {
-      this.undoStack.shift();
-    }
+    this.undoBytes += this.commandBytes(command);
+    this.trimUndoStack();
     this.redoStack.length = 0;
     this.notify();
   }
@@ -86,6 +111,7 @@ export class HistoryManager {
   undo(): void {
     const command = this.undoStack.pop();
     if (!command) return;
+    this.undoBytes = Math.max(0, this.undoBytes - this.commandBytes(command));
     command.undo();
     this.redoStack.push(command);
     this.notify();
@@ -97,6 +123,8 @@ export class HistoryManager {
     if (!command) return;
     command.execute();
     this.undoStack.push(command);
+    this.undoBytes += this.commandBytes(command);
+    this.trimUndoStack();
     this.notify();
   }
 
@@ -117,6 +145,7 @@ export class HistoryManager {
   clear(): void {
     this.undoStack.length = 0;
     this.redoStack.length = 0;
+    this.undoBytes = 0;
     this.notify('load');
   }
 }

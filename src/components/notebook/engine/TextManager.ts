@@ -17,6 +17,15 @@ export class TextManager {
   private version = 0;
   private editors: Map<string, any> = new Map(); // Store Editor instances
   private layerManager: LayerManager;
+  private zIndexAllocator?: (layerId?: string) => number;
+
+  setZIndexAllocator(allocator?: (layerId?: string) => number): void {
+    this.zIndexAllocator = allocator;
+  }
+
+  bumpVersion(): void {
+    this.version += 1;
+  }
 
   getVersion(): number {
     return this.version;
@@ -76,6 +85,9 @@ export class TextManager {
 
   addText(text: TextObject): void {
     text.layerId ??= this.layerManager.getActiveLayerId();
+    if (text.metadata?.documentRole !== 'body' && !Number.isFinite(text.zIndex) && this.zIndexAllocator) {
+      text.zIndex = this.zIndexAllocator(text.layerId);
+    }
     this.texts.push(text);
     this.version += 1;
   }

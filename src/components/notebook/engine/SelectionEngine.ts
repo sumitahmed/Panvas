@@ -16,7 +16,8 @@ import type { ImageManager } from './ImageManager.ts';
 import { LayerManager } from './LayerManager.ts';
 import { generateId } from '../../../lib/utils/id.ts';
 import { isPointInsideLoop } from './circleSelectGesture.ts';
-import { applyGroupedTranslation, reorderQueueWithinLayers, type MixedPlacementObject, type ZOrderAction } from './mixedPlacement.ts';
+import { applyGroupedTranslation, type MixedPlacementObject, type ZOrderAction } from './mixedPlacement.ts';
+import { compareZOrder, isFreeformZObject, reorderUnifiedLayerObjects, type UnifiedLayerObject } from './zOrder.ts';
 import { buildLineStyleGeometry } from './lineStyleGeometry.ts';
 import { hitTestPolygonShape, isPolygonShapeType } from './shapePolygonGeometry.ts';
 // Keep this engine import relative: the focused Node interaction suite runs
@@ -117,6 +118,7 @@ type ObjectOrderSnapshot = {
   shapes: Shape[];
   texts: TextObject[];
   images: ImageObject[];
+  zById: Map<string, number | undefined>;
 };
 
 export class SelectionEngine {
@@ -1257,7 +1259,7 @@ export class SelectionEngine {
     return false;
   }
 
-  /** Same stack as rendering: layer first, then text / shape / stroke / image. */
+  /** Same stack as rendering: layer first, then unified ascending zIndex across all types. */
   hitTest(x: number, y: number): SelectedElement | null {
     const shapeHits = new Set(this.shapeManager.findShapesNearPoint(x, y, 5));
     const contains = (item: { x: number; y: number; width: number; height?: number; rotation?: number; shapeType?: string }) => {
@@ -1283,52 +1285,60 @@ export class SelectionEngine {
     };
 
     const layers = this.layerManager.getLayers();
+    const allTexts = this.textManager.getTexts();
+    const allShapes = this.shapeManager.getShapes();
+    const allStrokes = this.drawingEngine.getStrokes();
+    const allImages = this.imageManager.getImages();
+    const strokeHits = typeof this.drawingEngine.findStrokesNearPoint === 'function'
+      ? new Set(this.drawingEngine.findStrokesNearPoint(x, y, 5))
+      : null;
+
     for (let l = layers.length - 1; l >= 0; l--) {
       const layer = layers[l];
       if (!layer.visible || layer.locked) continue;
       const onLayer = (item: { layerId?: string }) => (item.layerId ?? 'layer-default') === layer.id;
 
-      const texts = this.textManager.getTexts();
-      for (let i = texts.length - 1; i >= 0; i--) {
-        const item = texts[i];
-        if (item.metadata?.documentRole !== 'body' && onLayer(item) && contains(item)) {
-          return { type: 'text', id: item.id };
-        }
-      }
+      const hits: Array<{ el: SelectedElement; obj: UnifiedLayerObject; fallbackIndex: number }> = [];
 
-      const shapes = this.shapeManager.getShapes();
-      for (let i = shapes.length - 1; i >= 0; i--) {
-        const item = shapes[i];
-        if (onLayer(item) && (shapeHits.has(item.id) || (!isLinearShapeType(item.shapeType) && !isPolygonShapeType(item.shapeType) && contains(item)))) {
-          return { type: 'shape', id: item.id };
+      allImages.forEach((item, index) => {
+        if (onLayer(item) && contains(item)) {
+          hits.push({ el: { type: 'image', id: item.id }, obj: item, fallbackIndex: index });
         }
-      }
+      });
 
-      const hitStrokeId = typeof (this.drawingEngine as any).findTopmostStrokeNearPoint === 'function'
-        ? (this.drawingEngine as any).findTopmostStrokeNearPoint(x, y, 5, layer.id)
-        : null;
-      if (hitStrokeId) {
-        return { type: 'stroke', id: hitStrokeId };
-      }
-      if (typeof (this.drawingEngine as any).findTopmostStrokeNearPoint !== 'function' && typeof this.drawingEngine.findStrokesNearPoint === 'function') {
-        const strokeHits = new Set(this.drawingEngine.findStrokesNearPoint(x, y, 5));
+      if (strokeHits) {
         if (strokeHits.size > 0) {
-          const strokes = this.drawingEngine.getStrokes();
-          for (let i = strokes.length - 1; i >= 0; i--) {
-            const item = strokes[i];
+          allStrokes.forEach((item, index) => {
             if (onLayer(item) && strokeHits.has(item.id)) {
-              return { type: 'stroke', id: item.id };
+              hits.push({ el: { type: 'stroke', id: item.id }, obj: item, fallbackIndex: index });
             }
+          });
+        }
+      } else if (typeof (this.drawingEngine as any).findTopmostStrokeNearPoint === 'function') {
+        const hitStrokeId = (this.drawingEngine as any).findTopmostStrokeNearPoint(x, y, 5, layer.id);
+        if (hitStrokeId) {
+          const idx = allStrokes.findIndex(s => s.id === hitStrokeId);
+          if (idx >= 0) {
+            hits.push({ el: { type: 'stroke', id: hitStrokeId }, obj: allStrokes[idx], fallbackIndex: idx });
           }
         }
       }
 
-      const images = this.imageManager.getImages();
-      for (let i = images.length - 1; i >= 0; i--) {
-        const item = images[i];
-        if (onLayer(item) && contains(item)) {
-          return { type: 'image', id: item.id };
+      allShapes.forEach((item, index) => {
+        if (onLayer(item) && (shapeHits.has(item.id) || (!isLinearShapeType(item.shapeType) && !isPolygonShapeType(item.shapeType) && contains(item)))) {
+          hits.push({ el: { type: 'shape', id: item.id }, obj: item, fallbackIndex: index });
         }
+      });
+
+      allTexts.forEach((item, index) => {
+        if (item.metadata?.documentRole !== 'body' && onLayer(item) && contains(item)) {
+          hits.push({ el: { type: 'text', id: item.id }, obj: item, fallbackIndex: index });
+        }
+      });
+
+      if (hits.length > 0) {
+        hits.sort((a, b) => compareZOrder(b.obj, a.obj, b.fallbackIndex, a.fallbackIndex));
+        return hits[0].el;
       }
     }
     return null;
@@ -1577,10 +1587,16 @@ export class SelectionEngine {
 
     this.clearSelection();
 
+    // Preserve internal relative stacking of pasted/duplicated mixed items while
+    // assigning fresh strictly higher zIndex values via the engine allocators.
+    const taggedNew: Array<{ kind: 'stroke' | 'shape' | 'text' | 'image'; obj: UnifiedLayerObject; originalIndex: number }> = [];
+    let origIdx = 0;
+
     if (data.strokes) {
       for (const s of data.strokes) {
         const newStroke = { ...s, id: generateId('strk'), layerId: targetLayerId(s.layerId) };
         newStroke.points = newStroke.points.map((p: any) => ({ ...p, x: p.x + dx, y: p.y + dy }));
+        taggedNew.push({ kind: 'stroke', obj: newStroke, originalIndex: origIdx++ });
         newStrokes.push(newStroke);
       }
     }
@@ -1588,6 +1604,7 @@ export class SelectionEngine {
     if (data.shapes) {
       for (const s of data.shapes) {
         const newShape = { ...s, id: generateId('shp'), layerId: targetLayerId(s.layerId), x: s.x + dx, y: s.y + dy };
+        taggedNew.push({ kind: 'shape', obj: newShape, originalIndex: origIdx++ });
         newShapes.push(newShape);
       }
     }
@@ -1595,6 +1612,7 @@ export class SelectionEngine {
     if (data.texts) {
       for (const t of data.texts) {
         const newText = { ...t, id: generateId('txt'), layerId: targetLayerId(t.layerId), x: t.x + dx, y: t.y + dy };
+        taggedNew.push({ kind: 'text', obj: newText, originalIndex: origIdx++ });
         newTexts.push(newText);
       }
     }
@@ -1602,25 +1620,42 @@ export class SelectionEngine {
     if (data.images) {
       for (const img of data.images) {
         const newImg = { ...img, id: generateId('img'), layerId: targetLayerId(img.layerId), x: img.x + dx, y: img.y + dy };
+        taggedNew.push({ kind: 'image', obj: newImg, originalIndex: origIdx++ });
         newImages.push(newImg);
       }
     }
 
-    if (newStrokes.length === 0 && newShapes.length === 0 && newTexts.length === 0 && newImages.length === 0) return false;
+    if (taggedNew.length === 0) return false;
+    // Sort by original unified z-order ascending, then clear old zIndex so adding
+    // assigns strictly higher monotonic z-order while preserving relative stacking.
+    taggedNew.sort((a, b) => compareZOrder(a.obj, b.obj, a.originalIndex, b.originalIndex));
+    for (const entry of taggedNew) {
+      delete entry.obj.zIndex;
+    }
+
+    const assignedZ = new Map<string, number | undefined>();
+    let hasAssigned = false;
 
     this.historyManager.push({
       description: 'Paste elements',
       execute: () => {
-        newStrokes.forEach(s => this.drawingEngine.addStroke(s));
-        newShapes.forEach(s => this.shapeManager.addShape(s));
-        newTexts.forEach(t => this.textManager.addText(t));
-        newImages.forEach(i => this.imageManager.addImage(i));
+        for (const entry of taggedNew) {
+          if (hasAssigned) entry.obj.zIndex = assignedZ.get(entry.obj.id);
+          else delete entry.obj.zIndex;
+          if (entry.kind === 'stroke') this.drawingEngine.addStroke(entry.obj as Stroke);
+          else if (entry.kind === 'shape') this.shapeManager.addShape(entry.obj as Shape);
+          else if (entry.kind === 'text') this.textManager.addText(entry.obj as TextObject);
+          else this.imageManager.addImage(entry.obj as ImageObject);
+          if (!hasAssigned) assignedZ.set(entry.obj.id, entry.obj.zIndex);
+        }
+        hasAssigned = true;
 
         this.clearSelection();
         ([['stroke', newStrokes], ['shape', newShapes], ['text', newTexts], ['image', newImages]] as const).forEach(([type, list]) => {
           list.forEach(s => { this.selectedElements.push({ type, id: s.id }); this.selectedIds.add(s.id); });
         });
         this.notifySelectionChange();
+        this.drawingEngine.invalidateRenderedSurface?.();
         this.drawingEngine.redraw();
         onChange?.();
       },
@@ -1630,6 +1665,7 @@ export class SelectionEngine {
         this.shapeManager.removeShapes(new Set(newShapes.map(s => s.id)));
         this.textManager.removeTexts(new Set(newTexts.map(s => s.id)));
         this.imageManager.removeImages(new Set(newImages.map(s => s.id)));
+        this.drawingEngine.invalidateRenderedSurface?.();
         this.drawingEngine.redraw();
         onChange?.();
       }
@@ -2248,20 +2284,61 @@ export class SelectionEngine {
     if (this.selectedElements.length === 0) return false;
 
     const before = this.getObjectOrderSnapshot();
+    const allObjects: UnifiedLayerObject[] = [
+      ...before.images,
+      ...before.strokes,
+      ...before.shapes,
+      ...before.texts.filter(isFreeformZObject),
+    ];
     const selectedIds = new Set(this.selectedElements.map(element => element.id));
-    const editableIds = <T extends { id: string; layerId?: string }>(items: T[]) => new Set(
-      items
+    const editableIds = new Set(
+      allObjects
         .filter(item => selectedIds.has(item.id) && this.layerManager.isEditable(item.layerId))
         .map(item => item.id),
     );
-    const next: ObjectOrderSnapshot = {
-      strokes: reorderQueueWithinLayers(before.strokes, editableIds(before.strokes), action),
-      shapes: reorderQueueWithinLayers(before.shapes, editableIds(before.shapes), action),
-      texts: reorderQueueWithinLayers(before.texts, editableIds(before.texts), action),
-      images: reorderQueueWithinLayers(before.images, editableIds(before.images), action),
+    if (editableIds.size === 0) return false;
+
+    const getBounds = (obj: UnifiedLayerObject): BoundingBox | null => {
+      if (obj.type === 'stroke') {
+        const b = typeof this.drawingEngine.getStrokeBounds === 'function'
+          ? this.drawingEngine.getStrokeBounds(obj)
+          : null;
+        return b ? { x: b.left, y: b.top, width: Math.max(1, b.right - b.left), height: Math.max(1, b.bottom - b.top) } : this.getBoundingBox({ type: 'stroke', id: obj.id });
+      }
+      return {
+        x: Math.min(obj.x, obj.x + obj.width),
+        y: Math.min(obj.y, obj.y + (obj.height ?? 100)),
+        width: Math.max(1, Math.abs(obj.width)),
+        height: Math.max(1, Math.abs(obj.height ?? 100)),
+      };
     };
 
-    if (!this.objectOrderChanged(before, next)) return false;
+    const result = reorderUnifiedLayerObjects(allObjects, editableIds, action, getBounds);
+    if (!result.changed) return false;
+
+    const sortByNextZ = <T extends UnifiedLayerObject>(items: readonly T[]): T[] => (
+      [...items].sort((a, b) => {
+        const layerA = a.layerId ?? 'layer-default';
+        const layerB = b.layerId ?? 'layer-default';
+        if (layerA !== layerB) return 0;
+        const za = result.nextZById.get(a.id);
+        const zb = result.nextZById.get(b.id);
+        if (za !== undefined && zb !== undefined) return za - zb;
+        return compareZOrder(a, b);
+      })
+    );
+
+    const nextZById = new Map<string, number | undefined>();
+    for (const [id, z] of result.nextZById) nextZById.set(id, z);
+
+    const next: ObjectOrderSnapshot = {
+      strokes: sortByNextZ(before.strokes),
+      shapes: sortByNextZ(before.shapes),
+      texts: sortByNextZ(before.texts),
+      images: sortByNextZ(before.images),
+      zById: nextZById,
+    };
+
     this.applyObjectOrder(next);
     this.historyManager.pushExecuted({
       description: `Arrange ${action}`,
@@ -2272,25 +2349,42 @@ export class SelectionEngine {
   }
 
   private getObjectOrderSnapshot(): ObjectOrderSnapshot {
-    return {
-      strokes: [...this.drawingEngine.getStrokes()],
-      shapes: [...this.shapeManager.getShapes()],
-      texts: [...this.textManager.getTexts()],
-      images: [...this.imageManager.getImages()],
-    };
+    const strokes = [...this.drawingEngine.getStrokes()];
+    const shapes = [...this.shapeManager.getShapes()];
+    const texts = [...this.textManager.getTexts()];
+    const images = [...this.imageManager.getImages()];
+    const zById = new Map<string, number | undefined>();
+    for (const item of [...strokes, ...shapes, ...texts, ...images]) {
+      zById.set(item.id, item.zIndex);
+    }
+    return { strokes, shapes, texts, images, zById };
   }
 
   private applyObjectOrder(order: ObjectOrderSnapshot): void {
-    const replace = <T>(target: T[], next: T[]) => target.splice(0, target.length, ...next);
-    replace(this.drawingEngine.getStrokes(), order.strokes);
-    replace(this.shapeManager.getShapes(), order.shapes);
-    replace(this.textManager.getTexts(), order.texts);
-    replace(this.imageManager.getImages(), order.images);
+    const applyCollection = <T extends { id: string; zIndex?: number }>(target: T[], next: T[]) => {
+      target.splice(0, target.length, ...next);
+      for (const item of target) {
+        if (order.zById.has(item.id)) {
+          const z = order.zById.get(item.id);
+          if (z === undefined) delete item.zIndex;
+          else item.zIndex = z;
+        }
+      }
+    };
+    applyCollection(this.drawingEngine.getStrokes(), order.strokes);
+    applyCollection(this.shapeManager.getShapes(), order.shapes);
+    applyCollection(this.textManager.getTexts(), order.texts);
+    applyCollection(this.imageManager.getImages(), order.images);
+    this.textManager.bumpVersion?.();
     this.drawingEngine.syncStrokesIndex?.();
+    this.drawingEngine.invalidateRenderedSurface?.();
     this.drawingEngine.redraw();
   }
 
   private objectOrderChanged(before: ObjectOrderSnapshot, next: ObjectOrderSnapshot): boolean {
+    for (const [id, z] of next.zById) {
+      if (before.zById.get(id) !== z) return true;
+    }
     return [
       [before.strokes, next.strokes],
       [before.shapes, next.shapes],

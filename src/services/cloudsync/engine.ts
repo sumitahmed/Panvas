@@ -25,6 +25,7 @@ export interface ScannedSyncEntity {
   parentId: string | null;
   bytes: Uint8Array | null;
   precomputedHash?: string;
+  byteLength?: number;
   loadBytes?: () => Promise<Uint8Array | null>;
   tombstone: boolean;
   deletedAt: number | null;

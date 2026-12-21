@@ -6,6 +6,7 @@ export type ImageLoadPriority = 'visible' | 'prefetch';
 const NUMERIC_TIERS: readonly (128 | 256 | 512 | 1024 | 2048)[] = [128, 256, 512, 1024, 2048];
 const DESKTOP_BUDGET_BYTES = 96 * 1024 * 1024;
 const MOBILE_BUDGET_BYTES = 32 * 1024 * 1024;
+const MAX_CACHED_BLOB_BYTES = 16 * 1024 * 1024;
 const DEFAULT_MAX_CONCURRENT = 4;
 
 export interface ImageAssetRecord {
@@ -51,6 +52,8 @@ export interface ImageAssetCacheStats {
   inFlightCount: number;
   budgetBytes: number;
   pinnedCount: number;
+  closedBitmapCount: number;
+  cachedBlobBytes: number;
 }
 
 export interface ImageAssetCacheOptions {
@@ -309,6 +312,8 @@ export class ImageAssetCache {
   private readonly loader: (fileId: string) => Promise<ImageAssetRecord | ImageFileData | undefined>;
 
   private totalBytes = 0;
+  private cachedBlobBytes = 0;
+  private closedBitmapCount = 0;
   private fetchCount = 0;
   private accessClock = 0;
 
@@ -364,9 +369,32 @@ export class ImageAssetCache {
     return desiredTier;
   }
 
+  private setEntryBlob(entry: CacheEntry, blob: Blob | undefined): void {
+    const prevSize = entry.blob ? entry.blob.size : 0;
+    const nextSize = blob ? blob.size : 0;
+    if (entry.blob === blob) return;
+    entry.blob = blob;
+    this.cachedBlobBytes = Math.max(0, this.cachedBlobBytes - prevSize + nextSize);
+    if (blob) {
+      this.evictBlobsIfNeeded(entry);
+    }
+  }
+
+  private evictBlobsIfNeeded(keep?: CacheEntry): void {
+    if (this.cachedBlobBytes <= MAX_CACHED_BLOB_BYTES) return;
+    const candidates = [...this.entries.values()]
+      .filter(entry => entry.blob && entry !== keep)
+      .sort((a, b) => a.lastAccess - b.lastAccess);
+    for (const candidate of candidates) {
+      if (this.cachedBlobBytes <= MAX_CACHED_BLOB_BYTES) break;
+      this.setEntryBlob(candidate, undefined);
+    }
+  }
+
   private safeCloseOwned(drawable: unknown): void {
     if (isImageBitmapLike(drawable) && this.ownedBitmaps.has(drawable)) {
       this.ownedBitmaps.delete(drawable);
+      this.closedBitmapCount += 1;
       try {
         drawable.close();
       } catch {
@@ -439,7 +467,13 @@ export class ImageAssetCache {
     if (prev) {
       for (const oldId of prev) {
         if (!next.has(oldId)) {
-          this.entries.get(oldId)?.pins.delete(scopeId);
+          const entry = this.entries.get(oldId);
+          if (entry) {
+            entry.pins.delete(scopeId);
+            if (entry.pins.size === 0 && entry.blob) {
+              this.setEntryBlob(entry, undefined);
+            }
+          }
         }
       }
     }
@@ -450,6 +484,7 @@ export class ImageAssetCache {
         entry.lastAccess = this.nextAccess();
       }
     }
+    this.evictIfNeeded();
   }
 
   /** Release all pins held by `scopeId` and trim cache if over budget. */
@@ -458,11 +493,20 @@ export class ImageAssetCache {
     this.scopePins.delete(scopeId);
     if (prev) {
       for (const id of prev) {
-        this.entries.get(id)?.pins.delete(scopeId);
+        const entry = this.entries.get(id);
+        if (entry) {
+          entry.pins.delete(scopeId);
+          if (entry.pins.size === 0 && entry.blob) {
+            this.setEntryBlob(entry, undefined);
+          }
+        }
       }
     } else {
       for (const entry of this.entries.values()) {
         entry.pins.delete(scopeId);
+        if (entry.pins.size === 0 && entry.blob) {
+          this.setEntryBlob(entry, undefined);
+        }
       }
     }
     this.evictIfNeeded();
@@ -637,7 +681,7 @@ export class ImageAssetCache {
       const blob = toBlob(record);
       if (!blob) return null;
       const entry = this.getOrCreateEntry(fileId);
-      entry.blob = blob;
+      this.setEntryBlob(entry, blob);
       entry.mimeType = record.mimeType || blob.type || entry.mimeType;
       entry.lastAccess = this.nextAccess();
       return entry;
@@ -869,7 +913,7 @@ export class ImageAssetCache {
         if (decoded && effectiveTier === 'original') {
           // Once full-resolution original is decoded, no higher mip promotion
           // is needed; drop the raw compressed Blob to avoid double retention.
-          entry.blob = undefined;
+          this.setEntryBlob(entry, undefined);
         }
         if (decoded && desiredTier !== effectiveTier) {
           this.firePromotionCallbacks(fileId, desiredTier);
@@ -897,6 +941,41 @@ export class ImageAssetCache {
     return this.preload(fileId, 'original', 'visible');
   }
 
+  /** Decode a pasted/imported Blob through the bounded mipmap pipeline instead of pinning a full-res HTMLImageElement. */
+  async seedFromBlob(
+    fileId: string,
+    blob: Blob,
+    naturalWidth: number,
+    naturalHeight: number,
+    desiredTier: MipTier = 1024,
+  ): Promise<CanvasImageSource | null> {
+    if (!fileId || !blob) return null;
+    const version = this.fileVersion(fileId);
+    const entry = this.getOrCreateEntry(fileId);
+    if (blob.type && !entry.mimeType) entry.mimeType = blob.type;
+    if (naturalWidth > entry.naturalWidth) entry.naturalWidth = naturalWidth;
+    if (naturalHeight > entry.naturalHeight) entry.naturalHeight = naturalHeight;
+    if (!(entry.naturalWidth > 0 && entry.naturalHeight > 0)) {
+      const dims = await probeBlobHeaderDimensions(blob);
+      if (dims && this.fileVersion(fileId) === version) {
+        entry.naturalWidth = dims.width;
+        entry.naturalHeight = dims.height;
+      }
+    }
+    const effectiveTier = this.resolveEffectiveTier(desiredTier, entry.naturalWidth, entry.naturalHeight);
+    entry.lastDesiredTier = effectiveTier;
+    this.setEntryBlob(entry, blob);
+    const decoded = await this.decodeTierFromBlob(fileId, entry, effectiveTier, version);
+    if (decoded && effectiveTier === 'original') {
+      this.setEntryBlob(entry, undefined);
+    } else if (blob.size > MAX_CACHED_BLOB_BYTES) {
+      // Keep zero oversized blobs pinned in RAM; zoom promotion reloads from repository.
+      this.setEntryBlob(entry, undefined);
+    }
+    this.evictIfNeeded();
+    return decoded;
+  }
+
   /** Seed an externally decoded drawable (HTMLImageElement or ImageBitmap); never closed by LRU eviction. */
   seedExternalDrawable(fileId: string, drawable: CanvasImageSource, mimeType?: string): void {
     if (!fileId || !isDrawableUsable(drawable)) return;
@@ -918,7 +997,7 @@ export class ImageAssetCache {
     for (const tier of [...entry.mips.keys()]) {
       this.deleteMip(entry, tier);
     }
-    entry.blob = undefined;
+    this.setEntryBlob(entry, undefined);
   }
 
   /** Release all cached entries and close every owned ImageBitmap. */
@@ -930,6 +1009,7 @@ export class ImageAssetCache {
     this.promotionCallbacks.clear();
     this.queue.length = 0;
     this.totalBytes = 0;
+    this.cachedBlobBytes = 0;
   }
 
   private evictIfNeeded(): void {
@@ -946,7 +1026,7 @@ export class ImageAssetCache {
       for (const tier of [...entry.mips.keys()]) {
         this.deleteMip(entry, tier);
       }
-      entry.blob = undefined;
+      this.setEntryBlob(entry, undefined);
     }
 
     if (this.totalBytes <= this.maxBytes) return;
@@ -982,6 +1062,41 @@ export class ImageAssetCache {
       if (item.entry.mips.size <= 1) continue;
       this.deleteMip(item.entry, item.tier);
     }
+
+    if (this.totalBytes <= this.maxBytes) return;
+
+    // Pass 3: hard cap enforcement even when all entries remain pinned.
+    // Evict LRU 'original' tiers first (preferring entries not actively requesting 'original'),
+    // then evict oldest pinned mips so decoded memory can never grow past maxBytes.
+    // Evicted assets reload lazily through this.loader on the next render.
+    const originalCandidates = [...this.entries.entries()]
+      .filter(([, entry]) => entry.mips.has('original'))
+      .sort((a, b) => {
+        const aDemoted = a[1].lastDesiredTier !== 'original' ? 0 : 1;
+        const bDemoted = b[1].lastDesiredTier !== 'original' ? 0 : 1;
+        return aDemoted - bDemoted || a[1].mips.get('original')!.lastAccess - b[1].mips.get('original')!.lastAccess;
+      });
+    for (const [, entry] of originalCandidates) {
+      if (this.totalBytes <= this.maxBytes) break;
+      this.deleteMip(entry, 'original');
+    }
+
+    if (this.totalBytes <= this.maxBytes) return;
+
+    const allPinnedMips: Array<{ fileId: string; entry: CacheEntry; tier: MipTier; lastAccess: number }> = [];
+    for (const [fileId, entry] of this.entries) {
+      for (const [tier, mip] of entry.mips) {
+        allPinnedMips.push({ fileId, entry, tier, lastAccess: mip.lastAccess });
+      }
+    }
+    allPinnedMips.sort((a, b) => a.lastAccess - b.lastAccess);
+    for (const item of allPinnedMips) {
+      if (this.totalBytes <= this.maxBytes) break;
+      this.deleteMip(item.entry, item.tier);
+      if (item.entry.mips.size === 0) {
+        this.setEntryBlob(item.entry, undefined);
+      }
+    }
   }
 
   getStats(): ImageAssetCacheStats {
@@ -996,6 +1111,8 @@ export class ImageAssetCache {
       inFlightCount: this.inFlightPreloads.size,
       budgetBytes: this.maxBytes,
       pinnedCount,
+      closedBitmapCount: this.closedBitmapCount,
+      cachedBlobBytes: this.cachedBlobBytes,
     };
   }
 }
