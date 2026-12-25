@@ -1,4 +1,4 @@
-import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Timer } from 'lucide-react';
 import {
   clampCustomBreakMinutes,
@@ -37,6 +37,10 @@ export interface FocusSubjectOption {
   notebookId?: string;
 }
 
+export interface FocusTimerControlProps {
+  popoverPlacement?: 'bottom-start' | 'bottom-end';
+}
+
 function resolveAutoNotebookSubject(): FocusSubjectOption {
   try {
     const state = useWorkspaceStore.getState();
@@ -57,46 +61,157 @@ function resolveAutoNotebookSubject(): FocusSubjectOption {
   return { subjectName: DEFAULT_STUDY_SUBJECT };
 }
 
-export function FocusTimerControl() {
-  const [prefs, setPrefs] = useState<FocusTimerPreferences>(() => loadFocusTimerPreferences());
-  const [timerState, setTimerState] = useState<FocusTimerState>(() =>
-    createInitialTimerState(loadFocusTimerPreferences(), loadFocusTimerSessions()),
+// ============================================================================
+// Single shared module-scoped Focus Timer store so TopBar (hidden in fullscreen)
+// and the Fullscreen Focus Timer pill always share ONE live countdown, ONE
+// 1-second interval, and ONE completion chime — while keeping 1s ticks 100%
+// isolated from AppShell / NotebookRenderer / PdfWorkspace.
+// ============================================================================
+
+interface SharedFocusTimerSnapshot {
+  prefs: FocusTimerPreferences;
+  timerState: FocusTimerState;
+  manualSubject: FocusSubjectOption | null;
+}
+
+let sharedSnapshot: SharedFocusTimerSnapshot | null = null;
+let sharedSessionStartedAt: number | null = null;
+let sharedIntervalId: number | null = null;
+let sharedStartFocusUnsub: (() => void) | null = null;
+const sharedListeners = new Set<() => void>();
+
+function ensureSharedSnapshot(): SharedFocusTimerSnapshot {
+  if (!sharedSnapshot) {
+    const prefs = loadFocusTimerPreferences();
+    sharedSnapshot = {
+      prefs,
+      timerState: createInitialTimerState(prefs, loadFocusTimerSessions()),
+      manualSubject: null,
+    };
+  }
+  return sharedSnapshot;
+}
+
+function emitSharedSnapshot(next: SharedFocusTimerSnapshot): void {
+  sharedSnapshot = next;
+  syncSharedInterval();
+  for (const listener of sharedListeners) listener();
+}
+
+function persistSharedSessionIfEligible(state: FocusTimerState, completedNaturally: boolean): void {
+  const elapsedSec = computeElapsedSessionSeconds(state, completedNaturally);
+  if (!completedNaturally && elapsedSec < MIN_LOGGABLE_SESSION_SECONDS) return;
+  if (elapsedSec < 1) return;
+  const endedAt = Date.now();
+  const startedAt = sharedSessionStartedAt ?? Math.max(0, endedAt - elapsedSec * 1000);
+  const subject = ensureSharedSnapshot().manualSubject ?? resolveAutoNotebookSubject();
+  void recordSession({
+    phase: state.phase,
+    startedAt,
+    endedAt,
+    durationSec: elapsedSec,
+    subjectName: subject.subjectName,
+    notebookId: subject.notebookId,
+  }).catch(() => {});
+}
+
+function syncSharedInterval(): void {
+  if (typeof window === 'undefined') return;
+  const snap = ensureSharedSnapshot();
+  const shouldRun = snap.timerState.status === 'running' && sharedListeners.size > 0;
+  if (shouldRun && sharedIntervalId === null) {
+    if (sharedSessionStartedAt === null) sharedSessionStartedAt = Date.now();
+    sharedIntervalId = window.setInterval(() => {
+      const current = ensureSharedSnapshot();
+      if (current.timerState.status !== 'running') {
+        syncSharedInterval();
+        return;
+      }
+      const { nextState, phaseCompleted } = tickFocusTimer(current.timerState, current.prefs);
+      if (phaseCompleted) {
+        persistSharedSessionIfEligible(current.timerState, true);
+        sharedSessionStartedAt = Date.now();
+        if (phaseCompleted === 'focus') {
+          saveFocusTimerSessions(nextState.completedSessions);
+        }
+        if (current.prefs.soundEnabled) {
+          playFocusTimerChime(phaseCompleted, current.prefs.soundId);
+        }
+      }
+      emitSharedSnapshot({ ...current, timerState: nextState });
+    }, 1000);
+  } else if (!shouldRun && sharedIntervalId !== null) {
+    window.clearInterval(sharedIntervalId);
+    sharedIntervalId = null;
+  }
+}
+
+function ensureStartFocusBridge(): void {
+  if (sharedStartFocusUnsub || typeof window === 'undefined') return;
+  sharedStartFocusUnsub = subscribeStartFocusRequests((req) => {
+    unlockFocusTimerAudio();
+    const current = ensureSharedSnapshot();
+    if (current.timerState.status !== 'idle') {
+      persistSharedSessionIfEligible(current.timerState, false);
+    }
+    const totalSeconds = req.durationMinutes
+      ? Math.max(1, Math.round(req.durationMinutes)) * 60
+      : resolvePhaseDurationSeconds(current.prefs, 'focus');
+    sharedSessionStartedAt = Date.now();
+    const nextSubject: FocusSubjectOption = {
+      subjectName: req.subjectName.trim() || DEFAULT_STUDY_SUBJECT,
+      notebookId: req.notebookId,
+    };
+    emitSharedSnapshot({
+      ...current,
+      manualSubject: nextSubject,
+      timerState: {
+        ...current.timerState,
+        phase: 'focus',
+        status: 'running',
+        remainingSeconds: totalSeconds,
+        totalSeconds,
+      },
+    });
+  });
+}
+
+function subscribeSharedFocusTimer(listener: () => void): () => void {
+  ensureStartFocusBridge();
+  sharedListeners.add(listener);
+  syncSharedInterval();
+  return () => {
+    sharedListeners.delete(listener);
+    if (sharedListeners.size === 0) {
+      if (sharedIntervalId !== null && typeof window !== 'undefined') {
+        window.clearInterval(sharedIntervalId);
+        sharedIntervalId = null;
+      }
+      if (sharedStartFocusUnsub) {
+        sharedStartFocusUnsub();
+        sharedStartFocusUnsub = null;
+      }
+    }
+  };
+}
+
+function getSharedFocusTimerSnapshot(): SharedFocusTimerSnapshot {
+  return ensureSharedSnapshot();
+}
+
+export function FocusTimerControl({ popoverPlacement = 'bottom-end' }: FocusTimerControlProps = {}) {
+  const { prefs, timerState, manualSubject } = useSyncExternalStore(
+    subscribeSharedFocusTimer,
+    getSharedFocusTimerSnapshot,
+    getSharedFocusTimerSnapshot,
   );
   const [isOpen, setIsOpen] = useState(false);
   const [autoSubject, setAutoSubject] = useState<FocusSubjectOption>(() => resolveAutoNotebookSubject());
-  const [manualSubject, setManualSubject] = useState<FocusSubjectOption | null>(null);
   const [goalSubjects, setGoalSubjects] = useState<FocusSubjectOption[]>([]);
   const [workspaceNotebooks, setWorkspaceNotebooks] = useState<FocusSubjectOption[]>([]);
   const anchorRef = useRef<HTMLButtonElement>(null);
 
   const activeSubject = manualSubject ?? autoSubject;
-  const prefsRef = useRef(prefs);
-  prefsRef.current = prefs;
-  const activeSubjectRef = useRef(activeSubject);
-  activeSubjectRef.current = activeSubject;
-  const sessionStartedAtRef = useRef<number | null>(null);
-
-  const persistSessionIfEligible = useCallback(
-    (state: FocusTimerState, completedNaturally: boolean) => {
-      const elapsedSec = computeElapsedSessionSeconds(state, completedNaturally);
-      if (!completedNaturally && elapsedSec < MIN_LOGGABLE_SESSION_SECONDS) {
-        return;
-      }
-      if (elapsedSec < 1) return;
-      const endedAt = Date.now();
-      const startedAt = sessionStartedAtRef.current ?? Math.max(0, endedAt - elapsedSec * 1000);
-      const subject = activeSubjectRef.current;
-      void recordSession({
-        phase: state.phase,
-        startedAt,
-        endedAt,
-        durationSec: elapsedSec,
-        subjectName: subject.subjectName,
-        notebookId: subject.notebookId,
-      }).catch(() => {});
-    },
-    [],
-  );
 
   // Narrow workspace subscription: track active notebook title without re-rendering siblings
   useEffect(() => {
@@ -180,177 +295,125 @@ export function FocusTimerControl() {
     return list;
   }, [manualSubject, autoSubject, workspaceNotebooks, goalSubjects]);
 
-  // Bridge: "Start Focus" from Daily Subject Goals, Study To-Dos, or Reminders
-  useEffect(() => {
-    return subscribeStartFocusRequests((req) => {
-      unlockFocusTimerAudio();
-      setTimerState((prev) => {
-        if (prev.status !== 'idle') {
-          persistSessionIfEligible(prev, false);
-        }
-        const totalSeconds = req.durationMinutes
-          ? Math.max(1, Math.round(req.durationMinutes)) * 60
-          : resolvePhaseDurationSeconds(prefsRef.current, 'focus');
-        sessionStartedAtRef.current = Date.now();
-        return {
-          ...prev,
-          phase: 'focus',
-          status: 'running',
-          remainingSeconds: totalSeconds,
-          totalSeconds,
-        };
-      });
-      const nextSubject: FocusSubjectOption = {
-        subjectName: req.subjectName.trim() || DEFAULT_STUDY_SUBJECT,
-        notebookId: req.notebookId,
-      };
-      activeSubjectRef.current = nextSubject;
-      setManualSubject(nextSubject);
-    });
-  }, [persistSessionIfEligible]);
-
-  // Isolated 1-second tick interval
-  useEffect(() => {
-    if (timerState.status !== 'running') return;
-    if (sessionStartedAtRef.current === null) {
-      sessionStartedAtRef.current = Date.now();
-    }
-    const id = window.setInterval(() => {
-      setTimerState((prev) => {
-        const currentPrefs = prefsRef.current;
-        const { nextState, phaseCompleted } = tickFocusTimer(prev, currentPrefs);
-        if (phaseCompleted) {
-          persistSessionIfEligible(prev, true);
-          sessionStartedAtRef.current = Date.now();
-          if (phaseCompleted === 'focus') {
-            saveFocusTimerSessions(nextState.completedSessions);
-          }
-          if (currentPrefs.soundEnabled) {
-            playFocusTimerChime(phaseCompleted, currentPrefs.soundId);
-          }
-        }
-        return nextState;
-      });
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [timerState.status, persistSessionIfEligible]);
-
   const handleClose = useCallback(() => setIsOpen(false), []);
 
   const handleSelectPreset = useCallback((presetId: FocusTimerPresetId) => {
-    setPrefs((prev) => {
-      const next: FocusTimerPreferences = { ...prev, presetId };
-      saveFocusTimerPreferences(next);
-      setTimerState((cur) => {
-        if (cur.status !== 'idle') persistSessionIfEligible(cur, false);
-        sessionStartedAtRef.current = null;
-        return createInitialTimerState(next, cur.completedSessions, cur.phase);
-      });
-      return next;
-    });
-  }, [persistSessionIfEligible]);
-
-  const handleUpdateCustomMinutes = useCallback((focusMinutes: number, breakMinutes: number) => {
-    setPrefs((prev) => {
-      const next: FocusTimerPreferences = {
-        ...prev,
-        presetId: 'custom',
-        customFocusMinutes: clampCustomFocusMinutes(focusMinutes),
-        customBreakMinutes: clampCustomBreakMinutes(breakMinutes),
-      };
-      saveFocusTimerPreferences(next);
-      setTimerState((cur) => {
-        if (cur.status !== 'idle') return cur;
-        const totalSeconds = resolvePhaseDurationSeconds(next, cur.phase);
-        return { ...cur, remainingSeconds: totalSeconds, totalSeconds };
-      });
-      return next;
+    const cur = ensureSharedSnapshot();
+    const nextPrefs: FocusTimerPreferences = { ...cur.prefs, presetId };
+    saveFocusTimerPreferences(nextPrefs);
+    if (cur.timerState.status !== 'idle') persistSharedSessionIfEligible(cur.timerState, false);
+    sharedSessionStartedAt = null;
+    emitSharedSnapshot({
+      ...cur,
+      prefs: nextPrefs,
+      timerState: createInitialTimerState(nextPrefs, cur.timerState.completedSessions, cur.timerState.phase),
     });
   }, []);
 
+  const handleUpdateCustomMinutes = useCallback((focusMinutes: number, breakMinutes: number) => {
+    const cur = ensureSharedSnapshot();
+    const nextPrefs: FocusTimerPreferences = {
+      ...cur.prefs,
+      presetId: 'custom',
+      customFocusMinutes: clampCustomFocusMinutes(focusMinutes),
+      customBreakMinutes: clampCustomBreakMinutes(breakMinutes),
+    };
+    saveFocusTimerPreferences(nextPrefs);
+    const nextTimerState = cur.timerState.status !== 'idle'
+      ? cur.timerState
+      : (() => {
+        const totalSeconds = resolvePhaseDurationSeconds(nextPrefs, cur.timerState.phase);
+        return { ...cur.timerState, remainingSeconds: totalSeconds, totalSeconds };
+      })();
+    emitSharedSnapshot({ ...cur, prefs: nextPrefs, timerState: nextTimerState });
+  }, []);
+
   const handleSelectPhase = useCallback((phase: FocusTimerPhase) => {
-    setTimerState((prev) => {
-      if (prev.phase === phase) return prev;
-      if (prev.status !== 'idle') persistSessionIfEligible(prev, false);
-      const totalSeconds = resolvePhaseDurationSeconds(prefsRef.current, phase);
-      const nextStatus = prev.status === 'running' ? 'running' : 'idle';
-      sessionStartedAtRef.current = nextStatus === 'running' ? Date.now() : null;
-      return {
-        ...prev,
+    const cur = ensureSharedSnapshot();
+    if (cur.timerState.phase === phase) return;
+    if (cur.timerState.status !== 'idle') persistSharedSessionIfEligible(cur.timerState, false);
+    const totalSeconds = resolvePhaseDurationSeconds(cur.prefs, phase);
+    const nextStatus = cur.timerState.status === 'running' ? 'running' : 'idle';
+    sharedSessionStartedAt = nextStatus === 'running' ? Date.now() : null;
+    emitSharedSnapshot({
+      ...cur,
+      timerState: {
+        ...cur.timerState,
         phase,
         status: nextStatus,
         remainingSeconds: totalSeconds,
         totalSeconds,
-      };
-    });
-  }, [persistSessionIfEligible]);
-
-  const handleToggleStartPause = useCallback(() => {
-    setTimerState((prev) => {
-      if (prev.status === 'running') return { ...prev, status: 'paused' };
-      unlockFocusTimerAudio();
-      if (prev.status === 'idle' || sessionStartedAtRef.current === null) {
-        sessionStartedAtRef.current = Date.now();
-      }
-      return { ...prev, status: 'running' };
+      },
     });
   }, []);
 
+  const handleToggleStartPause = useCallback(() => {
+    const cur = ensureSharedSnapshot();
+    if (cur.timerState.status === 'running') {
+      emitSharedSnapshot({ ...cur, timerState: { ...cur.timerState, status: 'paused' } });
+      return;
+    }
+    unlockFocusTimerAudio();
+    if (cur.timerState.status === 'idle' || sharedSessionStartedAt === null) {
+      sharedSessionStartedAt = Date.now();
+    }
+    emitSharedSnapshot({ ...cur, timerState: { ...cur.timerState, status: 'running' } });
+  }, []);
+
   const handleReset = useCallback(() => {
-    setTimerState((prev) => {
-      if (prev.status !== 'idle') persistSessionIfEligible(prev, false);
-      sessionStartedAtRef.current = null;
-      return createInitialTimerState(prefsRef.current, prev.completedSessions, prev.phase);
+    const cur = ensureSharedSnapshot();
+    if (cur.timerState.status !== 'idle') persistSharedSessionIfEligible(cur.timerState, false);
+    sharedSessionStartedAt = null;
+    emitSharedSnapshot({
+      ...cur,
+      timerState: createInitialTimerState(cur.prefs, cur.timerState.completedSessions, cur.timerState.phase),
     });
-  }, [persistSessionIfEligible]);
+  }, []);
 
   const handleSkipPhase = useCallback(() => {
-    setTimerState((prev) => {
-      if (prev.status !== 'idle') persistSessionIfEligible(prev, false);
-      const nextPhase: FocusTimerPhase = prev.phase === 'focus' ? 'break' : 'focus';
-      const totalSeconds = resolvePhaseDurationSeconds(prefsRef.current, nextPhase);
-      const nextStatus = prev.status === 'running' ? 'running' : 'idle';
-      sessionStartedAtRef.current = nextStatus === 'running' ? Date.now() : null;
-      return {
-        ...prev,
+    const cur = ensureSharedSnapshot();
+    if (cur.timerState.status !== 'idle') persistSharedSessionIfEligible(cur.timerState, false);
+    const nextPhase: FocusTimerPhase = cur.timerState.phase === 'focus' ? 'break' : 'focus';
+    const totalSeconds = resolvePhaseDurationSeconds(cur.prefs, nextPhase);
+    const nextStatus = cur.timerState.status === 'running' ? 'running' : 'idle';
+    sharedSessionStartedAt = nextStatus === 'running' ? Date.now() : null;
+    emitSharedSnapshot({
+      ...cur,
+      timerState: {
+        ...cur.timerState,
         phase: nextPhase,
         status: nextStatus,
         remainingSeconds: totalSeconds,
         totalSeconds,
-      };
+      },
     });
-  }, [persistSessionIfEligible]);
+  }, []);
 
   const handleToggleSound = useCallback(() => {
     unlockFocusTimerAudio();
-    setPrefs((prev) => {
-      const next: FocusTimerPreferences = { ...prev, soundEnabled: !prev.soundEnabled };
-      saveFocusTimerPreferences(next);
-      return next;
-    });
+    const cur = ensureSharedSnapshot();
+    const nextPrefs: FocusTimerPreferences = { ...cur.prefs, soundEnabled: !cur.prefs.soundEnabled };
+    saveFocusTimerPreferences(nextPrefs);
+    emitSharedSnapshot({ ...cur, prefs: nextPrefs });
   }, []);
 
   const handleSelectSound = useCallback((soundId: FocusTimerSoundId) => {
     unlockFocusTimerAudio();
-    setPrefs((prev) => {
-      const next: FocusTimerPreferences = { ...prev, soundId };
-      saveFocusTimerPreferences(next);
-      return next;
-    });
+    const cur = ensureSharedSnapshot();
+    const nextPrefs: FocusTimerPreferences = { ...cur.prefs, soundId };
+    saveFocusTimerPreferences(nextPrefs);
+    emitSharedSnapshot({ ...cur, prefs: nextPrefs });
   }, []);
 
-  const handlePreviewSound = useCallback(
-    (soundIdOverride?: FocusTimerSoundId) => {
-      unlockFocusTimerAudio();
-      const targetSound = soundIdOverride ?? prefsRef.current.soundId;
-      playFocusTimerChime(timerState.phase, targetSound);
-    },
-    [timerState.phase],
-  );
+  const handlePreviewSound = useCallback((soundIdOverride?: FocusTimerSoundId) => {
+    unlockFocusTimerAudio();
+    const cur = ensureSharedSnapshot();
+    playFocusTimerChime(cur.timerState.phase, soundIdOverride ?? cur.prefs.soundId);
+  }, []);
 
   const handleSelectSubject = useCallback((opt: FocusSubjectOption) => {
-    activeSubjectRef.current = opt;
-    setManualSubject(opt);
+    const cur = ensureSharedSnapshot();
+    emitSharedSnapshot({ ...cur, manualSubject: opt });
   }, []);
 
   const isIdle = timerState.status === 'idle';
@@ -414,6 +477,7 @@ export function FocusTimerControl() {
             isOpen={isOpen}
             onClose={handleClose}
             anchorRef={anchorRef}
+            placement={popoverPlacement}
             prefs={prefs}
             timerState={timerState}
             activeSubject={activeSubject}

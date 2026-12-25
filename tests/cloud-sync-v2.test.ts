@@ -1328,7 +1328,7 @@ test('V2 download completion refreshes the active workspace projection', () => {
   assert.match(store, /refreshWorkspaceProjectionAfterSync/);
   assert.match(store, /await store\.loadWorkspaces\(\)/);
   assert.match(store, /loadWorkspaceContents\(activeWorkspaceId\)/);
-  assert.match(store, /if \(v2\.downloaded > 0\) \{\s*await refreshWorkspaceProjectionAfterSync\(\);/);
+  assert.match(store, /if \(v2\.downloaded > 0\) \{[\s\S]*?await refreshWorkspaceProjectionAfterSync\(\);/);
 });
 
 test('V2 public errors do not expose workspace IDs or provider details', async () => {

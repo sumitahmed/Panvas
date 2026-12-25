@@ -400,6 +400,31 @@ export class GoogleDriveSyncProvider implements CloudSyncProvider {
     return bytes;
   }
 
+  async putLocalObjectIfAbsent(
+    workspaceId: string,
+    spec: import('./engine.ts').DirectUploadSpec,
+    options?: ObjectPutOptions,
+  ): Promise<ObjectPutResult> {
+    this.assertCurrent();
+    this.smallObjectReads.delete(spec.hash);
+    const electronDrive = this.electronDrive() as any;
+    if (electronDrive?.putLocalObjectIfAbsent) {
+      return this.unwrapElectronDrive(electronDrive.putLocalObjectIfAbsent(workspaceId, spec, options));
+    }
+    throw new Error('Direct local object upload is unavailable in this runtime.');
+  }
+
+  async downloadAssetToDisk(
+    hash: string,
+  ): Promise<{ metadata: import('./assetEnvelope.ts').AssetEnvelopeMetadata; byteLength: number }> {
+    this.assertCurrent();
+    const electronDrive = this.electronDrive() as any;
+    if (electronDrive?.downloadAssetToDisk) {
+      return this.unwrapElectronDrive(electronDrive.downloadAssetToDisk(hash));
+    }
+    throw new Error('Direct disk asset download is unavailable in this runtime.');
+  }
+
   async putObjectIfAbsent(workspaceId: string, upload: ObjectUpload, options?: ObjectPutOptions): Promise<ObjectPutResult> {
     this.assertCurrent();
     this.smallObjectReads.delete(upload.hash);

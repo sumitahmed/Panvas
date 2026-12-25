@@ -2,8 +2,10 @@ import { contextBridge, ipcRenderer } from 'electron';
 
 contextBridge.exposeInMainWorld('panvas', {
   clipboard: {
+    readText: () => ipcRenderer.invoke('clipboard:readText'),
     writeText: (text: string) => ipcRenderer.invoke('clipboard:writeText', text),
     writeImage: (pngBytes: Uint8Array | ArrayBuffer) => ipcRenderer.invoke('clipboard:writeImage', pngBytes),
+    readImage: () => ipcRenderer.invoke('clipboard:readImage'),
   },
   workspace: {
     create: (name: string) => ipcRenderer.invoke('workspace:create', name),
@@ -155,8 +157,13 @@ contextBridge.exposeInMainWorld('panvas', {
       writeWorkspaceJson: (workspaceId: string, name: string, value: unknown, ifMatch: string | null) => ipcRenderer.invoke('cloudsync:driveV2:writeWorkspaceJson', workspaceId, name, value, ifMatch),
       getObject: (_workspaceId: string, hash: string) => ipcRenderer.invoke('cloudsync:driveV2:getObject', hash),
       putObjectIfAbsent: (_workspaceId: string, upload: import('../src/services/cloudsync/types').ObjectUpload, options?: { skipExistenceCheck?: boolean }) => ipcRenderer.invoke('cloudsync:driveV2:putObjectIfAbsent', upload, options),
+      putLocalObjectIfAbsent: (workspaceId: string, spec: import('./ipc/cloudsync-worker-host').DirectUploadSpec, options?: { skipExistenceCheck?: boolean }) => ipcRenderer.invoke('cloudsync:driveV2:putLocalObjectIfAbsent', workspaceId, spec, options),
+      downloadAssetToDisk: (hash: string) => ipcRenderer.invoke('cloudsync:driveV2:downloadAssetToDisk', hash),
       getMetadata: (_workspaceId: string, hash: string) => ipcRenderer.invoke('cloudsync:driveV2:getMetadata', hash),
       getMetadataBatch: (hashes: readonly string[]) => ipcRenderer.invoke('cloudsync:driveV2:getMetadataBatch', hashes),
+    },
+    worker: {
+      scanWorkspace: (workspaceId: string, extraAssetRefs?: import('./ipc/cloudsync-worker-host').WorkerAssetReference[]) => ipcRenderer.invoke('cloudsync:worker:scanWorkspace', workspaceId, extraAssetRefs),
     },
     applyRemoteRecord: (workspaceId: string, record: { kind: import('../src/services/cloudsync/types').SyncEntityKind; id: string; parentId?: string | null; payload: unknown; tombstone: boolean }) => ipcRenderer.invoke('cloudsync:applyRemoteRecord', workspaceId, record),
     applyRemoteRecords: (workspaceId: string, records: Array<{ kind: import('../src/services/cloudsync/types').SyncEntityKind; id: string; parentId?: string | null; payload: unknown; tombstone: boolean }>) => ipcRenderer.invoke('cloudsync:applyRemoteRecords', workspaceId, records) as Promise<

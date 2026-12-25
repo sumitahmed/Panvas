@@ -3,10 +3,10 @@ export const MIN_PDF_SIDEBAR_WIDTH = 180;
 export const MAX_PDF_SIDEBAR_WIDTH = 420;
 export const PDF_SIDEBAR_WIDTH_SETTING_KEY = 'panvas.pdf.sidebarWidth';
 
-export const DESKTOP_PDF_CACHE_MAX_PAGES = 12;
+export const DESKTOP_PDF_CACHE_MAX_PAGES = 6;
 export const DESKTOP_PDF_CACHE_MAX_BYTES = 48 * 1024 * 1024;
-export const LOW_RAM_PDF_CACHE_MAX_PAGES = 4;
-export const LOW_RAM_PDF_CACHE_MAX_BYTES = 16 * 1024 * 1024;
+export const LOW_RAM_PDF_CACHE_MAX_PAGES = 3;
+export const LOW_RAM_PDF_CACHE_MAX_BYTES = 24 * 1024 * 1024;
 const THUMBNAIL_SNAPSHOT_MAX_ENTRIES = 24;
 
 export function clampPdfSidebarWidth(width: number): number {
@@ -59,6 +59,7 @@ export function disposeCachedPdfSurface(surface: PdfCachedSurface | null | undef
 
 export class PdfRenderCache {
   private readonly entries = new Map<number, PdfRenderCacheEntry>();
+  private readonly protectedPages = new Set<number>();
   private totalBytes = 0;
   private maxPages: number;
   private maxBytes: number;
@@ -66,6 +67,23 @@ export class PdfRenderCache {
   constructor(limits: PdfRenderCacheLimits) {
     this.maxPages = Math.max(1, limits.maxPages);
     this.maxBytes = Math.max(1, limits.maxBytes);
+  }
+
+  setProtectedPages(pages: Iterable<number>): void {
+    this.protectedPages.clear();
+    for (const p of pages) {
+      if (Number.isInteger(p) && p > 0) this.protectedPages.add(p);
+    }
+  }
+
+  /** Drop cached bitmaps rendered at stale zoom scales once zoom settles. */
+  evictStaleScale(targetScale: number, tolerance = 0.08): void {
+    if (!Number.isFinite(targetScale) || targetScale <= 0) return;
+    for (const [pageNumber, entry] of [...this.entries.entries()]) {
+      if (Math.abs(entry.scale - targetScale) > tolerance) {
+        this.delete(pageNumber);
+      }
+    }
   }
 
   setLimits(limits: PdfRenderCacheLimits): void {
@@ -151,9 +169,18 @@ export class PdfRenderCache {
       this.entries.size > 0 &&
       (this.entries.size > pageLimit || this.totalBytes + incomingBytes > this.maxBytes)
     ) {
-      const oldestKey = this.entries.keys().next().value;
-      if (oldestKey === undefined) break;
-      this.delete(oldestKey);
+      let victimKey: number | undefined;
+      for (const key of this.entries.keys()) {
+        if (!this.protectedPages.has(key)) {
+          victimKey = key;
+          break;
+        }
+      }
+      if (victimKey === undefined) {
+        victimKey = this.entries.keys().next().value;
+      }
+      if (victimKey === undefined) break;
+      this.delete(victimKey);
     }
   }
 }

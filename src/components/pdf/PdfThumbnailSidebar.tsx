@@ -719,17 +719,94 @@ function OrganizePagesModal({
   );
 }
 
+const THUMBNAIL_INITIAL_DEFERRAL_MS = 450;
+const docMountedAt = new WeakMap<PDFDocumentProxy, number>();
+
+interface QueuedThumbnailJob {
+  isCancelled: () => boolean;
+  run: () => Promise<void>;
+}
+
+const thumbnailQueue: QueuedThumbnailJob[] = [];
+let thumbnailQueueRunning = false;
+
+function yieldToIdle(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof window !== 'undefined' && typeof (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => void }).requestIdleCallback === 'function') {
+      (window as unknown as { requestIdleCallback: (cb: () => void, opts?: { timeout: number }) => void }).requestIdleCallback(() => resolve(), { timeout: 200 });
+    } else {
+      setTimeout(resolve, 16);
+    }
+  });
+}
+
+function drainThumbnailQueue(): void {
+  if (thumbnailQueueRunning) return;
+  thumbnailQueueRunning = true;
+  void (async () => {
+    try {
+      while (thumbnailQueue.length > 0) {
+        const next = thumbnailQueue.shift();
+        if (!next || next.isCancelled()) continue;
+        try {
+          await next.run();
+        } catch {
+          // Individual thumbnail errors are handled inside the job.
+        }
+        if (thumbnailQueue.length > 0) {
+          await yieldToIdle();
+        }
+      }
+    } finally {
+      thumbnailQueueRunning = false;
+      if (thumbnailQueue.length > 0) drainThumbnailQueue();
+    }
+  })();
+}
+
+function enqueueThumbnailRender(pdfDocument: PDFDocumentProxy, isCancelled: () => boolean, run: () => Promise<void>): () => void {
+  const mountedAt = docMountedAt.get(pdfDocument) ?? (() => {
+    const now = Date.now();
+    docMountedAt.set(pdfDocument, now);
+    return now;
+  })();
+  const initialDelay = Math.max(0, THUMBNAIL_INITIAL_DEFERRAL_MS - (Date.now() - mountedAt));
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const job: QueuedThumbnailJob = { isCancelled, run };
+
+  const pushJob = () => {
+    timer = null;
+    if (isCancelled()) return;
+    thumbnailQueue.push(job);
+    drainThumbnailQueue();
+  };
+
+  if (initialDelay > 0) {
+    timer = setTimeout(pushJob, initialDelay);
+  } else {
+    pushJob();
+  }
+
+  return () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    const idx = thumbnailQueue.indexOf(job);
+    if (idx !== -1) thumbnailQueue.splice(idx, 1);
+  };
+}
+
 export function Thumbnail({ page, pdfDocument, rotation, documentId, isVisible = true }: { page: number; pdfDocument: PDFDocumentProxy | null; rotation: number; documentId?: string; isVisible?: boolean }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const isBookmarked = useBookmarkStore(s => documentId ? s.isBookmarked(documentId, page) : false);
   useEffect(() => {
-    let on = true, task: any = null, loaded: import('pdfjs-dist').PDFPageProxy | null = null;
+    let on = true, task: any = null;
     const zero = () => { if (canvasRef.current) canvasRef.current.width = canvasRef.current.height = 0; };
     if (!pdfDocument || !isVisible) return zero();
-    (async () => {
+    const cancelQueued = enqueueThumbnailRender(pdfDocument, () => !on, async () => {
       try {
         const pg = await pdfDocument.getPage(page);
-        loaded = pg;
         if (!on) return;
         const effectiveRotation = (((pg.rotate ?? 0) + rotation) % 360 + 360) % 360;
         const baseVp = pg.getViewport({ scale: 1, rotation: effectiveRotation });
@@ -747,8 +824,8 @@ export function Thumbnail({ page, pdfDocument, rotation, documentId, isVisible =
           storePdfThumbnailSnapshot(documentId ?? 'default', page, canvas);
         }
       } catch (e) { if (on && !isPdfCancel(e)) console.error('[Thumbnail] Render error:', e); }
-    })();
-    return () => { on = false; try { task?.cancel(); } catch {} try { loaded?.cleanup?.(); } catch {} zero(); };
+    });
+    return () => { on = false; cancelQueued(); try { task?.cancel(); } catch {} zero(); };
   }, [pdfDocument, page, rotation, isVisible]);
   return (
     <div className="panvas-pdf-thumb-frame">

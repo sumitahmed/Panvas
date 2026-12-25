@@ -627,6 +627,14 @@ const FloatingTextEditorComponent: React.FC<FloatingTextEditorProps> = ({
       ? 'panvas-mixed-paste'
       : '';
   const [, setStickyRevision] = useState(0);
+  useEffect(() => {
+    const onStyleChanged = (e: Event) => {
+      const id = (e as CustomEvent<{ id?: string }>).detail?.id;
+      if (!id || id === object.id) setStickyRevision(r => r + 1);
+    };
+    document.addEventListener('panvas:text-style-changed', onStyleChanged);
+    return () => document.removeEventListener('panvas:text-style-changed', onStyleChanged);
+  }, [object.id]);
   const styleGesture = useRef<{ undo?: () => void; execute?: () => void } | null>(null);
   useEffect(() => {
     const handleStickyChanged = (e: Event) => {
@@ -726,15 +734,18 @@ const FloatingTextEditorComponent: React.FC<FloatingTextEditorProps> = ({
     } else engine.history.pushExecuted(command);
   };
 
+  const hasExplicitBg = /^#[0-9a-f]{6}$/i.test(String(object.metadata?.elementBackground ?? ''));
   return (
     <div
       ref={surfaceRef}
       data-text-object-id={object.id}
       className={`absolute ${pastePresentationClass} ${
         (isSelected || isInteractive) && (!stickyNote || selectedElements.length === 1)
-          ? 'ring-1.5 ring-panvas-accent-blue rounded-sm'
+          ? stickyNote
+            ? 'ring-1 ring-panvas-accent-blue/70 rounded-md'
+            : `border border-panvas-accent-blue/65 rounded-md ${isInteractive && !hasExplicitBg ? 'bg-panvas-bg-elevated/88 backdrop-blur-[2px] shadow-xs' : ''}`
           : (!isHandTool && engine.texts.isEditable(object) && (toolMode === 'select' || toolMode === 'text'))
-            ? 'hover:ring-1 hover:ring-panvas-accent-blue/35 hover:rounded-sm'
+            ? 'hover:ring-1 hover:ring-panvas-accent-blue/35 hover:rounded-md'
             : ''
       } ${
         isHandTool ? 'pointer-events-none z-0' : 'pointer-events-auto z-20'
@@ -973,7 +984,7 @@ const FloatingTextEditorComponent: React.FC<FloatingTextEditorProps> = ({
       >
         <EditorContent
           editor={editor}
-          className={`outline-none ${handwritingText ? 'panvas-h2t-text' : oneNoteText ? 'prose prose-neutral max-w-none panvas-onenote-text' : `prose prose-neutral max-w-none prose-sm ${stickyNote ? 'p-0' : 'p-1'}`}`}
+          className={`outline-none ${handwritingText ? 'panvas-h2t-text' : oneNoteText ? 'prose prose-neutral max-w-none panvas-onenote-text' : `panvas-floating-text max-w-none ${stickyNote ? 'p-0' : 'px-1.5 py-1'}`}`}
           style={{ wordBreak: 'break-word', whiteSpace: 'pre-wrap', overflowWrap: 'break-word', ...(stickyNote ? { height: '100%', overflow: 'auto', padding: stickyShape === 'star' ? '34% 24% 20%' : ['circle', 'oval'].includes(stickyShape) ? '20% 18%' : '14px 16px' } : {}) }}
         />
 
@@ -982,44 +993,44 @@ const FloatingTextEditorComponent: React.FC<FloatingTextEditorProps> = ({
           <>
             {/* Corner Handles */}
             <div
-              className="pointer-events-auto absolute -top-1.5 -left-1.5 h-3 w-3 rounded-xs border-1.5 border-panvas-accent-blue bg-panvas-bg-elevated shadow-sm transition-transform hover:scale-125 z-30 cursor-nwse-resize"
+              className="pointer-events-auto absolute -top-1.5 -left-1.5 h-2.5 w-2.5 rounded-full border-1.5 border-panvas-accent-blue bg-panvas-bg-elevated shadow-xs transition-transform hover:scale-125 z-30 cursor-nwse-resize"
               onPointerDown={(e) => handleResizeStart('tl', e)}
               data-text-resize-handle="tl"
             />
             <div
-              className="pointer-events-auto absolute -top-1.5 -right-1.5 h-3 w-3 rounded-xs border-1.5 border-panvas-accent-blue bg-panvas-bg-elevated shadow-sm transition-transform hover:scale-125 z-30 cursor-nesw-resize"
+              className="pointer-events-auto absolute -top-1.5 -right-1.5 h-2.5 w-2.5 rounded-full border-1.5 border-panvas-accent-blue bg-panvas-bg-elevated shadow-xs transition-transform hover:scale-125 z-30 cursor-nesw-resize"
               onPointerDown={(e) => handleResizeStart('tr', e)}
               data-text-resize-handle="tr"
             />
             <div
-              className="pointer-events-auto absolute -bottom-1.5 -left-1.5 h-3 w-3 rounded-xs border-1.5 border-panvas-accent-blue bg-panvas-bg-elevated shadow-sm transition-transform hover:scale-125 z-30 cursor-nesw-resize"
+              className="pointer-events-auto absolute -bottom-1.5 -left-1.5 h-2.5 w-2.5 rounded-full border-1.5 border-panvas-accent-blue bg-panvas-bg-elevated shadow-xs transition-transform hover:scale-125 z-30 cursor-nesw-resize"
               onPointerDown={(e) => handleResizeStart('bl', e)}
               data-text-resize-handle="bl"
             />
             <div
-              className="pointer-events-auto absolute -bottom-1.5 -right-1.5 h-3 w-3 rounded-xs border-1.5 border-panvas-accent-blue bg-panvas-bg-elevated shadow-sm transition-transform hover:scale-125 z-30 cursor-nwse-resize"
+              className="pointer-events-auto absolute -bottom-1.5 -right-1.5 h-2.5 w-2.5 rounded-full border-1.5 border-panvas-accent-blue bg-panvas-bg-elevated shadow-xs transition-transform hover:scale-125 z-30 cursor-nwse-resize"
               onPointerDown={(e) => handleResizeStart('br', e)}
               data-text-resize-handle="br"
             />
 
             {/* Edge Handles */}
             <div
-              className="pointer-events-auto absolute -top-1.5 left-1/2 h-3 w-3 -translate-x-1/2 rounded-xs border-1.5 border-panvas-accent-blue bg-panvas-bg-elevated shadow-sm transition-transform hover:scale-125 z-30 cursor-ns-resize"
+              className="pointer-events-auto absolute -top-1.5 left-1/2 h-2.5 w-2.5 -translate-x-1/2 rounded-full border-1.5 border-panvas-accent-blue bg-panvas-bg-elevated shadow-xs transition-transform hover:scale-125 z-30 cursor-ns-resize"
               onPointerDown={(e) => handleResizeStart('tc', e)}
               data-text-resize-handle="tc"
             />
             <div
-              className="pointer-events-auto absolute -bottom-1.5 left-1/2 h-3 w-3 -translate-x-1/2 rounded-xs border-1.5 border-panvas-accent-blue bg-panvas-bg-elevated shadow-sm transition-transform hover:scale-125 z-30 cursor-ns-resize"
+              className="pointer-events-auto absolute -bottom-1.5 left-1/2 h-2.5 w-2.5 -translate-x-1/2 rounded-full border-1.5 border-panvas-accent-blue bg-panvas-bg-elevated shadow-xs transition-transform hover:scale-125 z-30 cursor-ns-resize"
               onPointerDown={(e) => handleResizeStart('bc', e)}
               data-text-resize-handle="bc"
             />
             <div
-              className="pointer-events-auto absolute top-1/2 -left-1.5 h-3 w-3 -translate-y-1/2 rounded-xs border-1.5 border-panvas-accent-blue bg-panvas-bg-elevated shadow-sm transition-transform hover:scale-125 z-30 cursor-ew-resize"
+              className="pointer-events-auto absolute top-1/2 -left-1.5 h-2.5 w-2.5 -translate-y-1/2 rounded-full border-1.5 border-panvas-accent-blue bg-panvas-bg-elevated shadow-xs transition-transform hover:scale-125 z-30 cursor-ew-resize"
               onPointerDown={(e) => handleResizeStart('ml', e)}
               data-text-resize-handle="ml"
             />
             <div
-              className="pointer-events-auto absolute top-1/2 -right-1.5 h-3 w-3 -translate-y-1/2 rounded-xs border-1.5 border-panvas-accent-blue bg-panvas-bg-elevated shadow-sm transition-transform hover:scale-125 z-30 cursor-ew-resize"
+              className="pointer-events-auto absolute top-1/2 -right-1.5 h-2.5 w-2.5 -translate-y-1/2 rounded-full border-1.5 border-panvas-accent-blue bg-panvas-bg-elevated shadow-xs transition-transform hover:scale-125 z-30 cursor-ew-resize"
               onPointerDown={(e) => handleResizeStart('mr', e)}
               data-text-resize-handle="mr"
             />

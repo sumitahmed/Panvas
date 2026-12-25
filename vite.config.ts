@@ -166,7 +166,7 @@ function copyMathOcrWorkerPlugin(): Plugin {
     name: 'panvas-copy-math-ocr-worker',
     writeBundle(outputOptions) {
       const outDir = path.resolve(__dirname, outputOptions.dir ?? 'dist-electron');
-      for (const file of ['mathOcrCore.mjs', 'mathOcrWorker.mjs']) {
+      for (const file of ['mathOcrCore.mjs', 'mathOcrWorker.mjs', 'cloudSyncWorker.mjs']) {
         const src = path.resolve(__dirname, 'electron', 'services', file);
         if (existsSync(src)) {
           cpSync(src, path.join(outDir, file));

@@ -649,6 +649,12 @@ export function drawTextObject(page: PDFPage, object: TextObject, g: NotebookPag
   const metaSize = typeof rawMetaSize === 'number' && Number.isFinite(rawMetaSize) && rawMetaSize > 0 ? rawMetaSize : 14;
   const fallbackTextColor = darkPrint ? '#dce3eb' : '#000000';
   const metaColor = typeof object.metadata?.color === 'string' ? object.metadata.color : fallbackTextColor;
+  const lineHeightFactor = typeof object.lineHeight === 'number' && Number.isFinite(object.lineHeight)
+    ? Math.min(3.0, Math.max(0.9, object.lineHeight))
+    : 1.3;
+  const paragraphGapEm = typeof object.paragraphSpacing === 'number' && Number.isFinite(object.paragraphSpacing)
+    ? Math.min(2.0, Math.max(0, object.paragraphSpacing))
+    : 0.25;
   for (const line of textLines(object.content, result, pageId, object.id, metaSize, metaColor)) {
     const rawRuns = line.prefix ? [{ text: line.prefix, bold: false, italic: false, size: 14, color: fallbackTextColor }, ...line.runs] : line.runs;
     const runs = rawRuns.map(run => {
@@ -657,7 +663,11 @@ export function drawTextObject(page: PDFPage, object: TextObject, g: NotebookPag
     });
     const lineWidth = runs.reduce((sum, run) => sum + run.font.widthOfTextAtSize(run.safeText, run.size * g.scaleY), 0);
     let x = (object.x + inset) * g.scaleX + (line.align === 'center' ? (width - lineWidth) / 2 : line.align === 'right' ? width - lineWidth : 0);
-    const maxSize = Math.max(14, ...runs.map(run => run.size)) * g.scaleY;
+    let maxRunSize = 14;
+    for (let i = 0; i < runs.length; i += 1) {
+      if (runs[i].size > maxRunSize) maxRunSize = runs[i].size;
+    }
+    const maxSize = maxRunSize * g.scaleY;
     y -= maxSize;
     for (const run of runs) {
       if (!run.safeText) continue;
@@ -665,7 +675,8 @@ export function drawTextObject(page: PDFPage, object: TextObject, g: NotebookPag
       page.drawText(run.safeText, { x, y, size, font: run.font, color: color(run.color) });
       x += run.font.widthOfTextAtSize(run.safeText, size);
     }
-    y -= 3 * g.scaleY;
+    const leadingGap = Math.max(0, (lineHeightFactor - 1) * maxSize) + paragraphGapEm * maxSize * 0.5;
+    y -= Math.max(1.5 * g.scaleY, leadingGap);
   }
   if (result.warnings.slice(warningCount).some(warning => warning.code === 'rich-text-approximated')) result.approximatedObjects += 1;
   page.pushOperators(popGraphicsState());
@@ -764,6 +775,7 @@ export async function exportNotebookPdf(input: NotebookPdfExportInput): Promise<
       page.pushOperators(popGraphicsState());
       result.pageCount += 1;
       }
+      if (entries.length > 2) await new Promise<void>(resolve => setTimeout(resolve, 0));
       if (rich) {
         const detail = await rich.renderer.drawRichDocument(pdf, sheets, rich.layout, g);
         result.exportedObjects += 1;

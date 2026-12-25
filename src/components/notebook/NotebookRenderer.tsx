@@ -45,7 +45,8 @@ import { attachTwoFingerViewportGesture } from './engine/touchViewportGesture';
 import { useIsMobileViewport } from '@/hooks/useIsMobileViewport';
 import { useIsCompactTouchViewport } from '@/hooks/useIsCompactTouchViewport';
 import { useHasTouchInput } from '@/hooks/useHasTouchInput';
-import { capturePageGeometryAnchor, derivePagePropertyOverrides, getNotebookPageDefaults, hasAuthoritativePageAppearance, resolveNotebookPageLayout, resolvePageDimensions, resolvePageGeometryScrollDelta, resolvePageProperties, resolvePageRenderProperties, resolvePageSourceViewportFrame, resolveBasePageDimensions, type PageGeometryAnchor } from '@/lib/pageProperties';
+import { getExactSectionNotebookPages } from '@/lib/sectionScope';
+import { capturePageGeometryAnchor, derivePagePropertyOverrides, getNotebookPageDefaults, hasAuthoritativePageAppearance, resolveNotebookPageLayout, resolvePageDimensions, resolvePageGeometryScrollDelta, resolvePageNoteSpace, resolvePageProperties, resolvePageRenderProperties, resolvePageSourceViewportFrame, resolveBasePageDimensions, type PageGeometryAnchor } from '@/lib/pageProperties';
 import type { NotebookPropertyBatchSnapshot, PagePropertySet } from '@/types/notebook';
 import { createStickyNote, isLegacyStickyPlaceholderContent, isStickyNote, STICKY_NOTE_MIN_HEIGHT, STICKY_NOTE_WIDTH } from './stickyNotes';
 import { getHandwritingBounds, type HandwritingToolPreferences } from '@/services/beautification/handwritingBeautification';
@@ -2032,6 +2033,18 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
 
   const handleApplyPropertiesToAll = useCallback(async (updates: Partial<PagePropertySet>) => {
     if (!workspace || !notebook) throw new Error('No active notebook.');
+    const activePage = activePageId ? useWorkspaceStore.getState().notebookPages.find(p => p.id === activePageId && !p.deletedAt) : undefined;
+    const targetSectionId = activePage?.sectionId ?? activeNotebookSectionId ?? null;
+    if (!targetSectionId) throw new Error('No active section.');
+    const targetPages = getExactSectionNotebookPages(useWorkspaceStore.getState().notebookPages, targetSectionId);
+    const snapshot: NotebookPropertyBatchSnapshot = {
+      notebookId: notebook.id,
+      defaultPageProperties: { ...getNotebookPageDefaults(notebook) },
+      pages: targetPages.map(item => ({
+        pageId: item.id,
+        overrides: { ...(item.pagePropertyOverrides ?? {}) },
+      })),
+    };
     const previousProperties = notebookEngine.getProperties();
     const changesDimensions =
       (updates.orientation !== undefined && updates.orientation !== previousProperties.orientation)
@@ -2051,28 +2064,68 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
         };
       }
     }
-    const snapshot = await notebookRepository.applyPageDefaults(workspace.id, notebook.id, updates);
-    const changedKeys = Object.keys(updates) as (keyof PagePropertySet)[];
+    const targetIds = new Set(targetPages.map(item => item.id));
+    await Promise.all(targetPages.map(item => {
+      const nextOverrides = { ...(item.pagePropertyOverrides ?? {}), ...updates };
+      return notebookRepository.setPagePropertyOverrides(workspace.id, item.id, nextOverrides);
+    }));
+    const now = Date.now();
     useWorkspaceStore.setState(state => ({
-      notebooks: state.notebooks.map(item => item.id === notebook.id
-        ? { ...item, defaultPageProperties: { ...getNotebookPageDefaults(item), ...updates }, updatedAt: Date.now() }
-        : item),
       notebookPages: state.notebookPages.map(item => {
-        if (item.notebookId !== notebook.id || item.deletedAt || item.type === 'pdf') return item;
-        const overrides = { ...(item.pagePropertyOverrides ?? {}) } as Record<string, unknown>;
-        for (const key of changedKeys) delete overrides[key];
-        return { ...item, pagePropertyOverrides: overrides, updatedAt: Date.now() };
+        if (!targetIds.has(item.id)) return item;
+        return { ...item, pagePropertyOverrides: { ...(item.pagePropertyOverrides ?? {}), ...updates }, updatedAt: now };
       }),
     }));
     updateSectionDataCache(previous => Object.fromEntries(Object.entries(previous).map(([id, data]) => [
       id,
-      { ...data, properties: { ...data.properties, ...updates } },
+      targetIds.has(id) ? { ...data, properties: { ...data.properties, ...updates } } : data,
     ])));
     notebookEngine.setProperties(updates, isPaperColorOnlyUpdate(updates) ? 'appearance' : 'user');
     setPageProperties(prev => ({ ...prev, ...updates }));
     if (changesDimensions) setPageGeometryTransitionRevision(revision => revision + 1);
     return snapshot;
-  }, [notebookEngine, notebook, workspace, updateSectionDataCache]);
+  }, [activePageId, activeNotebookSectionId, notebookEngine, notebook, workspace, updateSectionDataCache]);
+
+  const handleApplyNoteSpaceToSection = useCallback(async (noteSpace: ReturnType<typeof resolvePageNoteSpace>) => {
+    if (!workspace || !notebook) return;
+    const activePage = activePageId ? useWorkspaceStore.getState().notebookPages.find(p => p.id === activePageId && !p.deletedAt) : undefined;
+    const targetSectionId = activePage?.sectionId ?? activeNotebookSectionId ?? null;
+    if (!targetSectionId) {
+      useUIStore.getState().showToast('No active section selected', 'error');
+      return;
+    }
+    const targetPages = getExactSectionNotebookPages(useWorkspaceStore.getState().notebookPages, targetSectionId);
+    if (!targetPages.length) {
+      useUIStore.getState().showToast('No eligible pages in this section', 'info');
+      return;
+    }
+    const updates: Partial<PagePropertySet> = {
+      extraTop: noteSpace.top,
+      extraRight: noteSpace.right,
+      extraBottom: noteSpace.bottom,
+      extraLeft: noteSpace.left,
+      extraHeight: 0,
+    };
+    const targetIds = new Set(targetPages.map(item => item.id));
+    await Promise.all(targetPages.map(item => {
+      const nextOverrides = { ...(item.pagePropertyOverrides ?? {}), ...updates };
+      return notebookRepository.setPagePropertyOverrides(workspace.id, item.id, nextOverrides);
+    }));
+    const now = Date.now();
+    useWorkspaceStore.setState(state => ({
+      notebookPages: state.notebookPages.map(item => {
+        if (!targetIds.has(item.id)) return item;
+        return { ...item, pagePropertyOverrides: { ...(item.pagePropertyOverrides ?? {}), ...updates }, updatedAt: now };
+      }),
+    }));
+    updateSectionDataCache(previous => Object.fromEntries(Object.entries(previous).map(([id, data]) => [
+      id,
+      targetIds.has(id) ? { ...data, properties: { ...data.properties, ...updates } } : data,
+    ])));
+    notebookEngine.setProperties(updates, 'user');
+    setPageProperties(prev => ({ ...prev, ...updates }));
+    useUIStore.getState().showToast(`Applied Research Space to ${targetPages.length} ${targetPages.length === 1 ? 'page' : 'pages'} in this section`, 'success');
+  }, [activePageId, activeNotebookSectionId, notebook, notebookEngine, updateSectionDataCache, workspace]);
 
   const handleRestorePropertiesBatch = useCallback(async (snapshot: NotebookPropertyBatchSnapshot) => {
     if (!workspace) throw new Error('No active workspace.');
@@ -2927,6 +2980,11 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
       return () => cancelAnimationFrame(raf);
     }
   }, [activePageId, currentSectionPages, handleActivatePage, layoutConfig.positions, sectionAppearanceReady, spreadMode, isHorizontalScroll, notebookEngine]);
+
+  // Track stylus contact so Windows press-and-hold never pops open a context
+  // menu while writing with a pen, pencil, marker, highlighter, shape, or eraser.
+  const lastPenPointerAtRef = useRef(0);
+  const lastPointerTypeRef = useRef<string>('');
 
   // Context Menu State
   const [contextMenu, setContextMenu] = useState<ContextMenuState>({
@@ -4020,6 +4078,14 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
 
   const handleContextMenu = (e: React.MouseEvent) => {
     e.preventDefault();
+    const nativePointerType = (e.nativeEvent as unknown as { pointerType?: string }).pointerType;
+    const activeMode = notebookEngine.tools.getState().mode;
+    const isDrawingMode = activeMode === 'draw' || activeMode === 'erase' || activeMode === 'shape' || activeMode === 'tape';
+    const recentPen = nativePointerType === 'pen'
+      || (lastPointerTypeRef.current === 'pen' && Date.now() - lastPenPointerAtRef.current < 2_500);
+    if (isDrawingMode && recentPen) {
+      return;
+    }
     const target = e.target as HTMLElement;
     const docBodyEditor = notebookEngine.texts.getTexts()
       .filter(object => object.metadata?.documentRole === 'body')
@@ -4338,9 +4404,10 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
       {!useCompactDocumentChrome && workspaceViewMode !== 'present' && notebookModeLevel === 2 && (
         <div
           style={{
+            left: 148,
             right: reservedPropertiesWidth + (needsWindowsCaptionClearance ? 156 : 12),
           }}
-          className="panvas-fullscreen-toolbar-host absolute left-3 right-3 top-3 z-40 flex min-w-0 items-start gap-3 overflow-visible pointer-events-none"
+          className="panvas-fullscreen-toolbar-host absolute top-3 z-40 flex min-w-0 items-start gap-3 overflow-visible pointer-events-none"
         >
           <div
             ref={fullscreenToolbarHostRef}
@@ -4459,6 +4526,8 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
         onDragEnter={handleDragOver}
         onContextMenu={workspaceViewMode === 'edit' ? handleContextMenu : event => event.preventDefault()}
         onPointerDown={e => {
+          lastPointerTypeRef.current = e.pointerType;
+          if (e.pointerType === 'pen') lastPenPointerAtRef.current = Date.now();
           const nextTouch = e.pointerType === 'touch';
           if (nextTouch !== isTouchDevice) setIsTouchDevice(nextTouch);
           if (containerRef.current && document.activeElement !== containerRef.current) {
@@ -4483,6 +4552,8 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
           window.dispatchEvent(new CustomEvent('panvas:dock-reveal'));
         }}
         onPointerMove={e => {
+          lastPointerTypeRef.current = e.pointerType;
+          if (e.pointerType === 'pen') lastPenPointerAtRef.current = Date.now();
           if (e.pointerType === 'touch' && !isTouchDevice) setIsTouchDevice(true);
           else if (e.pointerType !== 'touch' && isTouchDevice) setIsTouchDevice(false);
         }}
@@ -4644,6 +4715,7 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
           canConvertText={Boolean(getConversionText())}
           onApplyPropertiesToAll={handleApplyPropertiesToAll}
           onRestorePropertiesBatch={handleRestorePropertiesBatch}
+          onApplyNoteSpaceToSection={handleApplyNoteSpaceToSection}
           onZoom={handlePanelZoom}
         />
       )}

@@ -217,16 +217,54 @@ export function sanitizeHtml(rawHtml: string): string {
     pre.setAttribute('data-language', language);
   });
 
+  const isInternalPanvasSlice = Boolean(doc.querySelector('[data-pm-slice]'));
   doc.querySelectorAll<HTMLElement>('[style]').forEach(element => {
     for (const property of Array.from(element.style)) {
       const value = element.style.getPropertyValue(property);
       const tableDimension = ['TABLE', 'COL'].includes(element.tagName) && ['width', 'min-width'].includes(property);
       if ((!allowedStyles.has(property) && !tableDimension) || /url\s*\(|expression\s*\(/i.test(value)) {
         element.style.removeProperty(property);
+        continue;
+      }
+      if (!isInternalPanvasSlice) {
+        // Strip noisy webpage/Word/PDF formatting so external pastes inherit
+        // clean Panvas typography without oversized fonts, backgrounds, or fonts.
+        if (property === 'font-family') {
+          element.style.removeProperty(property);
+          continue;
+        }
+        if (property === 'background-color' && element.tagName !== 'MARK' && !element.hasAttribute('data-block-background')) {
+          element.style.removeProperty(property);
+          continue;
+        }
+        if (property === 'font-size') {
+          const px = Number.parseFloat(value);
+          if (!Number.isFinite(px) || px < 10 || px > 42 || !/px$/i.test(value.trim())) {
+            element.style.removeProperty(property);
+            continue;
+          }
+        }
       }
     }
     if (!element.style.length) element.removeAttribute('style');
   });
+
+  if (!isInternalPanvasSlice) {
+    // Collapse consecutive empty paragraphs/divs produced by browser/PDF copies.
+    let consecutiveEmpty = 0;
+    for (const child of Array.from(doc.body.children)) {
+      const tag = child.tagName;
+      const isEmptyBlock = (tag === 'P' || tag === 'DIV')
+        && !child.querySelector('img, table, pre, hr, [data-type="block-math"], [data-type="inline-math"]')
+        && (child.textContent ?? '').replace(/\u00a0/g, ' ').trim() === '';
+      if (isEmptyBlock) {
+        consecutiveEmpty += 1;
+        if (consecutiveEmpty > 1) child.remove();
+      } else {
+        consecutiveEmpty = 0;
+      }
+    }
+  }
 
   // Add each semantic mark independently, retaining the span's color/font attributes.
   doc.querySelectorAll<HTMLElement>('span, p, div, h1, h2, h3, h4, h5, h6, b, strong, i, em, u, s, del, a').forEach(element => {

@@ -12,7 +12,7 @@ export interface CircleGestureAnalysis {
  * zoom-invariant; aspect and closure ratios are scale-independent. */
 export function analyzeCircleGesture(points: StrokePoint[], screenScale = 1): CircleGestureAnalysis {
   const scale = Number.isFinite(screenScale) && screenScale > 0 ? screenScale : 1;
-  if (points.length < 12) {
+  if (points.length < 20) {
     return { isCircle: false, closureDistance: Infinity, width: 0, height: 0 };
   }
   if (scale !== 1) points = points.map(point => ({ ...point, x: point.x * scale, y: point.y * scale }));
@@ -44,15 +44,15 @@ export function analyzeCircleGesture(points: StrokePoint[], screenScale = 1): Ci
   const perimeterEstimate = Math.PI * (
     3 * (radiusX + radiusY) - Math.sqrt((3 * radiusX + radiusY) * (radiusX + 3 * radiusY))
   );
-  const closedEnough = closureDistance <= Math.max(14, minimumSpan * 0.28);
-  const plausibleLoopLength = pathLength >= perimeterEstimate * 0.68 && pathLength <= perimeterEstimate * 1.75;
+  const closedEnough = closureDistance <= Math.max(12, minimumSpan * 0.22);
+  const plausibleLoopLength = pathLength >= perimeterEstimate * 0.72 && pathLength <= perimeterEstimate * 1.65;
 
   return {
     isCircle: duration <= 2_500
-      && width >= 30
-      && height >= 24
-      && width / height <= 4
-      && height / width <= 4
+      && width >= 56
+      && height >= 48
+      && width / height <= 3.5
+      && height / width <= 3.5
       && closedEnough
       && plausibleLoopLength,
     closureDistance,

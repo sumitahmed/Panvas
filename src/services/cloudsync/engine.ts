@@ -18,6 +18,20 @@ export interface SyncPayloadSource {
   scanWorkspace?(workspaceId: string): Promise<ScannedSyncEntity[]>;
 }
 
+export interface DirectUploadSpec {
+  kind: SyncEntityKind;
+  entityId: string;
+  hash: string;
+  sizeBytes: number;
+  notebookId?: string;
+  canvasId?: string;
+  assetKind?: 'pdf' | 'image' | 'audio';
+  ownerId?: string;
+  fileName?: string;
+  mimeType?: string;
+  createdAt?: number;
+}
+
 export interface ScannedSyncEntity {
   entityType: SyncEntityKind;
   entityId: string;
@@ -25,7 +39,9 @@ export interface ScannedSyncEntity {
   parentId: string | null;
   bytes: Uint8Array | null;
   precomputedHash?: string;
+  bootstrapIdentityHash?: string | null;
   byteLength?: number;
+  directUploadSpec?: DirectUploadSpec;
   loadBytes?: () => Promise<Uint8Array | null>;
   tombstone: boolean;
   deletedAt: number | null;

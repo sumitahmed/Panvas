@@ -2158,6 +2158,13 @@ export class SelectionEngine {
       && this.textManager.getTexts().some(text => text.id === selected[0].id && text.metadata?.isStickyNote === true);
   }
 
+  /** Single floating text boxes render their own crisp DOM border & resize handles. */
+  private usesSingleTextDomControls(): boolean {
+    const selected = this.selectedElements;
+    return selected.length === 1 && selected[0].type === 'text'
+      && this.textManager.getTexts().some(text => text.id === selected[0].id);
+  }
+
   setSelectionControlsVisible(visible: boolean): void {
     this.selectionControlsVisible = visible;
     this.drawingEngine.redraw();
@@ -2167,9 +2174,10 @@ export class SelectionEngine {
     if (!this.selectionControlsVisible) return;
     if (this.selectedElements.length === 0) return;
 
-    // A single sticky retains logical selection, clipboard and history ownership.
-    // Its DOM surface owns visible handles; mixed selections use this painter.
-    if (this.usesStickyDomControls()) return;
+    // A single floating text box or sticky note retains logical selection,
+    // clipboard and history ownership while its DOM surface owns the single
+    // crisp border and resize handles. Multi-selections keep canvas painting.
+    if (this.usesSingleTextDomControls()) return;
 
     ctx.save();
     this.viewport?.applyTransform?.(ctx);

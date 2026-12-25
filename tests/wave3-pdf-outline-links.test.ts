@@ -267,7 +267,7 @@ test('PdfLinkLayer renders safe interactive/non-interactive overlays and PdfWork
   assert.match(workspaceSrc, /pointerEvents: workspaceViewMode !== 'edit' \? 'none' : undefined/);
   assert.match(pageRendererSrc, /page\.getAnnotations/);
   assert.match(pageRendererSrc, /canvas\.width = 0;\s*\n\s*canvas\.height = 0;/);
-  assert.match(pageRendererSrc, /loadedPage\?\.cleanup\?\.\(\)/);
+  assert.match(pageRendererSrc, /abortController\.abort\(\)/);
   assert.match(sidebarSrc, /No outline in this PDF\./);
   assert.match(sidebarSrc, /panvas-pdf-outline-btn--active/);
   assert.equal((sidebarSrc.match(/setTab\('Outline'\)/g) ?? []).length, 1);

@@ -35,6 +35,7 @@ import { useMobileVisualViewport } from '@/hooks/useMobileVisualViewport';
 import { useHasTouchInput } from '@/hooks/useHasTouchInput';
 import { PanvasAiHost } from '@/ai/PanvasAiHost';
 import { StudyReminderWatcher } from './StudyReminderWatcher';
+import { FocusTimerControl } from './FocusTimerControl';
 
 const isElectronShell = typeof window !== 'undefined' && Boolean(window.panvas);
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPod|iPad/i.test(navigator.userAgent || navigator.platform);
@@ -358,6 +359,19 @@ export function AppShell({ children }: AppShellProps) {
       <div className={hideAppChrome || compactTouchViewport ? 'hidden' : 'max-[599px]:hidden'}>
         <StatusBar />
       </div>
+
+      {/* Keep Focus Timer / Watch accessible in Fullscreen mode at top-left,
+          strictly clear of the top-right page-counter & exit controls and the
+          centered floating toolbar. The 1s tick stays isolated inside FocusTimerControl. */}
+      {hideAppChrome && workspaceViewMode !== 'present' && (
+        <div
+          data-testid="fullscreen-focus-timer"
+          style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+          className="panvas-workspace-controls panvas-floating-surface panvas-layer-sheet fixed left-[max(0.75rem,env(safe-area-inset-left))] top-[max(0.75rem,env(safe-area-inset-top))] z-[65] flex items-center rounded-full px-1 py-0.5 shadow-sm"
+        >
+          <FocusTimerControl popoverPlacement="bottom-start" />
+        </div>
+      )}
 
       {/* Fallback Exit Fullscreen icon pill when the active route does not own a top-right pill
           (e.g., Presentation mode, Promoted Split Word/Slides, Library F11, compact touch focus). */}

@@ -129,6 +129,7 @@ export const syncV2LocalAdapter: SyncV2LocalAdapter = {
           }
           for (const download of assets) {
             assertCurrent();
+            if ((download as { alreadyWrittenToDisk?: boolean }).alreadyWrittenToDisk) continue;
             await syncV2LocalAdapter.applyRecord({ workspaceId, ...download, allowStaleOwnershipRepair });
           }
         } else {

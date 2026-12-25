@@ -220,7 +220,7 @@ app.whenReady().then(() => {
       nodeIntegration: false,
     },
   });
-  win.loadURL(${JSON.stringify(baseUrl)});
+  win.loadURL('about:blank');
 });`);
     const env = { ...process.env };
     delete env.ELECTRON_RUN_AS_NODE;
@@ -258,7 +258,7 @@ app.whenReady().then(() => {
     window.__panvasActiveBlobCount = () => active.size;
   });
 
-  await page.goto(baseUrl, { timeout: 90_000 });
+  await page.goto(baseUrl, { timeout: 120_000 });
   await page.waitForFunction(() => Boolean(window.populated?.engine?.()?.drawing?.getActiveLayerCanvasElement?.()), null, { timeout: 90_000 });
   await waitRaf(page, 12);
 

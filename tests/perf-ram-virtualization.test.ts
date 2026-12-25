@@ -358,7 +358,7 @@ test('mobile DPR cap, low-RAM adaptive budgets, ImageAssetCache <= 32 MiB, and C
   });
   try {
     const desktopTouchCache = new ImageAssetCache();
-    assert.equal(desktopTouchCache.getStats().budgetBytes, 96 * 1024 * 1024);
+    assert.equal(desktopTouchCache.getStats().budgetBytes, 64 * 1024 * 1024);
   } finally {
     if (prevNavForDesktop) Object.defineProperty(globalThis, 'navigator', prevNavForDesktop);
     else delete (globalThis as any).navigator;

@@ -1,5 +1,6 @@
 import type { RecordPointer, SafeCloudDiagnostic, SyncEntityKind } from '../types.ts';
-import type { ScannedSyncEntity } from '../engine.ts';
+import type { DirectUploadSpec, ScannedSyncEntity } from '../engine.ts';
+import type { AssetEnvelopeMetadata } from '../assetEnvelope.ts';
 import type { SyncTimeSlicer } from '../drawingActivity.ts';
 
 export interface SyncV2Profile {
@@ -136,6 +137,10 @@ export interface SyncV2Provider {
   writeManifest(workspaceId: string, manifest: SyncV2Manifest, ifMatch: string | null): Promise<{ etag: string }>;
   getObject(hash: string): Promise<Uint8Array>;
   putObjectIfAbsent(hash: string, bytes: Uint8Array, options?: { skipExistenceCheck?: boolean }): Promise<'uploaded' | 'present'>;
+  /** Desktop off-thread upload: reads canonical bytes in Main/worker and uploads directly without crossing Renderer IPC. */
+  putLocalObjectIfAbsent?(workspaceId: string, spec: DirectUploadSpec, options?: { skipExistenceCheck?: boolean }): Promise<'uploaded' | 'present'>;
+  /** Desktop off-thread asset download: verifies SHA-256, decodes envelope, and writes atomically in Main. */
+  downloadAssetToDisk?(hash: string): Promise<{ metadata: AssetEnvelopeMetadata; byteLength: number }>;
   getObjectMetadata(hash: string): Promise<{ size: number } | null>;
   /** Fresh, positive object proofs for the hashes in this cycle, never a durable absence cache. */
   getObjectMetadataBatch?(hashes: readonly string[]): Promise<Array<{ hash: string; size: number }>>;
@@ -170,5 +175,5 @@ export interface SyncV2LocalSource {
 
 export interface SyncV2LocalAdapter {
   applyRecord(input: { workspaceId: string; record: SyncV2Record; bytes: Uint8Array | null; allowStaleOwnershipRepair?: boolean }): Promise<void>;
-  applyWorkspace?(input: { workspaceId: string; expected: ScannedSyncEntity[]; expectedHashes?: ReadonlyMap<string, string | null>; downloads: Array<{ record: SyncV2Record; bytes: Uint8Array | null }>; allowStaleOwnershipRepair?: boolean; assertCurrent?: () => void; slicer?: SyncTimeSlicer }): Promise<{ skipped?: Array<{ kind: SyncEntityKind; id: string }> } | void>;
+  applyWorkspace?(input: { workspaceId: string; expected: ScannedSyncEntity[]; expectedHashes?: ReadonlyMap<string, string | null>; downloads: Array<{ record: SyncV2Record; bytes: Uint8Array | null; alreadyWrittenToDisk?: boolean }>; allowStaleOwnershipRepair?: boolean; assertCurrent?: () => void; slicer?: SyncTimeSlicer }): Promise<{ skipped?: Array<{ kind: SyncEntityKind; id: string }> } | void>;
 }

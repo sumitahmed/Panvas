@@ -648,6 +648,42 @@
 }
 
 /* TipTap Editor Styles */
+/* Suppress Chromium's default orange/gold contenteditable focus ring on TipTap. */
+.panvas-document-text .ProseMirror,
+.panvas-document-text .tiptap,
+.panvas-document-text .ProseMirror:focus,
+.panvas-document-text .tiptap:focus {
+  outline: none !important;
+  box-shadow: none;
+}
+
+/* Clean, compact GoodNotes/OneNote-style floating text rhythm (user-adjustable via CSS vars). */
+.panvas-floating-text,
+.panvas-floating-text .ProseMirror {
+  font-size: 14px;
+  line-height: var(--panvas-text-line-height, 1.3);
+}
+
+.panvas-floating-text p,
+.panvas-floating-text li {
+  margin-top: 0;
+  margin-bottom: var(--panvas-text-para-gap, 0.25em);
+  line-height: var(--panvas-text-line-height, 1.3);
+}
+
+.panvas-floating-text p:last-child,
+.panvas-floating-text ul:last-child,
+.panvas-floating-text ol:last-child {
+  margin-bottom: 0;
+}
+
+.panvas-floating-text ul,
+.panvas-floating-text ol {
+  margin-top: 0.15em;
+  margin-bottom: var(--panvas-text-para-gap, 0.25em);
+  padding-left: 1.35em;
+}
+
 /* Generated H2T uses the same measured line box in its live and static views.
    Ordinary manually-created text retains the existing prose typography. */
 .panvas-h2t-text,

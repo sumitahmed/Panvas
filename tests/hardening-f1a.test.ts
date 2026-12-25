@@ -47,7 +47,7 @@ test('active destructive paths use the shared async confirmation dialog', async 
   assert.match(sources[0], /Empty Trash permanently\?/);
   assert.match(sources[1], /Move workspace sync\?/);
   assert.match(sources[2], /Delete this item permanently\?/);
-  assert.match(sources[3], /Apply changes to every page\?/);
+  assert.match(sources[3], /Apply to all pages in this section\?/);
 });
 
 test('ConfirmDialog exposes an accessible cancel/confirm surface and does not run actions while rendering', () => {

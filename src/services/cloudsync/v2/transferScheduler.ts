@@ -19,11 +19,11 @@ export function transferPolicyForMode(manual: boolean | undefined): AdaptiveTran
     };
   }
   if (manual === false) {
-    // Background auto-sync uses bounded concurrency while remaining immediately
-    // preemptible via the time slicer whenever drawing or navigation begins.
+    // Background auto-sync uses bounded concurrency (1 large asset in flight at
+    // a time) so memory stays flat while uploading/downloading in the background.
     return {
       smallConcurrency: 4,
-      largeConcurrency: 2,
+      largeConcurrency: 1,
       minSmallConcurrency: 1,
       minLargeConcurrency: 1,
     };

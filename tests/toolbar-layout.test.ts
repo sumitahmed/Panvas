@@ -283,7 +283,8 @@ test('fullscreen desktop host exposes all writing tools from available host widt
   const renderer = await readFile(new URL('../src/components/notebook/NotebookRenderer.tsx', import.meta.url), 'utf8');
   const layout = resolveFullscreenToolbarLayout(900);
   assert.deepEqual(layout.visible, [...LOCKED_DIRECT_GROUPS]);
-  assert.match(renderer, /left-3 right-3 top-3[^\"]*min-w-0/);
+  assert.match(renderer, /panvas-fullscreen-toolbar-host absolute top-3[^\"]*min-w-0/);
+  assert.match(renderer, /left:\s*148/);
   assert.match(renderer, /availableWidth=\{fullscreenToolbarHostWidth/);
   assert.doesNotMatch(renderer, /aria-label="Fullscreen notebook tools"[^>]+left-1\/2/);
 });
@@ -293,7 +294,7 @@ test('fullscreen measurement host is flex-1 within full header while the painted
     readFile(new URL('../src/components/notebook/NotebookRenderer.tsx', import.meta.url), 'utf8'),
     readFile(new URL('../src/components/notebook/NotebookFloatingToolbar.tsx', import.meta.url), 'utf8'),
   ]);
-  assert.match(renderer, /panvas-fullscreen-toolbar-host[^\"]*left-3 right-3[^\"]*items-start/);
+  assert.match(renderer, /panvas-fullscreen-toolbar-host[^\"]*top-3[^\"]*items-start/);
   assert.match(renderer, /ref=\{fullscreenToolbarHostRef\}[\s\S]*min-w-0 flex-1 flex justify-center/);
   assert.doesNotMatch(renderer, /panvas-layer-toolbar panvas-floating-surface absolute left-3 right-3/);
   assert.match(toolbar, /fullscreenToolOnly \? 'w-auto max-w-full' : 'w-full'/);

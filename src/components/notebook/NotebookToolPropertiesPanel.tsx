@@ -31,6 +31,7 @@ import {
 } from '@/stores/uiStore';
 import { PanelResizeHandle } from '@/components/ui/PanelResizeHandle';
 import type { NotebookPropertyBatchSnapshot } from '@/types/notebook';
+import { getExactSectionNotebookPages } from '@/lib/sectionScope';
 import { WorkspaceViewInspector } from '@/components/workspace/WorkspaceViewControls';
 import { NoteSpaceControl } from './NoteSpaceControl';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
@@ -47,6 +48,7 @@ interface NotebookToolPropertiesPanelProps {
   canConvertText?: boolean;
   onApplyPropertiesToAll: (updates: Partial<PageProperties>) => Promise<NotebookPropertyBatchSnapshot>;
   onRestorePropertiesBatch: (snapshot: NotebookPropertyBatchSnapshot) => Promise<void>;
+  onApplyNoteSpaceToSection?: (noteSpace: { top: number; right: number; bottom: number; left: number }) => Promise<void> | void;
   /**
    * Optional: called when zoom buttons are clicked with a zoom factor (e.g. 0.9 or 1.1).
    * The caller anchors the zoom around the notebook viewport's own center
@@ -84,11 +86,14 @@ export const NotebookToolPropertiesPanel: React.FC<NotebookToolPropertiesPanelPr
   canConvertText,
   onApplyPropertiesToAll,
   onRestorePropertiesBatch,
+  onApplyNoteSpaceToSection,
   onZoom,
 }) => {
-  const { activeWorkspaceId, activeNotebookId, notebookPages } = useWorkspaceStore(useShallow(state => ({
+  const { activeWorkspaceId, activeNotebookId, activeNotebookSectionId, activePageId, notebookPages } = useWorkspaceStore(useShallow(state => ({
     activeWorkspaceId: state.activeWorkspaceId,
     activeNotebookId: state.activeNotebookId,
+    activeNotebookSectionId: state.activeNotebookSectionId,
+    activePageId: state.activePageId,
     notebookPages: state.notebookPages,
   })));
   const { showToast, togglePropertiesPanel, inspectorWidth, setInspectorWidth } = useUIStore(useShallow(state => ({
@@ -150,16 +155,19 @@ export const NotebookToolPropertiesPanel: React.FC<NotebookToolPropertiesPanelPr
     finally { setIsApplying(false); }
   };
 
-  // Batch apply properties to all pages in current notebook
+  // Batch apply properties strictly to pages in the current section/sub-section ONLY.
   const executeBatchApply = (updates: Partial<PageProperties>) => {
     if (!activeWorkspaceId || !activeNotebookId) { showToast('No active notebook selected', 'error'); return; }
-    const count = notebookPages.filter(p => p.notebookId === activeNotebookId && p.type !== 'pdf' && !p.deletedAt).length;
-    if (!count) { showToast('No eligible pages in this notebook', 'info'); return; }
+    const activePage = activePageId ? notebookPages.find(p => p.id === activePageId && !p.deletedAt) : undefined;
+    const targetSectionId = activePage?.sectionId ?? activeNotebookSectionId ?? null;
+    if (!targetSectionId) { showToast('No active section selected', 'error'); return; }
+    const count = getExactSectionNotebookPages(notebookPages, targetSectionId).length;
+    if (!count) { showToast('No eligible pages in this section', 'info'); return; }
     return withApplying(async () => {
-      showToast(`Applying changes to ${count} pages...`, 'info');
+      showToast(`Applying changes to ${count} pages in this section...`, 'info');
       setLastBatch(await onApplyPropertiesToAll(updates));
-      showToast(`Updated all ${count} pages!`, 'success');
-    }, 'Failed to apply to all pages');
+      showToast(`Updated ${count} ${count === 1 ? 'page' : 'pages'} in this section`, 'success');
+    }, 'Failed to apply to pages in this section');
   };
 
   return (
@@ -213,11 +221,11 @@ export const NotebookToolPropertiesPanel: React.FC<NotebookToolPropertiesPanelPr
 
           {/* Scope Control Toggle */}
           <div className="panvas-pp-scope">
-            <span className="font-medium text-panvas-text-primary text-[11px] ml-1">Apply to all pages</span>
+            <span className="font-medium text-panvas-text-primary text-[11px] ml-1">Apply to all pages in this section</span>
             <button
               type="button"
               role="switch"
-              aria-label="Apply to all pages"
+              aria-label="Apply to all pages in this section"
               aria-checked={applyToAllPages}
               onClick={() => {
                 if (applyToAllPages) {
@@ -413,7 +421,7 @@ export const NotebookToolPropertiesPanel: React.FC<NotebookToolPropertiesPanelPr
               {marginsOptions.map(m => <option key={m} value={m}>{m}</option>)}
             </select>
           </div>
-          <NoteSpaceControl properties={properties} onChange={onUpdateProperties} />
+          <NoteSpaceControl properties={properties} onChange={onUpdateProperties} onApplyToSection={onApplyNoteSpaceToSection} />
         </div>
       </aside>
 
@@ -450,9 +458,9 @@ export const NotebookToolPropertiesPanel: React.FC<NotebookToolPropertiesPanelPr
 
       <ConfirmDialog
         open={isScopeConfirmationOpen}
-        title="Apply changes to every page?"
-        description="Applies paper color, template, line color, orientation, page size, and margins to all notebook pages (Research space unaffected)."
-        confirmLabel="Apply to all pages"
+        title="Apply to all pages in this section?"
+        description="Applies paper color, template, line color, orientation, page size, and margins only to pages directly inside this section (sub-sections, other sections, and Research space unaffected)."
+        confirmLabel="Apply to this section"
         onCancel={() => setIsScopeConfirmationOpen(false)}
         onConfirm={async () => {
           setIsScopeConfirmationOpen(false);

@@ -198,7 +198,7 @@ export const StaticTextPreview: React.FC<{
         ref={textRef}
         data-panvas-dark-paper={paperIsDark ? 'true' : undefined}
         dangerouslySetInnerHTML={{ __html: html }}
-        className={`panvas-document-text tiptap ProseMirror outline-none ${handwritingText ? 'panvas-h2t-text' : oneNoteText ? 'prose prose-neutral max-w-none panvas-onenote-text' : `prose prose-neutral max-w-none prose-sm ${isSticky ? 'p-0' : 'p-1'}`}`}
+        className={`panvas-document-text tiptap ProseMirror outline-none ${handwritingText ? 'panvas-h2t-text' : oneNoteText ? 'prose prose-neutral max-w-none panvas-onenote-text' : `panvas-floating-text max-w-none ${isSticky ? 'p-0' : 'px-1.5 py-1'}`}`}
         style={{ wordBreak: 'break-word', whiteSpace: 'pre-wrap', overflowWrap: 'break-word', ...(isSticky ? { height: '100%', overflow: 'hidden', padding: stickyShape === 'star' ? '34% 24% 20%' : ['circle', 'oval'].includes(stickyShape) ? '20% 18%' : '14px 16px' } : {}) }}
       />
     </div>

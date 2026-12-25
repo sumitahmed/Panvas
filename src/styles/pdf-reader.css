@@ -140,6 +140,13 @@
   pointer-events: none !important;
 }
 
+.panvas-pdf-workspace:not([data-text-selectable='true']) .panvas-pdf-text-layer,
+.panvas-pdf-workspace:not([data-text-selectable='true']) .panvas-pdf-text-layer span {
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
 .panvas-pdf-workspace[data-text-selectable='true'] .panvas-pdf-text-layer,
 .panvas-pdf-workspace[data-text-selectable='true'] .panvas-pdf-text-layer span {
   user-select: text;
@@ -300,6 +307,8 @@
   display: block;
   width: 100%;
   height: 100%;
+  transform: translateZ(0);
+  contain: strict;
   transition: opacity 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 

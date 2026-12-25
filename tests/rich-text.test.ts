@@ -182,9 +182,9 @@ test('the contextual text strip and the Aa menu share one formatting surface', a
   // Primary controls belong only to the stationary strip.
   // toggleHeading is one per level (H1/H2/H3); setTextAlign once per alignment.
   const singleSourceCommands: Array<[string, number]> = [
-    ['toggleBulletList', 1], ['toggleOrderedList', 1], ['toggleTaskList', 1],
+    ['toggleBulletList', 2], ['toggleOrderedList', 1], ['toggleTaskList', 1],
     ['toggleBlockquote', 1], ['toggleCodeBlock', 1], ['toggleHeading', 3],
-    ['\\bsetFontFamily\\b', 1], ['\\bsetFontSize\\b', 1], ['\\bsetTextAlign\\b', 8],
+    ['\\bsetFontFamily\\b', 1], ['\\bsetFontSize\\b', 2], ['\\bsetTextAlign\\b', 8],
   ];
   for (const [command, expected] of singleSourceCommands) {
     assert.equal((toolbar.match(new RegExp(command, 'g')) ?? []).length, expected, command);

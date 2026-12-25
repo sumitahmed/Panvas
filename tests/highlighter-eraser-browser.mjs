@@ -17,7 +17,7 @@ const server = await createServer({
   mode: 'web',
   cacheDir: path.join(outDir, 'vite-cache'),
   optimizeDeps: { entries: ['tests/fixtures/navigation-probe.html'] },
-  server: { port: 0, open: false },
+  server: { port: 0, open: false, hmr: false, watch: null },
 });
 
 let browser;
@@ -35,7 +35,7 @@ app.whenReady().then(() => {
     height: ${height},
     webPreferences: { offscreen: true, backgroundThrottling: false, contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
-  win.loadURL(${JSON.stringify(url)});
+  win.loadURL('about:blank');
 });`);
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;

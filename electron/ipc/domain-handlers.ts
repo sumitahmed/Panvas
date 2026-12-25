@@ -471,10 +471,23 @@ async function permanentlyDeleteWorkspaceEntity(workspaceId: string, id: string,
 }
 
 export function registerDomainHandlers() {
+  registerHandler('clipboard:readText', () => {
+    const text = clipboard.readText();
+    if (typeof text !== 'string' || !text.length) return '';
+    return Buffer.byteLength(text, 'utf8') > MAX_JSON_PAYLOAD_BYTES ? text.slice(0, 262_144) : text;
+  });
   registerHandler('clipboard:writeText', (_event, text: unknown) => {
     if (typeof text !== 'string' || Buffer.byteLength(text, 'utf8') > MAX_JSON_PAYLOAD_BYTES) throw new Error('Invalid clipboard text.');
     clipboard.writeText(text);
-    if (clipboard.readText().replace(/\r\n/g, '\n') !== text.replace(/\r\n/g, '\n')) throw new Error('Clipboard is unavailable.');
+    return true;
+  });
+  registerHandler('clipboard:readImage', () => {
+    const img = clipboard.readImage();
+    if (!img || img.isEmpty()) return null;
+    const png = img.toPNG();
+    if (!png.byteLength || png.byteLength > MAX_CLIPBOARD_IMAGE_BYTES) return null;
+    const ab = png.buffer.slice(png.byteOffset, png.byteOffset + png.byteLength);
+    return { mimeType: 'image/png', data: ab };
   });
   registerHandler('clipboard:writeImage', (_event, payload: ArrayBuffer | Uint8Array) => {
     const buffer = extractPngBuffer(payload);
@@ -1318,6 +1331,8 @@ export function registerDomainHandlers() {
       // dark makes the native minimize/maximize/close glyphs disappear
       // against the title-bar surface.
       const symbolColor = theme === 'dark' ? '#f6f3ed' : '#2f2921';
+      const backgroundColor = theme === 'dark' ? '#191c1d' : theme === 'ink' ? '#d8d5c8' : '#fbfaf7';
+      win.setBackgroundColor(backgroundColor);
       win.setTitleBarOverlay({
         color: '#00000000',
         symbolColor

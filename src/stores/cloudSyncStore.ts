@@ -532,14 +532,19 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
     const isElectron = typeof window !== 'undefined' && Boolean(window.panvas);
     const canBackgroundSync = isElectron || hasBrowserGoogleToken();
     if (state.autoSync && canBackgroundSync) {
-      void get().triggerSync(undefined, { manual: false });
+      const startupRemaining = remainingStartupSyncDelayMs();
+      if (startupRemaining > 0) {
+        scheduleAutoCloudSyncAfter(startupRemaining);
+      } else {
+        void get().triggerSync(undefined, { manual: false });
+      }
     }
   },
 
   initialize: async () => {
     if (initialized) return; initialized = true;
     const assertCurrent = syncAuthority.capture();
-    void preloadGis();
+    if (!(typeof window !== 'undefined' && window.panvas)) void preloadGis();
     try {
       const info = await googleDriveProvider.getAccountInfo();
       if (!info) return;
@@ -570,7 +575,9 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
         }));
         await get().loadReviewChanges();
         void get().loadRollbackSnapshots();
-        if (isOnline() && get().autoSync && tokenReady) void get().triggerSync(undefined, { manual: false });
+        if (isOnline() && get().autoSync && tokenReady) {
+          scheduleAutoCloudSyncAfter(Math.max(1_000, remainingStartupSyncDelayMs()));
+        }
         return;
       }
       let bindings = reconcileWorkspaceBindings(info.accountIdentifier, localIds, undefined, Date.now(), info.email ? [info.email] : []);
@@ -602,7 +609,9 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
       } else {
         set({ needsBrowserReauth: false });
       }
-      if (isOnline() && get().autoSync && canBackgroundSync) void get().triggerSync(undefined, { manual: false });
+      if (isOnline() && get().autoSync && canBackgroundSync) {
+        scheduleAutoCloudSyncAfter(Math.max(1_000, remainingStartupSyncDelayMs()));
+      }
     } catch (error) { initialized = false; const shown = presentCloudError(error, 'initialize'); logCloudDiagnostic(shown.diagnostic); }
   },
 
@@ -985,9 +994,11 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
     }
 
     if (CLOUD_SYNC_V2_ENABLED) {
+      const hasOffThreadWorker = Boolean(typeof window !== 'undefined' && window.panvas?.cloudsync?.worker?.scanWorkspace);
+      const preemptBackgroundOnInteraction = !isManualSync && !hasOffThreadWorker;
       const idleStatusFor = (state: CloudSyncState): CloudSyncStatus =>
         !isOnline() ? 'offline' : (state.lastSyncedByProvider.googledrive ? 'synced' : 'connected');
-      if (!isManualSync && isUserInteracting()) {
+      if (preemptBackgroundOnInteraction && isUserInteracting()) {
         if (get().autoSync) scheduleAutoCloudSync();
         return;
       }
@@ -1042,7 +1053,7 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
       let activeV2DriveProvider: GoogleDriveSyncProvider | null = null;
       const handleTransferActivity = (event: DriveTransferActivity) => {
         armWatchdog(event.op, event.detail ?? event.op);
-        if (!isManualSync && isUserInteracting()) return;
+        if (preemptBackgroundOnInteraction && isUserInteracting()) return;
         if (event.op === 'putObject-chunk' && event.detail && typeof event.bytesDone === 'number' && typeof event.bytesTotal === 'number' && event.bytesTotal > 0) {
           commitProgressIfChanged(set, {
             stage: 'uploading',
@@ -1058,7 +1069,7 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
       };
       const unsubIpcActivity = typeof window !== 'undefined' ? window.panvas?.cloudsync?.onTransferActivity?.(handleTransferActivity) : undefined;
       const unsubIpcRateLimit = typeof window !== 'undefined' ? window.panvas?.cloudsync?.onRateLimit?.(handleRateLimit) : undefined;
-      const unsubInteraction = !isManualSync ? subscribeUserInteraction(interacting => {
+      const unsubInteraction = preemptBackgroundOnInteraction ? subscribeUserInteraction(interacting => {
         if (!interacting) return;
         v2SyncRunner.cancelPending({ preserveManual: true });
         if (!runAbort.signal.aborted) runAbort.abort(new BackgroundSyncPreemptedError());
@@ -1072,7 +1083,7 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
         if (!v2SyncRunner.hasPendingManual && get().autoSync) scheduleAutoCloudSync();
       }) : null;
       try {
-      if (!isManualSync && isUserInteracting()) {
+      if (preemptBackgroundOnInteraction && isUserInteracting()) {
         if (get().autoSync) scheduleAutoCloudSync();
         return;
       }
@@ -1104,13 +1115,13 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
       await migrateFromDexieToFs();
       assertCurrent();
       armWatchdog('local-prepare', 'localWorkspaceIds');
-      if (!isManualSync && (isUserInteracting() || runAbort.signal.aborted)) throw new BackgroundSyncPreemptedError();
+      if (preemptBackgroundOnInteraction && (isUserInteracting() || runAbort.signal.aborted)) throw new BackgroundSyncPreemptedError();
       // V2 has its own profile, but existing V1 account ownership is still
       // authoritative. Never silently migrate an already-bound workspace.
       const ownedIds = await localWorkspaceIds();
       assertCurrent();
       armWatchdog('local-prepare', 'account-check');
-      if (!isManualSync && (isUserInteracting() || runAbort.signal.aborted)) throw new BackgroundSyncPreemptedError();
+      if (preemptBackgroundOnInteraction && (isUserInteracting() || runAbort.signal.aborted)) throw new BackgroundSyncPreemptedError();
       const priorBindings = loadWorkspaceBindings();
       const foreignIds = ownedIds.filter(id => {
         const rows = priorBindings.filter(binding => binding.workspaceId === id);
@@ -1158,9 +1169,9 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
         },
         priorityWorkspaceId,
         concurrencyController,
-        preemptOnInteraction: !isManualSync,
+        preemptOnInteraction: preemptBackgroundOnInteraction,
         signal: runAbort.signal,
-        onInteractionPauseChange: !isManualSync ? paused => {
+        onInteractionPauseChange: preemptBackgroundOnInteraction ? paused => {
           try { assertCurrent(); } catch { return; }
           if (paused || isUserInteracting()) {
             set(state => ({
@@ -1194,7 +1205,7 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
             onProgress: message => {
               assertCurrent();
               armWatchdog('legacy-migration', 'legacy-migration');
-              if (!isManualSync && isUserInteracting()) return;
+              if (preemptBackgroundOnInteraction && isUserInteracting()) return;
               commitProgressIfChanged(set, { stage: 'preparing', completed: 0, total: 1, message });
             },
           });
@@ -1208,7 +1219,7 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
         onProgress: (message, details) => {
           assertCurrent();
           armWatchdog('sync-progress', message.startsWith('Uploading') ? 'uploading' : message.startsWith('Downloading') ? 'downloading' : message.startsWith('Finalizing') ? 'finalizing' : 'sync-step');
-          if (!isManualSync && isUserInteracting()) return;
+          if (preemptBackgroundOnInteraction && isUserInteracting()) return;
           const stage = message.startsWith('Uploading')
             ? 'uploading'
             : message.startsWith('Downloading')
@@ -1232,7 +1243,7 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
       });
       const localIds = await localWorkspaceIds();
       assertCurrent();
-      const rerunPending = v2SyncRunner.hasPending && (v2SyncRunner.hasPendingManual || isManualSync || !isUserInteracting());
+      const rerunPending = v2SyncRunner.hasPending && (v2SyncRunner.hasPendingManual || isManualSync || hasOffThreadWorker || !isUserInteracting());
       if (v2SyncRunner.hasPending && !rerunPending) {
         v2SyncRunner.cancelPending({ preserveManual: true });
         if (get().autoSync) scheduleAutoCloudSync();
@@ -1316,6 +1327,9 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
         migrationWorkspaceIds: [],
       }));
       if (v2.downloaded > 0) {
+        if (hasOffThreadWorker && !isManualSync) {
+          await waitUntilUserIdle(runAbort.signal).catch(() => {});
+        }
         await refreshWorkspaceProjectionAfterSync();
       }
       } catch (error) {
@@ -1345,7 +1359,7 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
           return;
         }
         const shown = presentCloudError(error, 'sync-v2');
-        const rerunPending = v2SyncRunner.hasPending && (v2SyncRunner.hasPendingManual || isManualSync || !isUserInteracting());
+        const rerunPending = v2SyncRunner.hasPending && (v2SyncRunner.hasPendingManual || isManualSync || hasOffThreadWorker || !isUserInteracting());
         if (v2SyncRunner.hasPending && !rerunPending) {
           v2SyncRunner.cancelPending({ preserveManual: true });
           if (get().autoSync) scheduleAutoCloudSync();
@@ -1725,13 +1739,19 @@ useAuthStore.subscribe((state, previous) => {
   const isElectron = typeof window !== 'undefined' && Boolean(window.panvas);
   const canBackgroundSync = isElectron || hasBrowserGoogleToken();
   if (connection && useCloudSyncStore.getState().autoSync && isOnline() && canBackgroundSync) {
-    scheduleAutoCloudSyncAfter(1_000);
+    scheduleAutoCloudSyncAfter(Math.max(1_000, remainingStartupSyncDelayMs()));
   }
 });
 
+export const AUTO_CLOUD_SYNC_STARTUP_DELAY_MS = 18_000;
 export const AUTO_CLOUD_SYNC_DELAY_MS = 8_000;
 export const AUTO_CLOUD_SYNC_DRAWING_RETRY_MS = 1_000;
 export const AUTO_CLOUD_SYNC_DRAWING_IDLE_MS = 3_000;
+
+const startupSyncEarliestAt = Date.now() + AUTO_CLOUD_SYNC_STARTUP_DELAY_MS;
+function remainingStartupSyncDelayMs(): number {
+  return Math.max(0, startupSyncEarliestAt - Date.now());
+}
 
 function scheduleAutoCloudSyncAfter(delayMs: number): void {
   if (autoSyncTimer) clearTimeout(autoSyncTimer);
@@ -1779,6 +1799,11 @@ function triggerIdleBackgroundSyncIfReady(): void {
     return;
   }
   if (isDrawingRecentlyActive(AUTO_CLOUD_SYNC_DRAWING_IDLE_MS) || isUserInteracting()) return;
+  const startupRemaining = remainingStartupSyncDelayMs();
+  if (startupRemaining > 0) {
+    scheduleAutoCloudSyncAfter(startupRemaining);
+    return;
+  }
   void state.triggerSync(undefined, { manual: false });
 }
 
@@ -1786,7 +1811,7 @@ function setNeedsBrowserReauth(): void {
   const state = useCloudSyncStore.getState();
   if (!state.needsBrowserReauth && state.connectionByProvider.googledrive) {
     useCloudSyncStore.setState({ needsBrowserReauth: true });
-    void preloadGis();
+    if (!(typeof window !== 'undefined' && window.panvas)) void preloadGis();
   }
 }
 

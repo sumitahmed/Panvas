@@ -156,10 +156,10 @@ test('SinglePendingRunner skips redundant background rerun with unchanged dirty 
   assert.equal(runs, 3);
 });
 
-test('transferPolicyForMode raises background concurrency to 4 small / 2 large', () => {
+test('transferPolicyForMode keeps background concurrency bounded at 4 small / 1 large', () => {
   const bg = transferPolicyForMode(false);
   assert.equal(bg.smallConcurrency, 4);
-  assert.equal(bg.largeConcurrency, 2);
+  assert.equal(bg.largeConcurrency, 1);
   assert.equal(bg.minSmallConcurrency, 1);
   assert.equal(bg.minLargeConcurrency, 1);
 });

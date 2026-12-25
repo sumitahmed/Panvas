@@ -15,7 +15,14 @@ export const INK_SELECTION_SWATCHES = [
   '#7c3aed',
 ] as const;
 
-export const INK_THICKNESS_PRESETS = [1.5, 3, 5, 8] as const;
+import {
+  UNIFIED_STROKE_SIZE_MAX,
+  UNIFIED_STROKE_SIZE_MIN,
+  UNIFIED_STROKE_SIZE_PRESETS,
+  UNIFIED_STROKE_SIZE_STEP,
+} from './strokeSizePresets';
+
+export const INK_THICKNESS_PRESETS = UNIFIED_STROKE_SIZE_PRESETS;
 
 interface ToolbarPosition {
   left: number;
@@ -26,6 +33,7 @@ interface ToolbarPosition {
 export function FloatingInkSelectionToolbar({ engine }: { engine: NotebookEngine }) {
   const [summary, setSummary] = useState(() => engine.selection.getSelectedStrokeStyleSummary());
   const [position, setPosition] = useState<ToolbarPosition | null>(null);
+  const [contextMenuOpen, setContextMenuOpen] = useState(false);
   const placementRef = useRef<ImageToolbarPlacement | null>(null);
   const barRef = useRef<HTMLDivElement>(null);
   const colorBatchActiveRef = useRef(false);
@@ -75,6 +83,8 @@ export function FloatingInkSelectionToolbar({ engine }: { engine: NotebookEngine
   useEffect(() => {
     let frame = 0;
     const update = () => {
+      const menuVisible = Boolean(document.querySelector('[data-notebook-context-menu="true"]'));
+      setContextMenuOpen(prev => (prev === menuVisible ? prev : menuVisible));
       const canvas = engine.drawing.getCanvasElement();
       const box = engine.selection.getSelectedStrokeBoundingBox();
       if (canvas && box) {
@@ -146,7 +156,7 @@ export function FloatingInkSelectionToolbar({ engine }: { engine: NotebookEngine
     return () => cancelAnimationFrame(frame);
   }, [engine]);
 
-  if (summary.count === 0 || !position) return null;
+  if (summary.count === 0 || !position || contextMenuOpen) return null;
 
   const currentColor = summary.color ?? '#111827';
   const currentThickness = summary.thickness ?? 3;
@@ -264,11 +274,11 @@ export function FloatingInkSelectionToolbar({ engine }: { engine: NotebookEngine
 
           <input
             type="range"
-            min="0.5"
-            max="16"
-            step="0.5"
+            min={UNIFIED_STROKE_SIZE_MIN}
+            max={UNIFIED_STROKE_SIZE_MAX}
+            step={UNIFIED_STROKE_SIZE_STEP}
             aria-label="Stroke thickness slider"
-            value={Math.max(0.5, Math.min(16, currentThickness))}
+            value={Math.max(UNIFIED_STROKE_SIZE_MIN, Math.min(UNIFIED_STROKE_SIZE_MAX, currentThickness))}
             onPointerDown={event => {
               if (!thicknessBatchActiveRef.current) {
                 engine.selection.beginStrokeStyleBatch();

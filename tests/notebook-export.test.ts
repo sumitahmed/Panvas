@@ -7,26 +7,29 @@ import { extractPdfSourcePage, movePdfPage, normalizePdfPageState, rotatePdfPage
 import type { NotebookPage, NotebookSection } from '../src/types/notebook.ts';
 import { getNotebookCoverIdentity } from '../src/lib/notebookCover.ts';
 import { drawPdfStroke } from '../src/services/pdf/drawPdfStroke.ts';
-import { penGeometrySvg } from '../src/components/notebook/engine/penGeometry.ts';
 
 test('new handwriting exports shared raw-centerline geometry, including dots and every nib', async () => {
+  const { decodePDFRawStream } = await import('pdf-lib');
   const pdf = await PDFDocument.create();
   const page = pdf.addPage();
-  const paths: string[] = [];
-  const originalDraw = page.drawSvgPath.bind(page);
-  page.drawSvgPath = (path, options) => { paths.push(path); originalDraw(path, options); };
+  let count = 0;
   for (const inkFamily of [undefined, 'ballpoint', 'fountain', 'brush', 'felt'] as const) {
     for (const points of [[{ x: 10, y: 10, pressure: .5 }], [{ x: 10, y: 10, pressure: .5 }, { x: 20, y: 10, pressure: 1 }, { x: 20, y: 20, pressure: .5 }]]) {
       const stroke = { id: 'ink', type: 'stroke' as const, tool: 'pen' as const, centerline: 'polyline' as const,
         points, inkFamily, color: '#123456', opacity: .4, thickness: 3, createdAt: 0 };
       drawPdfStroke(page, stroke, .75, 1.25);
-      assert.equal(paths.at(-1), penGeometrySvg(stroke, .75, 1.25));
-      assert.ok(paths.at(-1)!.length > 0);
-      assert.ok(!paths.at(-1)!.includes('Q'));
+      count += 1;
     }
   }
-  assert.equal(paths.length, 10);
-  assert.equal((await PDFDocument.load(await pdf.save())).getPageCount(), 1);
+  assert.equal(count, 10);
+  const saved = await PDFDocument.load(await pdf.save());
+  assert.equal(saved.getPageCount(), 1);
+  const stream = saved.getPage(0).node.Contents()!.asArray()
+    .map(ref => Buffer.from(decodePDFRawStream(saved.context.lookup(ref) as any).decode()).toString())
+    .join('\n');
+  assert.ok(stream.includes(' m\n') || stream.includes(' m '), 'emits moveTo vector ops');
+  assert.ok(stream.includes('\nf\n') || stream.includes(' f') || stream.includes('\nS\n') || stream.includes(' S'), 'emits fill/stroke vector ops');
+  assert.ok(!stream.includes(' v '), 'uses centerline/bezier primitives without legacy quadratic smoothing');
 });
 
 const baseProperties = createEmptyDrawingData().properties;

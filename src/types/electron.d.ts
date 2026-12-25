@@ -23,8 +23,10 @@ export interface PanvasAiSidecarInfo {
 export interface PanvasDomainAPI {
   appInfo: () => Promise<{ version: string; platform: string; electron: string; chromium: string }>;
   clipboard: {
+    readText?: () => Promise<string>;
     writeText: (text: string) => Promise<void>;
     writeImage?: (pngBytes: Uint8Array | ArrayBuffer) => Promise<boolean>;
+    readImage?: () => Promise<{ mimeType: string; data: ArrayBuffer } | null>;
   };
   bootstrap: {
     getSnapshot: () => Promise<PanvasBootstrapSnapshot>;
@@ -162,7 +164,26 @@ export interface PanvasDomainAPI {
       writeWorkspaceJson: (workspaceId: string, name: string, value: unknown, ifMatch: string | null) => Promise<CloudDriveResult<{ etag: string }>>;
       getObject: (workspaceId: string, hash: string) => Promise<CloudDriveResult<Uint8Array>>;
       putObjectIfAbsent: (workspaceId: string, upload: import('@/services/cloudsync/types').ObjectUpload, options?: { skipExistenceCheck?: boolean }) => Promise<CloudDriveResult<import('@/services/cloudsync/types').ObjectPutResult>>;
+      putLocalObjectIfAbsent?: (workspaceId: string, spec: import('@/services/cloudsync/engine').DirectUploadSpec, options?: { skipExistenceCheck?: boolean }) => Promise<CloudDriveResult<import('@/services/cloudsync/types').ObjectPutResult>>;
+      downloadAssetToDisk?: (hash: string) => Promise<CloudDriveResult<{ metadata: import('@/services/cloudsync/assetEnvelope').AssetEnvelopeMetadata; byteLength: number }>>;
       getMetadata: (workspaceId: string, hash: string) => Promise<CloudDriveResult<{ size: number } | null>>;
+    };
+    worker?: {
+      scanWorkspace: (
+        workspaceId: string,
+        extraAssetRefs?: Array<{ id: string; ownerId: string; kind: 'pdf' | 'image' | 'audio'; fileName?: string; mimeType?: string; createdAt?: number; userId?: string | null }>,
+      ) => Promise<Array<{
+        entityType: import('@/services/cloudsync/types').SyncEntityKind;
+        entityId: string;
+        workspaceId: string;
+        parentId: string | null;
+        precomputedHash?: string;
+        bootstrapIdentityHash?: string | null;
+        byteLength: number;
+        tombstone: boolean;
+        deletedAt: number | null;
+        directUploadSpec?: import('@/services/cloudsync/engine').DirectUploadSpec;
+      }>>;
     };
     applyRemoteRecord: (workspaceId: string, record: { kind: import('@/services/cloudsync/types').SyncEntityKind; id: string; parentId?: string | null; payload: unknown; tombstone: boolean }) => Promise<boolean>;
     applyRemoteRecords: (workspaceId: string, records: Array<{ kind: import('@/services/cloudsync/types').SyncEntityKind; id: string; parentId?: string | null; payload: unknown; tombstone: boolean }>) => Promise<

@@ -19,6 +19,7 @@ export interface FocusTimerPopoverProps {
   isOpen: boolean;
   onClose: () => void;
   anchorRef: React.RefObject<HTMLElement | null>;
+  placement?: 'bottom-start' | 'bottom-end';
   prefs: FocusTimerPreferences;
   timerState: FocusTimerState;
   activeSubject?: FocusSubjectOption;
@@ -39,6 +40,7 @@ export function FocusTimerPopover({
   isOpen,
   onClose,
   anchorRef,
+  placement = 'bottom-end',
   prefs,
   timerState,
   activeSubject,
@@ -79,7 +81,7 @@ export function FocusTimerPopover({
       isOpen={isOpen}
       onClose={onClose}
       anchorRef={anchorRef}
-      placement="bottom-end"
+      placement={placement}
       offset={{ x: 0, y: 6 }}
     >
       <div

@@ -13,11 +13,12 @@ import {
   clampPdfSidebarWidth,
   clearPdfRenderCache,
   DEFAULT_PDF_SIDEBAR_WIDTH,
+  getPdfRenderCache,
   PDF_SIDEBAR_WIDTH_SETTING_KEY,
 } from './pdfRenderCache';
 import { settingsRepository } from '@/repositories/SettingsRepository';
 import { doesContentFitHorizontally, lockScrollDelta } from '@/lib/scrollAxisLock';
-import { isDrawingRecentlyActive } from '@/services/cloudsync/drawingActivity';
+import { isDrawingRecentlyActive, markNavigationActivity, setDrawingGestureActive } from '@/services/cloudsync/drawingActivity';
 import { usePdfViewportZoom } from './usePdfViewportZoom';
 import { resolveDocumentToolCursor } from '@/components/notebook/documentToolCursor';
 import { usePdfDocument } from '@/hooks/usePdfDocument';
@@ -707,7 +708,6 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
       const entries = await Promise.all(pages.map(async sourcePage => {
         const pdfPage = await pdfDocument.getPage(sourcePage);
         const vp = pdfPage.getViewport({ scale: 1 });
-        try { pdfPage.cleanup(); } catch {}
         let drawing: DrawingData | null = null;
         if (includeDrawing) {
           drawing = await notebookRepository.loadDrawingData(workspace.id, notebook.id, pdfAnnotationStorageId(page.id, sourcePage));
@@ -760,15 +760,44 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
     setDimensionsSourceId(page?.pdfDataId);
   }, [currentPage, page?.pdfDataId, pageDescriptors]);
 
+  const textObjectsSignatureRef = useRef('');
+  const syncTextObjectsIfChanged = useCallback(() => {
+    const next = notebookEngine.texts.getTexts();
+    let sig = `${next.length}`;
+    for (let i = 0; i < next.length; i += 1) {
+      const t = next[i];
+      sig += `|${t.id}:${t.x}:${t.y}:${t.width}:${t.height}:${t.layerId}:${t.zIndex ?? 0}:${t.fontFamily ?? ''}:${t.lineHeight ?? ''}:${t.paragraphSpacing ?? ''}:${String(t.metadata?.color ?? '')}:${String(t.metadata?.elementBackground ?? '')}:${t.rotation ?? 0}`;
+    }
+    if (sig === textObjectsSignatureRef.current) return;
+    textObjectsSignatureRef.current = sig;
+    setTextObjects([...next]);
+  }, [notebookEngine]);
+
   const activatePage = useCallback((sourcePage: number) => {
     const target = Math.max(1, Math.min(numPages || 1, sourcePage));
+    const outgoing = liveRef.current.currentPage;
+    const activePageId = liveRef.current.pageId;
+    if (activePageId && outgoing !== target && notebookEngine.getDrawingOwnership().pageId === pdfAnnotationStorageId(activePageId, outgoing)) {
+      patchDescriptor(outgoing, { drawing: notebookEngine.getDrawingData() });
+    }
     const images = staticPageImages.current.get(target);
-    const fileIds = (liveRef.current.descriptors[target]?.drawing.objects ?? []).flatMap(object => object.type === 'image' ? [object.fileId] : []);
+    const cachedDesc = liveRef.current.descriptors[target];
+    const fileIds = (cachedDesc?.drawing.objects ?? []).flatMap(object => object.type === 'image' ? [object.fileId] : []);
     if (images) notebookEngine.images.adoptDecodedImages(images, fileIds);
+    if (activePageId && cachedDesc && loadedDrawingPagesRef.current.has(target)) {
+      const targetStorageId = pdfAnnotationStorageId(activePageId, target);
+      if (notebookEngine.getDrawingOwnership().pageId !== targetStorageId) {
+        hydratingScene.current = true;
+        try { notebookEngine.setDrawingData(cachedDesc.drawing, targetStorageId); }
+        finally { hydratingScene.current = false; }
+        syncTextObjectsIfChanged();
+      }
+      setLoadedAnnotationId(targetStorageId);
+    }
     retainNearbyPages(target);
     setVisiblePage(target);
     setCurrentPage(target);
-  }, [numPages, notebookEngine, retainNearbyPages]);
+  }, [numPages, notebookEngine, retainNearbyPages, syncTextObjectsIfChanged]);
 
   const topClearance = workspaceViewMode === 'present' ? 24 : (isToolbarCollapsed ? 72 : 84);
   const navigateToPage = useCallback((sourcePage: number) => {
@@ -853,12 +882,43 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
   useEffect(() => {
     const syncDrawing = () => {
       if (hydratingScene.current) return;
-      setTextObjects([...notebookEngine.texts.getTexts()]);
-      patchDescriptor(currentPage, { drawing: notebookEngine.getDrawingData() });
+      // Avoid per-stroke React re-renders and double getDrawingData() clones:
+      // only update textObjects when a text box actually changed; static page
+      // descriptors are snapshotted when leaving the page or during idle save.
+      syncTextObjectsIfChanged();
     };
     const uV = notebookEngine.viewport.subscribe(setViewport), uD = notebookEngine.input.onDrawingChange(syncDrawing), uH = notebookEngine.history.subscribe(syncDrawing);
     return () => { uV(); uD(); uH(); };
-  }, [currentPage, notebookEngine]);
+  }, [notebookEngine, syncTextObjectsIfChanged]);
+
+  // Keep Pen <-> Select / annotation tools strictly synchronized with PDF view
+  // mode and native text selection so switching tools never desyncs canvas input.
+  useLayoutEffect(() => {
+    const isAnnotationMode = toolState.mode === 'draw'
+      || toolState.mode === 'erase'
+      || toolState.mode === 'shape'
+      || toolState.mode === 'text'
+      || toolState.mode === 'tape';
+    if (isAnnotationMode) {
+      if (activeSelectionMenuRef.current) {
+        customColorPendingRef.current = false;
+        setIsHighlightTrayOpen(false);
+        setTextSelectionMenu(null);
+      }
+      if (typeof window !== 'undefined') {
+        const sel = window.getSelection?.();
+        if (sel && !sel.isCollapsed) {
+          const anchorEl = sel.anchorNode instanceof Element ? sel.anchorNode : sel.anchorNode?.parentElement;
+          if (anchorEl?.closest('.panvas-pdf-text-layer')) {
+            sel.removeAllRanges();
+          }
+        }
+      }
+      if (workspaceViewMode !== 'edit') {
+        setWorkspaceViewMode('edit');
+      }
+    }
+  }, [toolState.mode, workspaceViewMode, setWorkspaceViewMode]);
 
   // Container, Scroller, and Sidebar ResizeObservers
   useEffect(() => {
@@ -1007,7 +1067,16 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
     }
   }, [documentSessionId, dimensionsSourceId, page?.pdfDataId, isSidebarOpen, sidebarWidth, containerSize.width, paperDimensions.width, notebookEngine, useOverlaySidebar, useToolDock]);
 
-  // Cache document geometry on layout changes, not on each native scroll rAF.
+  // Cache document geometry on layout changes, not on each native scroll rAF
+  // or ink stroke drawing update (decoupled from descriptor.drawing).
+  const pageGeometrySignature = useMemo(() => {
+    return pdfPageState.pageOrder.map(sp => {
+      const d = pageDescriptors[sp];
+      if (!d) return `${sp}:0`;
+      const ns = d.noteSpace;
+      return `${sp}:${d.source.width}x${d.source.height}:${ns.top},${ns.right},${ns.bottom},${ns.left}`;
+    }).join('|');
+  }, [pageDescriptors, pdfPageState.pageOrder]);
   const pageFrames = useRef<Array<{ page: number; top: number; bottom: number }>>([]);
   const refreshVisiblePage = useRef<(() => void) | null>(null);
   useLayoutEffect(() => {
@@ -1025,7 +1094,7 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
       return [{ page: sourcePage, top, bottom: top + rect.height }];
     });
     refreshVisiblePage.current?.();
-  }, [pageDescriptors, pdfPageState, viewport.scale, containerSize.width, containerSize.height, paneLayout, geometryReady, isPhone, useToolDock, isHorizontalScroll]);
+  }, [pageGeometrySignature, pdfPageState, viewport.scale, containerSize.width, containerSize.height, paneLayout, geometryReady, isPhone, useToolDock, isHorizontalScroll]);
 
   // Page indication is cheap. Retain editing ownership until scrolling and
   // pointer gestures settle, then load exactly the latest visible page.
@@ -1050,6 +1119,7 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
       if (resolved && resolved !== liveRef.current.visiblePage) { liveRef.current.visiblePage = resolved; setVisiblePage(resolved); }
     };
     const onScroll = () => {
+      markNavigationActivity();
       const nextOffset = isHorizontalScroll ? scroller.scrollLeft : scroller.scrollTop;
       if (Math.abs(nextOffset - prevScrollTopRef.current) > 2) {
         scrollDirectionRef.current = nextOffset >= prevScrollTopRef.current ? 1 : -1;
@@ -1062,6 +1132,7 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
       scheduleReadingPositionSave();
     };
     const onWheel = (e: WheelEvent) => {
+      markNavigationActivity();
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
         setZoomStable(getZoomScale() * Math.exp(-e.deltaY * 0.0015), { x: e.clientX, y: e.clientY });
@@ -1113,17 +1184,29 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
 
     const lowRam = isLowRamDevice();
     const isCompactOrTouch = useToolDock || hasTouchInput || lowRam;
-    const aheadCount = lowRam || useToolDock ? 1 : 2;
+    const dpr = Math.min(typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1, isCompactOrTouch ? 2 : 3);
+    const cache = getPdfRenderCache(pdfDocCacheKey, lowRam);
+    cache.evictStaleScale(rasterScale * dpr, 0.12);
+    const effectiveRadius = rasterScale >= 1.1 ? Math.min(pdfResidentRadius, 1) : pdfResidentRadius;
+    const aheadCount = lowRam || useToolDock ? 1 : 1;
     const dir = scrollDirectionRef.current;
+    const protectedPages = new Set<number>([visiblePage, currentPage]);
     const targets: number[] = [];
-    for (let step = 1; step <= aheadCount; step += 1) {
-      const forwardPage = order[visIdx + dir * step];
-      if (forwardPage !== undefined) targets.push(forwardPage);
+    // Prefetch only immediate unmounted pages outside the DOM resident window
+    // so mounted pages never hold a duplicate full-res ImageBitmap in VRAM.
+    const firstOutside = order[visIdx + dir * (effectiveRadius + 1)];
+    if (firstOutside !== undefined) {
+      targets.push(firstOutside);
+      protectedPages.add(firstOutside);
     }
-    const oppositePage = order[visIdx - dir];
-    if (oppositePage !== undefined && !targets.includes(oppositePage)) {
-      targets.push(oppositePage);
+    for (let step = 2; step <= effectiveRadius + aheadCount; step += 1) {
+      const p = order[visIdx + dir * step];
+      if (p !== undefined && !targets.includes(p) && step > effectiveRadius) {
+        targets.push(p);
+        protectedPages.add(p);
+      }
     }
+    cache.setProtectedPages(protectedPages);
     if (targets.length === 0) return;
 
     const controller = new AbortController();
@@ -1202,9 +1285,243 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
     rasterScale,
     useToolDock,
     visiblePage,
+    currentPage,
+    pdfResidentRadius,
   ]);
 
 
+
+  const importImageToPdfPage = useCallback(async (file: File | Blob) => {
+    if (!workspace || !notebook || !page || !notebookEngine.drawing.canEditActiveLayer()) return;
+    const targetAnnotationId = pdfAnnotationStorageId(page.id, currentPage);
+    if (notebookEngine.getDrawingOwnership().pageId !== targetAnnotationId) return;
+    const assignedZIndex = notebookEngine.allocateNextZIndex();
+    try {
+      const mimeType = file.type || 'image/png';
+      const fileName = 'name' in file && file.name ? file.name : `pdf_image_${Date.now()}.png`;
+      const buffer = await file.arrayBuffer();
+      const stored = await canvasRepository.storeImage(
+        useAuthStore.getState().user?.id || null,
+        targetAnnotationId,
+        fileName,
+        mimeType,
+        buffer,
+        workspace.id,
+      );
+      const imageId = stored.id;
+
+      let natW = 0;
+      let natH = 0;
+      if (typeof createImageBitmap === 'function') {
+        let bmp: ImageBitmap | null = null;
+        try {
+          bmp = await createImageBitmap(file);
+          natW = bmp.width;
+          natH = bmp.height;
+        } finally {
+          try { bmp?.close(); } catch { /* ignore */ }
+        }
+      }
+      if (!natW || !natH) {
+        const url = URL.createObjectURL(file);
+        const img = new Image();
+        try {
+          await new Promise<void>((resolve, reject) => {
+            img.onload = () => resolve();
+            img.onerror = () => reject(new Error('Failed to decode pasted image'));
+            img.src = url;
+          });
+          natW = img.naturalWidth || img.width;
+          natH = img.naturalHeight || img.height;
+        } finally {
+          img.src = '';
+          URL.revokeObjectURL(url);
+        }
+      }
+      if (!natW || !natH) return;
+
+      await notebookEngine.images.cacheImageFromBlob(imageId, file, natW, natH);
+      if (notebookEngine.getDrawingOwnership().pageId !== targetAnnotationId || !notebookEngine.drawing.canEditActiveLayer()) return;
+
+      const maxDim = Math.max(120, Math.min(420, Math.min(paperDimensions.width, paperDimensions.height) * 0.6));
+      const r = Math.min(1, maxDim / Math.max(natW, natH, 1));
+      const width = Math.round(natW * r);
+      const height = Math.round(natH * r);
+      const x = Math.max(10, Math.round((paperDimensions.width - width) / 2));
+      const y = Math.max(10, Math.round((paperDimensions.height - height) / 2));
+
+      const snapshot = {
+        type: 'image' as const,
+        id: imageId,
+        x,
+        y,
+        width,
+        height,
+        fileId: imageId,
+        rotation: 0,
+        zIndex: assignedZIndex,
+        createdAt: Date.now(),
+      };
+      notebookEngine.images.addImage({ ...snapshot });
+      notebookEngine.drawing.invalidateRenderedSurface();
+      notebookEngine.drawing.redraw();
+      notebookEngine.tools.setMode('select');
+      notebookEngine.selection.clearSelection();
+      notebookEngine.selection.select(snapshot.id, 'image', false);
+      notebookEngine.input.notifyChange();
+      notebookEngine.history.pushExecuted({
+        description: 'Insert image',
+        estimatedBytes: 1024,
+        execute: () => {
+          notebookEngine.images.addImage({ ...snapshot });
+          notebookEngine.drawing.invalidateRenderedSurface();
+          notebookEngine.drawing.redraw();
+          notebookEngine.input.notifyChange();
+        },
+        undo: () => {
+          notebookEngine.images.removeImage(imageId);
+          notebookEngine.drawing.invalidateRenderedSurface();
+          notebookEngine.drawing.redraw();
+          notebookEngine.input.notifyChange();
+        },
+      });
+      const updated = notebookEngine.getDrawingData();
+      setPageDescriptors(prev => {
+        const existing = prev[currentPage];
+        if (!existing) return prev;
+        return { ...prev, [currentPage]: { ...existing, drawing: updated } };
+      });
+      void savePdfPageDrawing(workspace.id, notebook.id, page.id, currentPage, updated).catch(() => {});
+    } catch (err) {
+      console.error('[PdfWorkspace] Failed to paste image:', err);
+      useUIStore.getState().showToast('Could not paste image onto PDF page', 'error');
+    }
+  }, [currentPage, notebook, notebookEngine, page, paperDimensions.height, paperDimensions.width, workspace]);
+
+  const importTextToPdfPage = useCallback((rawText: string) => {
+    if (!workspace || !notebook || !page || !notebookEngine.drawing.canEditActiveLayer()) return false;
+    const normalized = rawText.replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    if (!normalized) return false;
+    const targetAnnotationId = pdfAnnotationStorageId(page.id, currentPage);
+    if (notebookEngine.getDrawingOwnership().pageId !== targetAnnotationId) return false;
+
+    const lines = normalized.split('\n');
+    const paragraphs = lines.map(line => ({
+      type: 'paragraph',
+      content: line ? [{ type: 'text', text: line }] : [],
+    }));
+    const width = Math.max(180, Math.min(420, Math.round(paperDimensions.width * 0.55)));
+    const estimatedHeight = Math.max(44, Math.min(360, lines.length * 22 + 24));
+    const x = Math.max(16, Math.round((paperDimensions.width - width) / 2));
+    const y = Math.max(16, Math.round((paperDimensions.height - estimatedHeight) / 2));
+    const textId = generateId('txt');
+    const activeLayerId = notebookEngine.layers.getActiveLayerId();
+    const zIndex = notebookEngine.allocateNextZIndex();
+    const created: TextObject = {
+      id: textId,
+      type: 'text',
+      x,
+      y,
+      width,
+      height: estimatedHeight,
+      layerId: activeLayerId,
+      zIndex,
+      lineHeight: 1.3,
+      paragraphSpacing: 0.25,
+      content: { type: 'doc', content: paragraphs },
+      createdAt: Date.now(),
+    };
+
+    const applyAdd = () => {
+      if (!notebookEngine.texts.getTexts().some(t => t.id === textId)) {
+        notebookEngine.texts.addText(structuredClone(created));
+      }
+      notebookEngine.drawing.redraw();
+      syncTextObjectsIfChanged();
+      notebookEngine.input.notifyChange();
+    };
+    const applyRemove = () => {
+      notebookEngine.texts.removeText(textId);
+      notebookEngine.selection.clearSelection();
+      notebookEngine.drawing.redraw();
+      syncTextObjectsIfChanged();
+      notebookEngine.input.notifyChange();
+    };
+
+    applyAdd();
+    notebookEngine.tools.setMode('text');
+    notebookEngine.selection.clearSelection();
+    notebookEngine.selection.select(textId, 'text', false);
+    notebookEngine.history.pushExecuted({
+      description: 'Paste text onto PDF',
+      execute: applyAdd,
+      undo: applyRemove,
+    });
+    const updated = notebookEngine.getDrawingData();
+    patchDescriptor(currentPage, { drawing: updated });
+    void savePdfPageDrawing(workspace.id, notebook.id, page.id, currentPage, updated).catch(() => {});
+    return true;
+  }, [currentPage, notebook, notebookEngine, page, paperDimensions.height, paperDimensions.width, syncTextObjectsIfChanged, workspace]);
+
+  const handlePdfPasteFromOsClipboard = useCallback(async () => {
+    try {
+      const electronRead = window.panvas?.clipboard?.readImage;
+      if (electronRead) {
+        const img = await electronRead();
+        if (img?.data?.byteLength) {
+          await importImageToPdfPage(new Blob([img.data], { type: img.mimeType || 'image/png' }));
+          return true;
+        }
+        const electronText = await window.panvas?.clipboard?.readText?.();
+        if (electronText && electronText.trim()) {
+          return importTextToPdfPage(electronText);
+        }
+      } else if (typeof navigator !== 'undefined') {
+        if (typeof navigator.clipboard?.read === 'function') {
+          const items = await navigator.clipboard.read();
+          for (const item of items) {
+            const imgType = item.types.find(t => t.startsWith('image/'));
+            if (imgType) {
+              const blob = await item.getType(imgType);
+              await importImageToPdfPage(blob);
+              return true;
+            }
+          }
+        }
+        if (typeof navigator.clipboard?.readText === 'function') {
+          const text = await navigator.clipboard.readText();
+          if (text && text.trim()) return importTextToPdfPage(text);
+        }
+      }
+    } catch {
+      // Fall back to internal selection paste below.
+    }
+    return false;
+  }, [importImageToPdfPage, importTextToPdfPage]);
+
+  useEffect(() => {
+    if (workspaceViewMode !== 'edit') return undefined;
+    const onPaste = (e: ClipboardEvent) => {
+      if (isEventOrSelectionInsideAi(e.target)) return;
+      const target = e.target as HTMLElement | null;
+      if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target?.isContentEditable) return;
+      const items = Array.from(e.clipboardData?.items ?? []);
+      const imgItem = items.find(item => item.type.startsWith('image/'));
+      const file = imgItem?.getAsFile() ?? Array.from(e.clipboardData?.files ?? []).find(f => f.type.startsWith('image/')) ?? null;
+      if (file) {
+        e.preventDefault();
+        void importImageToPdfPage(file);
+        return;
+      }
+      const plainText = e.clipboardData?.getData('text/plain') ?? '';
+      if (plainText.trim()) {
+        e.preventDefault();
+        importTextToPdfPage(plainText);
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [importImageToPdfPage, importTextToPdfPage, workspaceViewMode]);
 
   // Global Keyboard Shortcuts
   useEffect(() => {
@@ -1230,12 +1547,25 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
       }
       if (mod || e.altKey) {
         if (!mod) return;
+        if (key === 'c') {
+          const domSel = window.getSelection?.();
+          const selectedText = domSel?.toString() ?? '';
+          const anchorNode = domSel?.anchorNode;
+          const anchorEl = anchorNode instanceof Element ? anchorNode : anchorNode?.parentElement ?? null;
+          if (selectedText.trim() && anchorEl?.closest('.panvas-pdf-text-layer')) {
+            return;
+          }
+        }
         const act: (() => void) | null =
           key === 'z' ? () => (e.shiftKey ? h.redo() : h.undo())
           : key === 'y' ? () => h.redo()
           : key === 'c' ? () => s.copySelection()
           : key === 'x' ? () => s.cutSelection()
-          : key === 'v' ? () => s.pasteSelection()
+          : key === 'v' ? () => {
+              void handlePdfPasteFromOsClipboard().then(pastedImage => {
+                if (!pastedImage) s.pasteSelection();
+              });
+            }
           : (key === 'b' || e.code === 'KeyB') && documentSessionId && currentPage ? () => void handleToggleBookmark()
           : zoomDelta ? () => setZoomStable(v.getState().scale + zoomDelta)
           : e.key === '0' || e.code === 'Digit0' || e.code === 'Numpad0' ? () => { v.setPan(0, 0); if (paperDimensions.width > 0) v.setZoom(getFitWidthZoom()); }
@@ -1254,7 +1584,7 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [currentOrderIndex, currentPage, isFullscreenActive, isSidebarOpen, location, mobileControlsOpen, navigateToPage, notebookEngine, pdfPageState.pageOrder, setLocation, setZoomStable, useToolDock, workspaceViewMode]);
+  }, [currentOrderIndex, currentPage, handlePdfPasteFromOsClipboard, isFullscreenActive, isSidebarOpen, location, mobileControlsOpen, navigateToPage, notebookEngine, pdfPageState.pageOrder, setLocation, setZoomStable, useToolDock, workspaceViewMode]);
 
   // Load and Save PDF Page Data
   useLayoutEffect(() => {
@@ -1282,10 +1612,17 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
     const t = setTimeout(() => { rasterPending.current = true; if (!annotationGestureActive.current) commitRasterScale(); }, 180);
     return () => clearTimeout(t);
   }, [viewport.scale]);
-  useEffect(() => notebookEngine.onDrawingGestureLifecycle(active => {
-    annotationGestureActive.current = active;
-    if (!active && rasterPending.current) commitRasterScale();
-  }), [notebookEngine]);
+  useEffect(() => {
+    const unsub = notebookEngine.onDrawingGestureLifecycle(active => {
+      annotationGestureActive.current = active;
+      setDrawingGestureActive(notebookEngine, active);
+      if (!active && rasterPending.current) commitRasterScale();
+    });
+    return () => {
+      unsub();
+      setDrawingGestureActive(notebookEngine, false);
+    };
+  }, [notebookEngine]);
 
   const annotationConfiguration = useRef('');
   useLayoutEffect(() => {
@@ -1316,27 +1653,39 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
   useEffect(() => {
     if (!workspace || !notebook || !page) return;
     let drawingSaveTimeout: ReturnType<typeof setTimeout> | null = null;
-    let pendingData: DrawingData | null = null;
+    let pendingDirty = false;
+    const expectedStorageId = pdfAnnotationStorageId(page.id, currentPage);
 
-    const flushSave = () => {
-      if (!pendingData) return;
+    const flushSave = (force = false) => {
+      if (!pendingDirty) return;
+      if (!force && (annotationGestureActive.current || isDrawingRecentlyActive(400))) {
+        if (drawingSaveTimeout) clearTimeout(drawingSaveTimeout);
+        drawingSaveTimeout = setTimeout(() => flushSave(false), 800);
+        return;
+      }
+      if (notebookEngine.getDrawingOwnership().pageId !== expectedStorageId) {
+        pendingDirty = false;
+        return;
+      }
+      pendingDirty = false;
+      if (drawingSaveTimeout) { clearTimeout(drawingSaveTimeout); drawingSaveTimeout = null; }
+      const snapshot = notebookEngine.getDrawingData();
+      patchDescriptor(currentPage, { drawing: snapshot });
       useCanvasStore.getState().setSaveStatus('saving');
-      void savePdfPageDrawing(workspace.id, notebook.id, page.id, currentPage, pendingData)
+      void savePdfPageDrawing(workspace.id, notebook.id, page.id, currentPage, snapshot)
         .then(() => useCanvasStore.getState().setSaveStatus('saved'))
         .catch(err => { useCanvasStore.getState().setSaveStatus('error'); toast('PDF annotations could not be saved.', 'error', err); });
-      pendingData = null;
-      if (drawingSaveTimeout) { clearTimeout(drawingSaveTimeout); drawingSaveTimeout = null; }
     };
 
     const scheduleSave = () => {
-      if (hydratingScene.current || notebookEngine.getDrawingOwnership().pageId !== pdfAnnotationStorageId(page.id, currentPage)) return;
-      pendingData = notebookEngine.getDrawingData();
+      if (hydratingScene.current || notebookEngine.getDrawingOwnership().pageId !== expectedStorageId) return;
+      pendingDirty = true;
       if (drawingSaveTimeout) clearTimeout(drawingSaveTimeout);
-      drawingSaveTimeout = setTimeout(flushSave, 1000);
+      drawingSaveTimeout = setTimeout(() => flushSave(false), 1500);
     };
     const unsubHistory = notebookEngine.history.subscribe((_canUndo, _canRedo, source) => { if (source === 'user') scheduleSave(); });
     const unsubDrawing = notebookEngine.input.onDrawingChange(scheduleSave);
-    return () => { unsubHistory(); unsubDrawing(); flushSave(); };
+    return () => { unsubHistory(); unsubDrawing(); flushSave(true); };
   }, [notebookEngine, workspace, notebook, page, currentPage]);
 
   const handleFitWidth = () => {
@@ -1835,10 +2184,48 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
   }, [textSelectionMenu, isHighlightTrayOpen]);
 
   const copySelectedPdfText = useCallback((text: string) => {
-    void navigator.clipboard?.writeText(text).then(
-      () => useUIStore.getState().showToast('Copied selected text', 'success'),
-      () => useUIStore.getState().showToast('Could not copy text', 'error'),
-    );
+    const runCopy = async () => {
+      try {
+        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(text);
+          useUIStore.getState().showToast('Copied selected text', 'success');
+          return;
+        }
+      } catch {
+        // Fallback to native Electron IPC / execCommand below.
+      }
+      try {
+        if (window.panvas?.clipboard?.writeText) {
+          await window.panvas.clipboard.writeText(text);
+          useUIStore.getState().showToast('Copied selected text', 'success');
+          return;
+        }
+      } catch {
+        // Fallback to hidden textarea copy below.
+      }
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        ta.style.top = '0';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        ta.setSelectionRange(0, text.length);
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        if (ok) {
+          useUIStore.getState().showToast('Copied selected text', 'success');
+          return;
+        }
+      } catch {
+        // Report error only when all clipboard strategies failed.
+      }
+      useUIStore.getState().showToast('Could not copy text', 'error');
+    };
+    void runCopy();
     customColorPendingRef.current = false;
     setIsHighlightTrayOpen(false);
     setTextSelectionMenu(null);
@@ -2037,7 +2424,7 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
                     className={`panvas-pdf-page-card ${active ? 'panvas-pdf-page-card--active' : ''}`}
                     style={{ width: geometry.visual.width * s, height: geometry.visual.height * s, backgroundColor: pageBg }}
                   >
-                    <LazyPdfPageContent resident={active || Math.abs(pdfPageState.pageOrder.indexOf(sourcePage) - residentOrderIndex) <= pdfResidentRadius}>
+                    <LazyPdfPageContent resident={active || Math.abs(pdfPageState.pageOrder.indexOf(sourcePage) - residentOrderIndex) <= (rasterScale >= 1.1 ? Math.min(pdfResidentRadius, 1) : pdfResidentRadius)}>
                       <div className="panvas-pdf-raster-wrap" style={pdfBox}>
                         <div className="panvas-pdf-raster-scale" style={{ width: geometry.pdf.width * rasterScale, height: geometry.pdf.height * rasterScale, transform: `scale(${s / rasterScale})` }}>
                           <PdfPageRenderer
@@ -2075,7 +2462,7 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
                           />
                         </div>
                         {activeSceneReady && textObjects.filter(o => notebookEngine.layers.isVisible(o.layerId)).map(obj => (
-                          <FloatingTextEditor key={obj.id} object={obj} engine={notebookEngine} scale={s} pdfPlacement={{ rotation, sourceDimensions: geometry.sheet, sourceOffset: geometry.offset }} toolMode={notebookEngine.layers.isEditable(obj.layerId) ? toolState.mode : 'hand'} onFocus={handlePrimaryEditorFocus} onBlur={() => setActiveEditor(null)} />
+                          <FloatingTextEditor key={obj.id} object={obj} engine={notebookEngine} scale={s} pdfPlacement={{ rotation, sourceDimensions: geometry.sheet, sourceOffset: geometry.offset }} toolMode={notebookEngine.layers.isEditable(obj.layerId) ? toolState.mode : 'hand'} onFocus={handlePrimaryEditorFocus} onBlur={() => {}} />
                         ))}
                       </>}
                       <PdfStaticAnnotationLayer drawing={descriptor.drawing} geometry={geometry} rotation={rotation} scale={s} rasterScale={rasterScale} sourcePage={sourcePage} decodedSource={notebookEngine.images} onImagesReady={registerStaticImages} hidden={active && activeSceneReady} />
@@ -2096,7 +2483,7 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
           ref={chromeLayerRef}
           className="panvas-layer-toolbar panvas-pdf-chrome-layer"
           style={{
-            left: !useOverlaySidebar && isSidebarOpen && notPresent && !isFocus ? pdfSidebarWidth : 0,
+            left: isFocus ? 148 : (!useOverlaySidebar && isSidebarOpen && notPresent ? pdfSidebarWidth : 0),
             right: (desktopInspectorDocked ? inspectorWidth : 0) + (isFocus && needsWindowsCaptionClearance ? 156 : 0),
           }}
         >

@@ -119,14 +119,15 @@ export function runFormattingCommand(
 
   let chain = editor.chain();
   const retained = selection && retainedSelections.get(selection);
-  if (retained) {
-    // Keep NodeSelection, AllSelection and backward text ranges intact. Never
-    // restore positions captured against a document that has since changed.
-    if (retained.doc !== editor.state.doc) return null;
+  if (retained && retained.doc === editor.state.doc) {
+    // Keep NodeSelection, AllSelection and backward text ranges intact.
     chain = chain.command(({ tr, dispatch }) => { if (dispatch) tr.setSelection(retained.selection); return true; });
   } else if (selection) {
+    // Even if a prior formatting click mutated doc, clamp and restore the
+    // exact selection span so chained 1-click formatting never drops a click.
     const maxPosition = editor.state.doc.content.size;
-    const from = Math.max(0, Math.min(selection.from, maxPosition));
+    const minPosition = maxPosition >= 1 ? 1 : 0;
+    const from = Math.max(minPosition, Math.min(selection.from, maxPosition));
     const to = Math.max(from, Math.min(selection.to, maxPosition));
     chain = chain.setTextSelection({ from, to });
   }

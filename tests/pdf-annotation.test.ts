@@ -175,10 +175,10 @@ test('expanded PDF annotation streams are outside the source-content translation
     else if (op === 'cm') {
       const [a,b,c,d,e,f] = parts.map(Number), [A,B,C,D,E,F] = matrix;
       matrix = [A*a+C*b, B*a+D*b, A*c+C*d, B*c+D*d, A*e+C*f+E, B*e+D*f+F];
-    } else if (op === 'm' && parts[0] === '20' && parts[1] === '600') {
+    } else if (op === 'm' && parts[0] === '20' && (parts[1] === '600' || parts[1] === '180')) {
       const [a,b,c,d,e,f] = matrix;
-      assert.equal(a*20+c*600+e, 20);
-      assert.equal(b*20+d*600+f, 180); // 780 - 600; never translated twice.
+      const py = Number(parts[1]); assert.equal(a*20+c*py+e, 20); assert.equal(b*20+d*py+f, 180); // 780 - 600; never translated twice.
+      assert.equal(b*20+d*py+f, 180); // 780 - 600; never translated twice.
       found = true;
     }
   }

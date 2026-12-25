@@ -538,6 +538,123 @@ export class LocalSyncPayloadSource implements SyncPayloadSource {
   private async scanElectronWorkspace(workspaceId: string, slicer?: SyncTimeSlicer): Promise<ScannedSyncEntity[]> {
     const api = window.panvas;
     if (slicer) await slicer.checkpoint();
+
+    // Fast off-thread Electron utilityProcess worker path: scans workspace.json,
+    // drawings, canvases, and binary assets sequentially in an isolated process
+    // with zero large binary/JSON buffers crossing IPC into the Renderer heap.
+    if (api.cloudsync?.worker?.scanWorkspace) {
+      let extraAssetRefs: Array<{ id: string; ownerId: string; kind: 'pdf' | 'image' | 'audio'; fileName?: string; mimeType?: string; createdAt?: number; userId?: string | null }> | undefined;
+      const workerEntities = await api.cloudsync.worker.scanWorkspace(workspaceId, extraAssetRefs);
+      if (typeof indexedDB !== 'undefined' && workerEntities.length > 0) {
+        const ownerIds = new Set(
+          workerEntities
+            .filter(item => !item.tombstone && (item.entityType === 'notebookPage' || item.entityType === 'canvasFile' || item.entityType === 'pageDrawing'))
+            .map(item => item.entityId),
+        );
+        const existingAssetIds = new Set(workerEntities.filter(item => item.entityType === 'asset').map(item => item.entityId));
+        const { pdfs, media } = await this.getElectronIdbAssets(slicer);
+        const missingExtras: NonNullable<typeof extraAssetRefs> = [];
+        for (const item of pdfs) {
+          if (ownerIds.has(item.canvasFileId) && !existingAssetIds.has(item.id)) {
+            missingExtras.push({ id: item.id, ownerId: item.canvasFileId, kind: 'pdf', fileName: item.fileName, createdAt: item.createdAt, userId: null });
+          }
+        }
+        for (const item of media) {
+          if (ownerIds.has(item.canvasFileId) && !existingAssetIds.has(item.id)) {
+            missingExtras.push({ id: item.id, ownerId: item.canvasFileId, kind: /^audio\//i.test(item.mimeType) ? 'audio' : 'image', fileName: item.fileName, mimeType: item.mimeType, createdAt: item.createdAt, userId: null });
+          }
+        }
+        if (missingExtras.length > 0) {
+          const rescanned = await api.cloudsync.worker.scanWorkspace(workspaceId, missingExtras);
+          workerEntities.length = 0;
+          workerEntities.push(...rescanned);
+        }
+      }
+      const makeFallbackLoader = (item: typeof workerEntities[number]): (() => Promise<Uint8Array | null>) | undefined => {
+        if (item.tombstone || !item.directUploadSpec) return undefined;
+        const spec = item.directUploadSpec;
+        return async () => {
+          if (spec.kind === 'asset' && spec.assetKind && spec.ownerId) {
+            const stored = spec.assetKind === 'pdf'
+              ? await api.binary.getPdf(spec.entityId)
+              : spec.assetKind === 'audio'
+                ? await api.binary.getAudio(spec.entityId)
+                : await api.binary.getImage(spec.entityId);
+            if (!stored?.data) return null;
+            const mimeType = spec.assetKind === 'pdf'
+              ? 'application/pdf'
+              : (stored as any).mimeType ?? spec.mimeType ?? 'application/octet-stream';
+            return encodeAssetEnvelope({
+              id: spec.entityId,
+              ownerId: spec.ownerId,
+              fileName: stored.fileName || spec.fileName || spec.entityId,
+              mimeType,
+              assetKind: spec.assetKind,
+              createdAt: spec.createdAt ?? (stored as any).createdAt ?? 0,
+              userId: null,
+            }, new Uint8Array(stored.data));
+          }
+          if (spec.kind === 'pageContent' && spec.notebookId) {
+            const c = await api.notebook.loadPage(workspaceId, spec.notebookId, spec.entityId);
+            return c != null ? encodeSyncValueAsync({ pageId: spec.entityId, workspaceId, notebookId: spec.notebookId, data: c, version: 1 }) : null;
+          }
+          if (spec.kind === 'pageDrawing' && spec.notebookId) {
+            const d = await api.notebook.loadDrawing(workspaceId, spec.notebookId, spec.entityId);
+            return d != null ? encodeSyncValueAsync({ pageId: spec.entityId, workspaceId, notebookId: spec.notebookId, data: d, version: 1 }) : null;
+          }
+          if (spec.kind === 'canvasScene') {
+            const s = await api.canvas.load(workspaceId, spec.entityId);
+            return s != null ? encodeSyncValueAsync(s) : null;
+          }
+          if (spec.kind === 'customBlock' && spec.canvasId) {
+            const s = await api.canvas.load(workspaceId, spec.canvasId);
+            const block = (Array.isArray(s?.customBlocks) ? s.customBlocks : []).find((b: any) => b?.id === spec.entityId);
+            return block && !block.deletedAt ? encodeSyncValueAsync({ ...block, canvasFileId: spec.canvasId }) : null;
+          }
+          if (spec.kind === 'workspace') {
+            const ws = (await api.workspace.getAll()).find(w => w.id === workspaceId);
+            return ws ? encodeSyncValueAsync(ws) : null;
+          }
+          if (spec.kind === 'folder') {
+            const f = (await api.folder.getAll(workspaceId)).find(x => x.id === spec.entityId);
+            return f ? encodeSyncValueAsync(f) : null;
+          }
+          if (spec.kind === 'notebook') {
+            const n = (await api.notebook.getAll(workspaceId)).find(x => x.id === spec.entityId);
+            return n ? encodeSyncValueAsync(n) : null;
+          }
+          if (spec.kind === 'notebookSection') {
+            const s = (await api.notebookSection.getAll(workspaceId)).find(x => x.id === spec.entityId);
+            return s ? encodeSyncValueAsync(s) : null;
+          }
+          if (spec.kind === 'notebookPage') {
+            const p = (await api.notebookPage.getAll(workspaceId)).find(x => x.id === spec.entityId);
+            return p ? encodeSyncValueAsync(p) : null;
+          }
+          if (spec.kind === 'canvasFile') {
+            const c = (await api.canvasFile.getAll(workspaceId)).find(x => x.id === spec.entityId);
+            return c ? encodeSyncValueAsync(c) : null;
+          }
+          return null;
+        };
+      };
+      return workerEntities.map(item => ({
+        entityType: item.entityType,
+        entityId: item.entityId,
+        workspaceId: item.workspaceId,
+        parentId: item.parentId,
+        bytes: null,
+        precomputedHash: item.precomputedHash,
+        bootstrapIdentityHash: item.bootstrapIdentityHash ?? null,
+        byteLength: item.byteLength,
+        directUploadSpec: item.directUploadSpec,
+        loadBytes: makeFallbackLoader(item),
+        tombstone: item.tombstone,
+        deletedAt: item.deletedAt,
+        ownership: recoveryOwnership(null, false),
+      }));
+    }
+
     const workspaces = await api.workspace.getAll();
     let workspace = workspaces.find(item => item.id === workspaceId);
     if (!workspace) {
@@ -571,6 +688,13 @@ export class LocalSyncPayloadSource implements SyncPayloadSource {
         const hash = e.precomputedHash ?? await sha256Bytes(e.bytes);
         e.precomputedHash = hash;
         entries.push({ entityType: e.entityType, entityId: e.entityId, parentId: e.parentId, hash, tombstone: false, deletedAt: e.deletedAt, ownership: e.ownership });
+        // Release scanned JSON payload bytes immediately once hashed and backed
+        // by a lazy reloader so large multi-workspace scans never pin hundreds
+        // of MB of Uint8Arrays across scan/reconciliation/upload arrays.
+        if (e.loadBytes) {
+          e.byteLength = e.bytes.byteLength;
+          e.bytes = null;
+        }
       }
       if (!entries.length) return;
       if (this.electronEntityCache.size >= 1000 && !this.electronEntityCache.has(key)) {
@@ -581,8 +705,8 @@ export class LocalSyncPayloadSource implements SyncPayloadSource {
     };
     const hydrate = (entries: CachedElectronEntityMeta[], loaderFor: (m: CachedElectronEntityMeta) => () => Promise<Uint8Array | null>): ScannedSyncEntity[] =>
       entries.map(m => ({ ...m, workspaceId, bytes: null, precomputedHash: m.hash, loadBytes: loaderFor(m) }));
-    const encodeDrawingDoc = (pageId: string, notebookId: string, data: unknown) =>
-      encodeSyncValueAsync({ pageId, workspaceId, notebookId, data, version: 1 });
+    const encodeDrawingDoc = (pageId: string, notebookId: string, data: unknown, docSlicer?: SyncTimeSlicer) =>
+      encodeSyncValueAsync({ pageId, workspaceId, notebookId, data, version: 1 }, docSlicer);
     const pagePayloads = await mapBounded(pages, async page => {
       const entities: ScannedSyncEntity[] = [await this.entityAsync('notebookPage', page.id, workspaceId, page.sectionId ?? page.notebookId, page, page.deletedAt, false, slicer)];
       if (page.deletedAt) return entities;

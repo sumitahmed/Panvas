@@ -2,7 +2,7 @@ import { sha256Bytes } from '../hash.ts';
 import { BackgroundSyncPreemptedError, createSyncTimeSlicer, type SyncTimeSlicer } from '../drawingActivity.ts';
 import { contentIdentity } from './contentIdentity.ts';
 import { copyWorkspaceGraph } from './workspaceCopy.ts';
-import type { ScannedSyncEntity } from '../engine.ts';
+import type { DirectUploadSpec, ScannedSyncEntity } from '../engine.ts';
 import { CloudOperationError, presentCloudError, sanitizeCloudDiagnostic, type CloudErrorCode } from '../errors.ts';
 import { semanticSystemBootstrapBytes } from '../payloadSource.ts';
 import { parsePdfAnnotationStorageId } from '../../../lib/pdfAnnotationStorage.ts';
@@ -21,7 +21,7 @@ import {
 } from './transferScheduler.ts';
 
 const payloadHashes = new WeakMap<SyncV2LocalSource, { account: string; cache: ExactPayloadHashCache; trimTimer: ReturnType<typeof setTimeout> | null }>();
-const HASH_CACHE_IDLE_TRIM_MS = 15_000;
+const HASH_CACHE_IDLE_TRIM_MS = 3_000;
 
 const keyOf = (value: { kind?: SyncEntityKind; entityType?: SyncEntityKind; id?: string; entityId?: string }) => `${value.kind ?? value.entityType}:${value.id ?? value.entityId}`;
 const phase: Record<SyncEntityKind, number> = { workspace: 0, folder: 1, notebook: 2, notebookSection: 3, notebookPage: 4, canvasFile: 4, pageContent: 5, pageDrawing: 5, canvasScene: 5, customBlock: 6, asset: 7 };
@@ -135,6 +135,23 @@ function providerForCycle(
         metadata.delete(hash); objects.delete(hash);
       }
     },
+    putLocalObjectIfAbsent: provider.putLocalObjectIfAbsent
+      ? async (wsId, spec, options) => {
+        metadata.delete(spec.hash); objects.delete(spec.hash); verifiedHashes.delete(spec.hash);
+        await gate();
+        try {
+          return await raceAbort(provider.putLocalObjectIfAbsent!(wsId, spec, options));
+        } finally {
+          metadata.delete(spec.hash); objects.delete(spec.hash);
+        }
+      }
+      : undefined,
+    downloadAssetToDisk: provider.downloadAssetToDisk
+      ? async (hash) => {
+        await gate();
+        return await raceAbort(provider.downloadAssetToDisk!(hash));
+      }
+      : undefined,
   };
 }
 
@@ -229,6 +246,13 @@ async function localRecord(
 ): Promise<{ entity: ScannedSyncEntity; hash: string | null; bootstrapIdentityHash: string | null }> {
   if (slicer?.shouldYield()) await slicer.checkpoint();
   if (!entity.tombstone && entity.precomputedHash) {
+    if (entity.bootstrapIdentityHash !== undefined) {
+      return {
+        entity,
+        hash: entity.precomputedHash,
+        bootstrapIdentityHash: entity.bootstrapIdentityHash,
+      };
+    }
     const bootstrapIdentity = entity.bytes
       ? semanticSystemBootstrapBytes(entity.entityType, entity.entityId, entity.bytes)
       : null;
@@ -848,13 +872,14 @@ export async function runCloudSyncV2(input: {
       // null profile would turn an interrupted handoff into false conflicts.
       const initialAdoption = baselineRecords.length === 0;
       const keys = [...new Set([...localByKey.keys(), ...remoteByKey.keys()])].sort();
-      const downloads: Array<{ record: SyncV2Record; bytes: Uint8Array }> = [];
+      const downloads: Array<{ record: SyncV2Record; bytes: Uint8Array; alreadyWrittenToDisk?: boolean }> = [];
       const preservedDuringAdoption = new Set<string>();
       const uploads: Array<{
         record: SyncV2Record;
         bytes: Uint8Array | null;
         byteLength?: number;
         loadBytes?: () => Promise<Uint8Array | null>;
+        directUploadSpec?: DirectUploadSpec;
       }> = [];
       let remoteDivergentSkippedInUploadOnly = 0;
       const nextRecords = new Map(remoteByKey);
@@ -1021,16 +1046,21 @@ export async function runCloudSyncV2(input: {
           // The upload must carry the record's actual tombstone state: a
           // locally deleted record that was never published is a tombstone
           // upload (null hash), never a live record with a null hash.
+          const canDirectUpload = !local.entity.tombstone
+            && Boolean(local.entity.directUploadSpec)
+            && Boolean(input.provider.putLocalObjectIfAbsent)
+            && !local.entity.bytes;
           const isLazyLargeAsset = !local.entity.tombstone && local.entity.entityType === 'asset' && Boolean(local.entity.loadBytes) && !local.entity.bytes;
-          const uploadBytes = local.entity.tombstone || isLazyLargeAsset ? null : await resolveEntityBytes(local.entity, slicer);
-          if (!local.entity.tombstone && !isLazyLargeAsset && !uploadBytes) {
+          const uploadBytes = local.entity.tombstone || canDirectUpload || isLazyLargeAsset ? null : await resolveEntityBytes(local.entity, slicer);
+          if (!local.entity.tombstone && !canDirectUpload && !isLazyLargeAsset && !uploadBytes) {
             throw v2Failure('local-scan', 'local-payload-unavailable', 'load-local', local.entity.entityType);
           }
           uploads.push({
             record: { kind: local.entity.entityType, id: local.entity.entityId, parentId: local.entity.parentId, hash: local.hash, baseHash: base?.baseHash ?? null, tombstone: local.entity.tombstone, ...(local.entity.entityType === 'asset' && !local.entity.tombstone ? { encoding: 'asset-envelope-v1' as const } : {}) },
             bytes: uploadBytes,
             byteLength: uploadBytes?.byteLength ?? local.entity.byteLength,
-            loadBytes: isLazyLargeAsset ? () => resolveEntityBytes(local.entity, slicer) : undefined,
+            loadBytes: (canDirectUpload || isLazyLargeAsset) ? () => resolveEntityBytes(local.entity, slicer) : undefined,
+            directUploadSpec: canDirectUpload ? local.entity.directUploadSpec : undefined,
           });
           return;
         }
@@ -1041,6 +1071,12 @@ export async function runCloudSyncV2(input: {
           }
           if (deviceMode === 'upload-only') {
             remoteDivergentSkippedInUploadOnly += 1;
+            return;
+          }
+          if (remote.kind === 'asset' && input.provider.downloadAssetToDisk) {
+            const downloaded = await input.provider.downloadAssetToDisk(remote.hash!);
+            downloads.push({ record: remote, bytes: new Uint8Array(0), alreadyWrittenToDisk: true });
+            noteDownload(downloaded.byteLength);
             return;
           }
           const bytes = await readRemoteObjectWithExactReplica(input.provider, remote.hash!, { workspaceId, entityKind: remote.kind, entityId: remote.id }, local);
@@ -1065,12 +1101,14 @@ export async function runCloudSyncV2(input: {
           return;
         }
 
-        const isLazyAssetUploadOnly = deviceMode === 'upload-only'
-          && !local.entity.tombstone
-          && local.entity.entityType === 'asset'
-          && Boolean(local.entity.loadBytes)
+        const canDirectUploadExisting = !local.entity.tombstone
+          && Boolean(local.entity.directUploadSpec)
+          && Boolean(input.provider.putLocalObjectIfAbsent)
           && !local.entity.bytes
           && Boolean(base);
+        const isLazyAssetUploadOnly = deviceMode === 'upload-only'
+          && !local.entity.tombstone
+          && (canDirectUploadExisting || (local.entity.entityType === 'asset' && Boolean(local.entity.loadBytes) && !local.entity.bytes && Boolean(base)));
         const localBytesForDiff = !local.entity.tombstone && !isLazyAssetUploadOnly ? await resolveEntityBytes(local.entity, slicer) : null;
         // Even with an incomplete baseline, identical document content is
         // proof of convergence. Browser ownership/bookkeeping bytes need not
@@ -1125,6 +1163,7 @@ export async function runCloudSyncV2(input: {
             bytes: localBytesForDiff,
             byteLength: localBytesForDiff?.byteLength ?? local.entity.byteLength,
             loadBytes: isLazyAssetUploadOnly ? () => resolveEntityBytes(local.entity, slicer) : undefined,
+            directUploadSpec: canDirectUploadExisting ? local.entity.directUploadSpec : undefined,
           });
           return;
         }
@@ -1255,9 +1294,11 @@ export async function runCloudSyncV2(input: {
       // dual-lane adaptive pools (small notes fast lane + bounded large lane).
       // Drain every worker on failure before returning; publication remains
       // strictly after all verification.
+      // Keep immutable object uploads preemptible so background sync yields
+      // cleanly when the user resumes writing; only the manifest/catalog commit
+      // phase below is non-preemptible.
       if (uploads.length > 0 || downloads.length > 0 || repairedMissingRecords > 0 || !manifest) {
         await slicer.checkpoint();
-        inCommitPhase = true;
       }
       const hasBatchCheck = cycleProvider.supportsBatchMetadata;
       const precheckedUploadHashes = liveUploads.length > 0
@@ -1268,11 +1309,23 @@ export async function runCloudSyncV2(input: {
         currentEntity = upload.record;
         currentStage = 'object-upload';
         assertCurrent();
-        if (!upload.record.tombstone && upload.record.hash && (upload.bytes || upload.loadBytes)) {
+        if (!upload.record.tombstone && upload.record.hash && (upload.bytes || upload.loadBytes || upload.directUploadSpec)) {
           const alreadyPresentSize = precheckedUploadHashes.get(upload.record.hash);
           const knownLocalLen = upload.bytes?.byteLength ?? upload.byteLength;
           if (alreadyPresentSize !== undefined && (knownLocalLen === undefined || alreadyPresentSize === knownLocalLen)) {
             upload.bytes = null;
+          } else if (upload.directUploadSpec && !upload.bytes && input.provider.putLocalObjectIfAbsent) {
+            const put = await input.provider.putLocalObjectIfAbsent(
+              workspaceId,
+              upload.directUploadSpec,
+              hasBatchCheck ? { skipExistenceCheck: true } : undefined,
+            );
+            if (put === 'uploaded') result.uploaded += 1;
+            const metadata = await input.provider.getObjectMetadata(upload.record.hash);
+            if (!metadata || (knownLocalLen !== undefined && metadata.size !== knownLocalLen)) {
+              throw v2Failure('object-upload', 'uploaded-object-unavailable', 'verify-upload', upload.record.kind);
+            }
+            uploadTracker.addBytes(knownLocalLen ?? metadata.size);
           } else {
             let loadedBytes = upload.bytes;
             try {
@@ -1389,6 +1442,7 @@ export async function runCloudSyncV2(input: {
       let workspaceCatalogDirty = false;
       if (manifestChanged && committedManifest) {
         await slicer.checkpoint();
+        inCommitPhase = true;
         currentEntity = undefined;
         currentStage = 'manifest-write';
         assertCurrent();
@@ -1569,7 +1623,7 @@ export async function runCloudSyncV2(input: {
         traceSyncStage(traceRunId, 'baseline-staged', { workspace: anonymizeWorkspaceId(workspaceId), records: nextBaselines.size, downloadsApplied: downloads.length });
       }
       recordWorkspaceOutcome(workspaceId, workspaceClassification, 'synced');
-      if (workspaceClassification === 'healthy' && committedManifest && remoteDivergentSkippedInUploadOnly === 0) {
+      if (workspaceClassification === 'healthy' && committedManifest && (remoteDivergentSkippedInUploadOnly === 0 || deviceMode === 'upload-only')) {
         pendingCleanSyncs.push([workspaceId, committedManifest.revision]);
       }
       traceSyncStage(traceRunId, 'workspace-done', { workspace: anonymizeWorkspaceId(workspaceId), classification: workspaceClassification, downloads: downloads.length, uploads: uploads.length });

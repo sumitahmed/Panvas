@@ -4,7 +4,7 @@ import { DrawingEngine } from '@/components/notebook/engine/DrawingEngine';
 import { ImageManager } from '@/components/notebook/engine/ImageManager';
 import { LayerManager } from '@/components/notebook/engine/LayerManager';
 import { ShapeManager } from '@/components/notebook/engine/ShapeManager';
-import { ViewportManager } from '@/components/notebook/engine/ViewportManager';
+import { MAX_INACTIVE_PAGE_RENDER_ZOOM, ViewportManager } from '@/components/notebook/engine/ViewportManager';
 import { DEFAULT_PAGE_LAYER_ID, type DrawingData, type TextObject } from '@/components/notebook/engine/drawingTypes';
 import { pdfRotationMatrix, type pdfSurroundingGeometry } from '@/components/notebook/engine/pdfCoordinates';
 import { useFullDarkView } from '@/hooks/useFullDarkView';
@@ -51,14 +51,15 @@ function StaticAnnotations({ drawing: data, geometry, rotation, scale, rasterSca
   }, []);
   useLayoutEffect(() => { runtime.drawing.setFullDarkView(fullDarkView); }, [runtime, fullDarkView]);
   useLayoutEffect(() => {
-    if (!canvasRef.current) return;
+    if (hidden || !canvasRef.current) return;
     runtime.viewport.setPageCoordinateTransform(rotation, geometry.sheet.width, geometry.sheet.height, geometry.offset.x, geometry.offset.y);
     runtime.layers.setData(data.layers, data.activeLayerId);
     const validLayerIds = new Set(runtime.layers.getLayers().map(layer => layer.id));
     const fallbackLayerId = validLayerIds.has(DEFAULT_PAGE_LAYER_ID) ? DEFAULT_PAGE_LAYER_ID : runtime.layers.getLayers()[0].id;
     const withLayer = <T extends { layerId?: string }>(object: T) => ({ ...object, layerId: object.layerId && validLayerIds.has(object.layerId) ? object.layerId : fallbackLayerId });
-    runtime.drawing.setScaleMultiplier(rasterScale);
-    const next = `${geometry.visual.width}:${geometry.visual.height}:${rasterScale}`;
+    const inactiveScale = Math.min(rasterScale, MAX_INACTIVE_PAGE_RENDER_ZOOM);
+    runtime.drawing.setScaleMultiplier(inactiveScale);
+    const next = `${geometry.visual.width}:${geometry.visual.height}:${inactiveScale}`;
     if (configuration.current !== next) {
       runtime.drawing.setCanvas(canvasRef.current, geometry.visual.width, geometry.visual.height);
       configuration.current = next;
@@ -70,7 +71,7 @@ function StaticAnnotations({ drawing: data, geometry, rotation, scale, rasterSca
     runtime.images.adoptDecodedImages(decodedSource, images.map(image => image.fileId));
     runtime.images.setImages(images);
     runtime.drawing.redraw();
-  }, [runtime, decodedSource, data.objects, data.strokes, data.shapes, data.layers, data.activeLayerId, data.version, geometry.sheet.width, geometry.sheet.height, geometry.offset.x, geometry.offset.y, geometry.visual.width, geometry.visual.height, rotation, rasterScale]);
+  }, [hidden, runtime, decodedSource, data.objects, data.strokes, data.shapes, data.layers, data.activeLayerId, data.version, geometry.sheet.width, geometry.sheet.height, geometry.offset.x, geometry.offset.y, geometry.visual.width, geometry.visual.height, rotation, rasterScale]);
   useLayoutEffect(() => {
     onImagesReady(sourcePage, runtime.images);
     return () => { onImagesReady(sourcePage, null); runtime.drawing.detachCanvas(true); runtime.images.destroy(); };

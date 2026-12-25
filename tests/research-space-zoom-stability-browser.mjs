@@ -22,7 +22,7 @@ const server = await createServer({
   mode: 'web',
   cacheDir: path.join(outDir, 'vite-cache'),
   optimizeDeps: { entries: ['tests/fixtures/notebook-responsive.html'] },
-  server: { port: 0, open: false },
+  server: { port: 0, open: false, hmr: false, watch: null },
 });
 
 let browser;
@@ -90,7 +90,7 @@ const ensureResearchSpaceOpen = async (page) => {
 const sourceFrameScreenMetrics = page => page.evaluate(() => {
   const scroller = document.querySelector('.notebook-viewport');
   const pageEl = document.querySelector('[data-page-index="0"]');
-  const sourceOutline = pageEl?.querySelector('.border-panvas-border-default\\/45');
+  const sourceOutline = pageEl?.querySelector('.panvas-pr-ns, .border-panvas-border-default\\/45');
   const target = sourceOutline ?? pageEl;
   const rect = target.getBoundingClientRect();
   return {

@@ -112,6 +112,10 @@ export interface Shape extends BasePageObject {
 export interface TextObject extends BasePageObject {
   type: 'text';
   fontFamily?: string;
+  /** Optional line-height multiplier (e.g. 1.0 - 3.0; defaults to 1.3). */
+  lineHeight?: number;
+  /** Optional paragraph bottom spacing in em (e.g. 0 - 2.0; defaults to 0.25). */
+  paragraphSpacing?: number;
   x: number;
   y: number;
   width: number;

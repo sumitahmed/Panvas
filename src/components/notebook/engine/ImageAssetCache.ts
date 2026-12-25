@@ -4,7 +4,7 @@ export type MipTier = 128 | 256 | 512 | 1024 | 2048 | 'original';
 export type ImageLoadPriority = 'visible' | 'prefetch';
 
 const NUMERIC_TIERS: readonly (128 | 256 | 512 | 1024 | 2048)[] = [128, 256, 512, 1024, 2048];
-const DESKTOP_BUDGET_BYTES = 96 * 1024 * 1024;
+const DESKTOP_BUDGET_BYTES = 64 * 1024 * 1024;
 const MOBILE_BUDGET_BYTES = 32 * 1024 * 1024;
 const MAX_CACHED_BLOB_BYTES = 16 * 1024 * 1024;
 const DEFAULT_MAX_CONCURRENT = 4;

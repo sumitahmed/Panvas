@@ -420,7 +420,15 @@ export class InputManager {
     this.canvas = canvas;
     this.rulerManager.setEnabled(this.toolManager.getState().rulerEnabled);
     let previousToolMode = this.toolManager.getState().mode;
+    let previousDrawingTool = this.toolManager.getState().drawingTool;
     this.unsubscribeToolState = this.toolManager.subscribe((state) => {
+      const modeChanged = state.mode !== previousToolMode;
+      const drawingToolChanged = state.mode === 'draw' && state.drawingTool !== previousDrawingTool;
+      if (modeChanged || drawingToolChanged) {
+        // Cancel any orphaned in-flight ink/lasso/shape gesture immediately so
+        // Pen <-> Select switches can never stay stuck in the previous gesture.
+        this.cancelTransientInteraction();
+      }
       if (state.mode === 'select' && previousToolMode !== 'select') this.drawingEngine.warmSelectionBacking?.();
       else if (state.mode !== 'select' && previousToolMode === 'select') this.drawingEngine.releaseSelectionSurfaces?.();
       if (state.mode !== 'select') {
@@ -456,6 +464,7 @@ export class InputManager {
         this.clearHoldSnap(true);
       }
       previousToolMode = state.mode;
+      previousDrawingTool = state.drawingTool;
       if (state.mode !== 'draw' || state.drawingTool !== 'laser') {
         this.laserPointerActive = false;
         this.laserManager.clear();

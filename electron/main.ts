@@ -99,6 +99,8 @@ function createWindow() {
   win = new BrowserWindow({
     width: testBounds ? Number(testBounds[1]) : Math.round(Math.min(workArea.width * 0.82, 1560)),
     height: testBounds ? Number(testBounds[2]) : Math.round(Math.min(workArea.height * 0.88, 980)),
+    // Match Panvas's primary surface background so startup/resizes never flash bare white.
+    backgroundColor: '#191c1d',
     // Half-window layouts on 1366px laptops and tablet-sized windows must stay
     // usable: below this the responsive toolbar falls into compact mode and the
     // sidebar can no longer be compensated for by the main content area.
@@ -252,7 +254,12 @@ if (!gotSingleInstanceLock) {
   });
 
   let discordRpcDestroyed = false;
+  let discordRpcStartTimer: ReturnType<typeof setTimeout> | null = null;
   app.on('before-quit', () => {
+    if (discordRpcStartTimer !== null) {
+      clearTimeout(discordRpcStartTimer);
+      discordRpcStartTimer = null;
+    }
     if (!discordRpcDestroyed) {
       discordRpcDestroyed = true;
       if (discordRpcPromise) void discordRpcPromise.then(m => m.destroyDiscordRpc());
@@ -261,6 +268,7 @@ if (!gotSingleInstanceLock) {
 
   app.on('before-quit', (event) => {
     if (mathOcrPromise) void mathOcrPromise.then(m => m.shutdownMathOcrWorker());
+    void import('./ipc/cloudsync-worker-host.js').then(m => m.shutdownCloudSyncWorker()).catch(() => {});
     if (aiSidecarPromise) void aiSidecarPromise.then((m) => m.shutdownAiSidecar());
     gracefulShutdown.handleBeforeQuit(event);
   });
@@ -285,12 +293,18 @@ if (!gotSingleInstanceLock) {
     ipcMain.handle('fileOpen:readApprovedFile', (e, filePath) => loadFileOpen().then((m) => m.handleFileOpenReadApproved(e, filePath)));
     void loadAuthProtocol().then((m) => m.dispatchAuthCallbackFromArgv(process.argv, win));
     void loadFileOpen().then((m) => m.dispatchOpenedFilesFromArgv(process.argv, win));
-    void loadDiscordRpc().then(m => m.initDiscordRpc({
-      debugLogs: !app.isPackaged,
-    }));
     void import('./ipc/cloudsync-handlers.js').then(({ registerCloudSyncHandlers }) => {
       registerCloudSyncHandlers(ipcMain);
       createWindow();
+      discordRpcStartTimer = setTimeout(() => {
+        discordRpcStartTimer = null;
+        if (!discordRpcDestroyed) {
+          void loadDiscordRpc().then(m => m.initDiscordRpc({
+            debugLogs: !app.isPackaged,
+          }));
+        }
+      }, 4_000);
+      discordRpcStartTimer.unref?.();
     });
   });
 }

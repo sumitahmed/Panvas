@@ -567,6 +567,93 @@ export class WorkspaceService {
     ]));
   }
 
+  /** Background-priority atomic binary write used by off-thread Cloud Sync downloads. */
+  async writeBinaryAssetBackground(
+    kind: 'pdf' | 'image' | 'audio',
+    id: string,
+    fileName: string,
+    mimeType: string,
+    bytes: Uint8Array,
+    createdAt: number,
+  ): Promise<void> {
+    if (!SAFE_SYNC_FILE_ID.test(id)) throw new Error('Invalid asset identifier.');
+    await this.ensureBaseDir();
+    await this.assertStorageRootAvailable();
+    const dir = kind === 'pdf' ? this.getPdfStoreDir() : kind === 'audio' ? this.getAudioStoreDir() : this.getImageStoreDir();
+    await fsPromises.mkdir(dir, { recursive: true });
+    await writeQueue.enqueue(path.join(dir, `${id}.bin`), bytes, 'background');
+    await writeQueue.enqueue(
+      path.join(dir, `${id}.meta.json`),
+      JSON.stringify({ id, fileName, mimeType, createdAt: Number.isFinite(createdAt) ? createdAt : Date.now() }),
+      'background',
+    );
+  }
+
+  /** Resolves read-only directory context for the isolated Cloud Sync worker. */
+  async getSyncWorkerWorkspaceContext(workspaceId: string): Promise<{
+    workspaceId: string;
+    workspaceDir: string | null;
+    isDeletedWorkspace: boolean;
+    workspaceSnapshotForDeleted: any | null;
+    assetReadDirs: { pdf: string[]; image: string[]; audio: string[] };
+  }> {
+    if (!SAFE_SYNC_FILE_ID.test(workspaceId)) throw new Error('Invalid workspace identifier.');
+    await this.ensureBaseDir();
+    const [pdfDirs, imageDirs, audioDirs] = await Promise.all([
+      this.getBinaryReadDirectories('pdf'),
+      this.getBinaryReadDirectories('image'),
+      this.getBinaryReadDirectories('audio'),
+    ]);
+    const assetReadDirs = { pdf: pdfDirs, image: imageDirs, audio: audioDirs };
+    const workspaceDir = await this.findWorkspaceDirByCanonicalId(workspaceId);
+    if (workspaceDir) {
+      const ws = await this.readWorkspaceJson(workspaceDir);
+      if (ws.deletedAt) {
+        return {
+          workspaceId,
+          workspaceDir: null,
+          isDeletedWorkspace: true,
+          workspaceSnapshotForDeleted: ws,
+          assetReadDirs,
+        };
+      }
+      return {
+        workspaceId,
+        workspaceDir,
+        isDeletedWorkspace: false,
+        workspaceSnapshotForDeleted: null,
+        assetReadDirs,
+      };
+    }
+    const discovered = await this.discoverWorkspaces();
+    const match = discovered.find((entry) => entry.workspace?.id === workspaceId);
+    if (!match) {
+      return {
+        workspaceId,
+        workspaceDir: null,
+        isDeletedWorkspace: false,
+        workspaceSnapshotForDeleted: null,
+        assetReadDirs,
+      };
+    }
+    if (match.workspace.deletedAt) {
+      return {
+        workspaceId,
+        workspaceDir: null,
+        isDeletedWorkspace: true,
+        workspaceSnapshotForDeleted: match.workspace,
+        assetReadDirs,
+      };
+    }
+    return {
+      workspaceId,
+      workspaceDir: match.workspaceDir,
+      isDeletedWorkspace: false,
+      workspaceSnapshotForDeleted: null,
+      assetReadDirs,
+    };
+  }
+
   private getPanvasDir(workspaceDir: string) {
     return path.join(workspaceDir, '.panvas');
   }

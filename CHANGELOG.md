@@ -2,6 +2,25 @@
 
 All notable Panvas changes are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.17.2] - 2026-12-25
+
+### Added
+
+- **Off-Thread Desktop Cloud Sync Worker**: Moved Electron workspace scanning, SHA-256 hashing, and direct disk-to-Drive / Drive-to-disk binary asset transfers into an isolated `panvas-cloud-sync` Electron `utilityProcess` (`electron/services/cloudSyncWorker.mjs`, unpacked via `asarUnpack`), eliminating multi-MB payload copies over IPC into the Renderer heap while keeping Upload-Only and Two-Way background sync active.
+- **Pasting Images & Text Directly Onto PDF Pages**: Wired `Ctrl+V` clipboard image and text paste onto PDF pages (`PdfWorkspace.tsx`, `clipboard:readImage` and `clipboard:readText` IPC with `requireTrustedSender`), reusing `ImageAssetCache` mipmaps with full select, move, resize, z-order, Undo/Redo, ink-over-image, reload persistence, `planPdfAnnotationRemap`, and annotated PDF export parity.
+- **Editable Research Space Inputs & Exact-Section Apply**: Made Research Space `TOP`, `RIGHT`, `BOTTOM`, `LEFT` and the `140 px` step/add amount directly editable numeric inputs and added `Apply to all pages in this section` scoped strictly to `page.sectionId === activeSectionId`.
+- **Editable Text Line & Paragraph Spacing**: Persisted per-object `lineHeight` and `paragraphSpacing` across `FloatingTextEditor`, `StaticTextPreview`, and PDF export, with quick presets (`1.0`, `1.15`, `1.3`, `1.5`, `1.8`), custom input, and a paragraph gap slider in the text formatting toolbar.
+- **Fullscreen Focus Timer Pill & Home Settings Button**: Kept the Focus Timer accessible at top-left in Fullscreen mode (`AppShell.tsx`) with shared external timer state and `148 px` toolbar clearance so it never overlaps the PDF page counter or fullscreen controls, and restored a direct Settings icon button on the Home/Library screen.
+
+### Fixed
+
+- **Cold-Start Lag & Startup Auto-Sync Deferral**: Deferred automatic background Cloud Sync on cold boot (`18 s` startup window plus interactive idle gating while keeping manual Sync now immediate), staggered PDF sidebar thumbnail renders sequentially after initial active-page paint, and deferred non-essential startup preloads (Panvas AI extension, study reminder check, Discord RPC).
+- **PDF & Image Stylus Lag and Pen/Select Tool Desync**: Eliminated per-stroke React re-renders, redundant `getDrawingData()` serialization, 22-page layout reflows, and hidden static canvas redraws in `PdfWorkspace.tsx`; GPU-isolated `.panvas-pdf-raster-canvas`; disabled `.textLayer` pointer-events while ink/eraser tools are active; cancelled transient gestures on tool switches in `InputManager.ts`; and synchronized active tool state across mounted PDF page engines.
+- **Text Tool Visuals & 1-Click Chained Formatting**: Suppressed the default Chromium orange/gold `.ProseMirror:focus` outline, replaced the heavy text box border with a crisp `1px` editing border and subtle translucent backing, sanitized bloated inline styles on pasted HTML, and fixed 1-click chained formatting (Bold, Underline, Bullet List, Font Size, Spacing) without re-selecting text.
+- **PDF Text Copy (`"Could not copy"`)**: Preserved PDF text selection on popover clicks, guarded `Ctrl+C` inside `.textLayer`, and added a sender-checked native Electron `clipboard:writeText` IPC fallback plus a web textarea copy fallback.
+- **Stylus Press-and-Hold Popup Guard & Section-Only Background Scope**: Suppressed accidental Windows stylus press-and-hold context menus and false-positive `circleToSelect` triggers while inking, hid the floating ink selection pill when the context menu is open, and restricted batch background/page-format apply strictly to the current section (`page.sectionId === activeSectionId`).
+- **GitHub Issue #6 Export Stack Overflow & Stroke-Size Parity**: Replaced stack-bound spread/recursion patterns in PDF export and stroke drawing so heavy 10-page handwritten notebooks export cleanly without `RangeError: Maximum call stack size exceeded`, unified Pen and Lasso/Selection stroke size presets (`1.2`, `2.4`, `3.6`, `6.0` px with `0.1` px step), and set theme-matched Electron `BrowserWindow` `backgroundColor` to prevent startup white flashes.
+
 ## [0.17.1] - 2026-12-19
 
 ### Added

@@ -393,8 +393,9 @@ test('gesture verdicts are invariant under page zoom for the same on-screen gest
     scribble: scribbleScreen(),
     wordZigzag: zigzagWordScreen(),
     word: inkFixture('word', 120, 1).raw,
-    circle: circleScreen(18),
-    arc: circleScreen(18, 300),
+    circle: circleScreen(32),
+    smallCircle: circleScreen(18),
+    arc: circleScreen(32, 300),
     ellipse: ellipseScreen(36, 24),
     tiltedOval: rotateScreenPoints(ellipseScreen(54, 24), 35),
     rectangle: rectangleScreen(84, 52),
@@ -425,6 +426,7 @@ test('gesture verdicts are invariant under page zoom for the same on-screen gest
       );
     }
     assert.equal(analyzeCircleGesture(toPage(cases.circle, zoom), zoom).isCircle, true, `circle accepted at zoom ${zoom}`);
+    assert.equal(analyzeCircleGesture(toPage(cases.smallCircle, zoom), zoom).isCircle, false, `small handwriting loop rejected at zoom ${zoom}`);
     assert.equal(analyzeCircleGesture(toPage(cases.arc, zoom), zoom).isCircle, false, `open arc rejected at zoom ${zoom}`);
     const shape = recognizeRoughShape(toPage(cases.ellipse, zoom), false, zoom);
     assert.equal(shape.isShape && shape.shapeType, 'ellipse', `ellipse recognized at zoom ${zoom}`);

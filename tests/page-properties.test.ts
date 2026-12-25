@@ -529,7 +529,7 @@ test('applying page defaults to notebook propagates template, line color, margin
 
   // Verify properties panel source isolates NoteSpaceControl from batch apply
   const panelSource = await readFile(new URL('../src/components/notebook/NotebookToolPropertiesPanel.tsx', import.meta.url), 'utf8');
-  assert.match(panelSource, /<NoteSpaceControl properties=\{properties\} onChange=\{onUpdateProperties\} \/>/);
+  assert.match(panelSource, /<NoteSpaceControl properties=\{properties\} onChange=\{onUpdateProperties\} onApplyToSection=\{onApplyNoteSpaceToSection\} \/>/);
   assert.match(panelSource, /executeBatchApply\(applicableUpdates\)/);
 });
 

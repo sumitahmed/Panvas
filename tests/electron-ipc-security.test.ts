@@ -17,6 +17,9 @@ const CLOUDSYNC_CHANNELS = [
   'cloudsync:driveV2:writeWorkspaceJson', 'cloudsync:driveV2:getObject', 'cloudsync:driveV2:putObjectIfAbsent',
   'cloudsync:driveV2:getMetadata',
   'cloudsync:driveV2:getMetadataBatch',
+  'cloudsync:worker:scanWorkspace',
+  'cloudsync:driveV2:putLocalObjectIfAbsent',
+  'cloudsync:driveV2:downloadAssetToDisk',
 ] as const;
 
 function rendererEvent(url: string, parent: unknown = null) {

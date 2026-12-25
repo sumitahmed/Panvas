@@ -452,7 +452,7 @@ test('PdfWorkspace removes overlapping bottom floating pill and uses docked non-
   assert.match(workspaceSrc, /resolvePdfResidentRadius/);
   assert.match(workspaceSrc, /LazyPdfPageContent/);
   assert.match(pageRendererSrc, /canvas\.width = 0;\s*\n\s*canvas\.height = 0;/);
-  assert.match(pageRendererSrc, /loadedPage\?\.cleanup\?\.\(\)/);
+  assert.match(pageRendererSrc, /abortController\.abort\(\)/);
 });
 
 test('Split View PDF+Notebook -> promote secondary fullscreen -> Exit Fullscreen restores Split View with zero errors', async () => {

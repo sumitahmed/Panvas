@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
-import { Archive, ArrowLeft, BarChart3, BookMarked, BookOpen, BriefcaseBusiness, ChevronDown, Clock3, Cloud, Download, FileEdit, FileSpreadsheet, FileText, Folder, FolderOpen, FolderTree, Grid2X2, Layers, List, MoreVertical, Palette, Plus, Presentation, RotateCcw, Search, Star, Trash2, Upload, Video, Wrench, X, type LucideIcon } from 'lucide-react';
+import { Archive, ArrowLeft, BarChart3, BookMarked, BookOpen, BriefcaseBusiness, ChevronDown, Clock3, Cloud, Download, FileEdit, FileSpreadsheet, FileText, Folder, FolderOpen, FolderTree, Grid2X2, Layers, List, MoreVertical, Palette, Plus, Presentation, RotateCcw, Search, Settings, Star, Trash2, Upload, Video, Wrench, X, type LucideIcon } from 'lucide-react';
 import { useLocation } from 'wouter';
 import { useShallow } from 'zustand/react/shallow';
 import { useWorkspaceStore } from '@/stores/workspaceStore';
@@ -776,6 +776,7 @@ export function LibraryWorkspace() {
           <div className="panvas-lw-acts">
             <input ref={importInputRef} type="file" accept=".panvas-backup.json,.json,.panvas-backup" onChange={handleImportBackup} className="hidden" />
             {view === 'trash' && <button type="button" disabled={trashBusy || !trashFiles.length} onClick={() => void handleDeleteAllTrash()} className={`${secBtn} text-panvas-accent-rose`}><Trash2 size={15} />Empty Trash</button>}
+            <button type="button" onClick={() => navigate('/app/settings')} aria-label="Settings" title="Settings" data-testid="home-settings-button" className={secBtn}><Settings size={15} /></button>
             <button type="button" onClick={() => setPdfStudioOpen(true)} className={secBtn}><Wrench size={15} />PDF Tools</button>
             <button type="button" disabled={backupBusy || !store.activeWorkspaceId} onClick={() => void handleExportBackup()} className={secBtn}><Download size={15} />Export Workspace Backup</button>
             <button type="button" disabled={backupBusy} onClick={() => void handleImportClick()} className={secBtn}><Upload size={15} />Restore Workspace Backup</button>

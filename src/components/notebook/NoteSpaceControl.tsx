@@ -1,9 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import type { PagePropertySet } from '@/types/notebook';
 import { resolvePageNoteSpace } from '@/lib/pageProperties';
 
-const STEP = 140;
+const DEFAULT_STEP = 140;
+const MIN_STEP = 1;
+const MAX_STEP = 2000;
 const MAX_SPACE = 6000;
 const sides = [
   ['Top', 'extraTop'],
@@ -12,14 +14,26 @@ const sides = [
   ['Left', 'extraLeft'],
 ] as const;
 
-export function NoteSpaceControl({ properties, onChange }: {
+export function NoteSpaceControl({ properties, onChange, onApplyToSection }: {
   properties: Partial<PagePropertySet>;
   onChange: (updates: Partial<PagePropertySet>) => void;
+  onApplyToSection?: (noteSpace: ReturnType<typeof resolvePageNoteSpace>) => Promise<void> | void;
 }) {
   const noteSpace = resolvePageNoteSpace(properties);
   const [expanded, setExpanded] = useState(false);
+  const [stepAmount, setStepAmount] = useState(DEFAULT_STEP);
+  const [stepDraft, setStepDraft] = useState(String(DEFAULT_STEP));
+  const [applying, setApplying] = useState(false);
+
+  const commitStep = () => {
+    const parsed = Math.round(Number(stepDraft.trim()));
+    const next = Number.isFinite(parsed) ? Math.max(MIN_STEP, Math.min(MAX_STEP, parsed)) : stepAmount;
+    setStepAmount(next);
+    setStepDraft(String(next));
+  };
+
   const updateSide = (key: typeof sides[number][1], value: number) => onChange({
-    [key]: Math.max(0, Math.min(MAX_SPACE, value)),
+    [key]: Math.max(0, Math.min(MAX_SPACE, Math.round(value))),
     ...(key === 'extraBottom' ? { extraHeight: 0 } : {}),
   });
   const hasSpace = Object.values(noteSpace).some(value => value > 0);
@@ -35,29 +49,125 @@ export function NoteSpaceControl({ properties, onChange }: {
       </button>
 
       {expanded && <div id="research-space-controls" className="border-t border-panvas-border-subtle p-3 pt-2.5">
-      {hasSpace && <div className="mb-2 flex justify-end"><button type="button" onClick={() => onChange({ extraTop: 0, extraRight: 0, extraBottom: 0, extraLeft: 0, extraHeight: 0 })} className="rounded px-1.5 py-1 text-2xs text-panvas-text-secondary hover:bg-panvas-bg-hover focus-ring">Reset all</button></div>}
-      <div className="flex items-center gap-3 rounded-lg border border-panvas-border-subtle bg-panvas-bg-primary p-2.5">
-        <SpaceMap noteSpace={noteSpace} />
-        <div className="grid min-w-0 flex-1 grid-cols-2 gap-1.5" aria-label="Research space directions">
-          {sides.filter(([label]) => properties.pageSize !== 'Infinite' || label === 'Top' || label === 'Bottom').map(([label, key]) => {
-            const value = noteSpace[label.toLowerCase() as keyof typeof noteSpace];
-            return <SideButton key={key} label={label} value={value} onDecrease={() => updateSide(key, value - STEP)} onIncrease={() => updateSide(key, value + STEP)} />;
-          })}
+        {hasSpace && <div className="mb-2 flex justify-end"><button type="button" onClick={() => onChange({ extraTop: 0, extraRight: 0, extraBottom: 0, extraLeft: 0, extraHeight: 0 })} className="rounded px-1.5 py-1 text-2xs text-panvas-text-secondary hover:bg-panvas-bg-hover focus-ring">Reset all</button></div>}
+        <div className="flex flex-col gap-2 rounded-lg border border-panvas-border-subtle bg-panvas-bg-primary p-2.5">
+          <div className="flex justify-center"><SpaceMap noteSpace={noteSpace} /></div>
+          <div className="grid min-w-0 grid-cols-2 gap-1.5" aria-label="Research space directions">
+            {sides.filter(([label]) => properties.pageSize !== 'Infinite' || label === 'Top' || label === 'Bottom').map(([label, key]) => {
+              const value = noteSpace[label.toLowerCase() as keyof typeof noteSpace];
+              return (
+                <SideButton
+                  key={key}
+                  label={label}
+                  value={value}
+                  onCommit={(next) => updateSide(key, next)}
+                  onDecrease={() => updateSide(key, value - stepAmount)}
+                  onIncrease={() => updateSide(key, value + stepAmount)}
+                />
+              );
+            })}
+          </div>
         </div>
-      </div>
-      <button type="button" onClick={() => onChange({ extraTop: Math.min(MAX_SPACE, noteSpace.top + STEP), extraRight: properties.pageSize === 'Infinite' ? noteSpace.right : Math.min(MAX_SPACE, noteSpace.right + STEP), extraBottom: Math.min(MAX_SPACE, noteSpace.bottom + STEP), extraLeft: properties.pageSize === 'Infinite' ? noteSpace.left : Math.min(MAX_SPACE, noteSpace.left + STEP), extraHeight: 0 })} className="mt-2 w-full rounded-md border border-panvas-border-default bg-panvas-bg-primary px-2 py-1.5 text-xs font-medium text-panvas-text-primary hover:bg-panvas-bg-hover focus-ring">Add {STEP} px around page</button>
+        <div className="mt-2 flex items-center gap-1.5">
+          <label className="flex shrink-0 items-center gap-1 rounded-md border border-panvas-border-default bg-panvas-bg-primary px-1.5 py-1 text-[10px] text-panvas-text-tertiary">
+            <span>Step</span>
+            <input
+              type="number"
+              inputMode="numeric"
+              min={MIN_STEP}
+              max={MAX_STEP}
+              aria-label="Research space step pixels"
+              data-testid="research-space-step-input"
+              value={stepDraft}
+              onChange={(e) => setStepDraft(e.target.value)}
+              onBlur={commitStep}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') { commitStep(); e.currentTarget.blur(); }
+                else if (e.key === 'Escape') { setStepDraft(String(stepAmount)); e.currentTarget.blur(); }
+              }}
+              className="w-11 bg-transparent text-right text-[11px] font-medium tabular-nums text-panvas-text-primary [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none focus:outline-none"
+            />
+            <span>px</span>
+          </label>
+          <button
+            type="button"
+            data-testid="research-space-add-around-btn"
+            onClick={() => onChange({
+              extraTop: Math.min(MAX_SPACE, noteSpace.top + stepAmount),
+              extraRight: properties.pageSize === 'Infinite' ? noteSpace.right : Math.min(MAX_SPACE, noteSpace.right + stepAmount),
+              extraBottom: Math.min(MAX_SPACE, noteSpace.bottom + stepAmount),
+              extraLeft: properties.pageSize === 'Infinite' ? noteSpace.left : Math.min(MAX_SPACE, noteSpace.left + stepAmount),
+              extraHeight: 0,
+            })}
+            className="min-w-0 flex-1 rounded-md border border-panvas-border-default bg-panvas-bg-primary px-2 py-1.5 text-xs font-medium text-panvas-text-primary hover:bg-panvas-bg-hover focus-ring"
+          >
+            Add {stepAmount} px around page
+          </button>
+        </div>
+        {onApplyToSection && (
+          <button
+            type="button"
+            data-testid="research-space-apply-section-btn"
+            disabled={applying}
+            onClick={async () => {
+              setApplying(true);
+              try { await onApplyToSection(noteSpace); }
+              finally { setApplying(false); }
+            }}
+            className="mt-2 w-full rounded-md border border-panvas-border-default bg-panvas-bg-primary px-2 py-1.5 text-xs font-medium text-panvas-text-primary hover:bg-panvas-bg-hover disabled:opacity-50 focus-ring"
+          >
+            Apply to all pages in this section
+          </button>
+        )}
       </div>}
     </section>
   );
 }
 
-function SideButton({ label, value, onDecrease, onIncrease }: { label: string; value: number; onDecrease: () => void; onIncrease: () => void }) {
+function SideButton({ label, value, onCommit, onDecrease, onIncrease }: {
+  label: string;
+  value: number;
+  onCommit: (next: number) => void;
+  onDecrease: () => void;
+  onIncrease: () => void;
+}) {
+  const [draft, setDraft] = useState(String(Math.round(value)));
+  useEffect(() => {
+    setDraft(String(Math.round(value)));
+  }, [value]);
+
+  const commit = () => {
+    const parsed = Math.round(Number(draft.trim()));
+    if (!Number.isFinite(parsed)) {
+      setDraft(String(Math.round(value)));
+      return;
+    }
+    const clamped = Math.max(0, Math.min(MAX_SPACE, parsed));
+    setDraft(String(clamped));
+    if (clamped !== Math.round(value)) onCommit(clamped);
+  };
+
   return <div className="min-w-0 rounded-md border border-panvas-border-subtle bg-panvas-bg-secondary/60 p-1">
     <div className="mb-0.5 truncate px-1 text-[9px] font-semibold uppercase tracking-wide text-panvas-text-tertiary">{label}</div>
-    <div className="flex items-center justify-between">
-      <button type="button" onClick={onDecrease} disabled={value <= 0} className="grid h-6 w-6 place-items-center rounded text-sm text-panvas-text-secondary hover:bg-panvas-bg-hover focus-ring disabled:opacity-25" aria-label={`Remove ${label.toLowerCase()} research space`}>−</button>
-      <span className="min-w-8 text-center text-[10px] font-medium tabular-nums text-panvas-text-primary">{Math.round(value)}</span>
-      <button type="button" onClick={onIncrease} className="grid h-6 w-6 place-items-center rounded text-sm text-panvas-text-secondary hover:bg-panvas-bg-hover focus-ring" aria-label={`Add ${label.toLowerCase()} research space`}>+</button>
+    <div className="flex items-center justify-between gap-0.5">
+      <button type="button" onClick={onDecrease} disabled={value <= 0} className="grid h-6 w-5 shrink-0 place-items-center rounded text-sm text-panvas-text-secondary hover:bg-panvas-bg-hover focus-ring disabled:opacity-25" aria-label={`Remove ${label.toLowerCase()} research space`}>−</button>
+      <input
+        type="number"
+        inputMode="numeric"
+        min={0}
+        max={MAX_SPACE}
+        aria-label={`${label} research space pixels`}
+        data-testid={`research-space-input-${label.toLowerCase()}`}
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') { commit(); e.currentTarget.blur(); }
+          else if (e.key === 'Escape') { setDraft(String(Math.round(value))); e.currentTarget.blur(); }
+        }}
+        className="w-12 min-w-0 flex-1 bg-transparent text-center text-[11px] font-medium tabular-nums text-panvas-text-primary [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none focus:rounded focus:bg-panvas-bg-primary focus:outline-none focus:ring-1 focus:ring-panvas-accent-blue"
+      />
+      <button type="button" onClick={onIncrease} className="grid h-6 w-5 shrink-0 place-items-center rounded text-sm text-panvas-text-secondary hover:bg-panvas-bg-hover focus-ring" aria-label={`Add ${label.toLowerCase()} research space`}>+</button>
     </div>
   </div>;
 }

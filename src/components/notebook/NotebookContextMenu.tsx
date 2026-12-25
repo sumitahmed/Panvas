@@ -171,6 +171,7 @@ export const NotebookContextMenu: React.FC<NotebookContextMenuProps> = ({
         transition={{ duration: 0.1, ease: 'easeOut' }}
         className="panvas-overlay min-w-0 rounded-lg border border-panvas-border-default bg-panvas-bg-elevated p-1 shadow-2xl backdrop-blur-md select-none text-xs"
         style={{ width: menuWidth, maxHeight: 'min(400px,var(--panvas-overlay-max-height,calc(100dvh - 24px)))', overflowY: 'auto' }}
+        data-notebook-context-menu="true"
         aria-label={editor ? 'Document block menu' : 'Canvas context menu'}
         onContextMenu={(e) => e.preventDefault()}
       >

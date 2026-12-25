@@ -93,7 +93,10 @@ export class WriteQueue {
         this.backgroundQueue = remainingBg;
       }
 
-      for (const [filePath, tasks] of taskMap.entries()) {
+      const entries = [...taskMap.entries()];
+      const passLimit = isForegroundPass ? entries.length : 1;
+      for (let i = 0; i < Math.min(passLimit, entries.length); i += 1) {
+        const [filePath, tasks] = entries[i];
         tasks.sort((a, b) => a.seq - b.seq);
         const latest = tasks[tasks.length - 1];
         try {
@@ -103,6 +106,13 @@ export class WriteQueue {
           const failure = error instanceof Error ? error : new Error('Atomic write failed.');
           this.lastFailure ??= failure;
           tasks.forEach(({ reject }) => reject(failure));
+        }
+      }
+      if (!isForegroundPass && entries.length > 1) {
+        // Yield remaining background writes back to the queue in original order
+        // so any foreground interactive save that arrived during this write preempts them immediately.
+        for (let i = entries.length - 1; i >= 1; i -= 1) {
+          this.backgroundQueue.unshift(...entries[i][1]);
         }
       }
     } finally {

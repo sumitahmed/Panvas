@@ -75,7 +75,9 @@ export function StudyReminderWatcher() {
       }
     };
 
-    void checkDue();
+    const initialTimerId = window.setTimeout(() => {
+      void checkDue();
+    }, 5_000);
     const intervalId = window.setInterval(() => {
       void checkDue();
     }, CHECK_INTERVAL_MS);
@@ -86,6 +88,7 @@ export function StudyReminderWatcher() {
     return () => {
       disposed = true;
       waitController?.abort();
+      window.clearTimeout(initialTimerId);
       window.clearInterval(intervalId);
       unsub();
     };

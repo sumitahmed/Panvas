@@ -31,7 +31,26 @@ function PanvasAiHostInner({ hideAppChrome = false }: { hideAppChrome?: boolean 
   hideChromeRef.current = hideAppChrome;
 
   useEffect(() => {
-    void loadPanvasAiExtension().catch(() => {});
+    let cancelled = false;
+    let idleId: number | null = null;
+    const timerId = window.setTimeout(() => {
+      if (cancelled) return;
+      const run = () => {
+        if (!cancelled) void loadPanvasAiExtension().catch(() => {});
+      };
+      if (typeof (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback === 'function') {
+        idleId = (window as unknown as { requestIdleCallback: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback(run, { timeout: 2_000 });
+      } else {
+        run();
+      }
+    }, 4_000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timerId);
+      if (idleId !== null && typeof (window as unknown as { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback === 'function') {
+        (window as unknown as { cancelIdleCallback: (id: number) => void }).cancelIdleCallback(idleId);
+      }
+    };
   }, []);
 
   useEffect(() => {

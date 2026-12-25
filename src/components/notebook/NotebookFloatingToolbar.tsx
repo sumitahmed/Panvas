@@ -8,7 +8,7 @@ import { createPortal } from 'react-dom';
 import { useShallow } from 'zustand/react/shallow';
 import {
   Bold, Italic, Underline, Heading1, Heading2, Heading3,
-  List, ListChecks, Quote, Code2,
+  List, ListChecks, Quote, Code2, Plus, ArrowUpDown,
   Highlighter, Eraser, MousePointer2, Square, Circle, ArrowRight, Minus, Slash, Type, Hand,
   Undo2, Redo2, X, MoreHorizontal, ChevronLeft, ChevronRight, ChevronUp, Maximize2, Minimize2, PanelLeft, PanelRight,
   Strikethrough, AlignLeft, AlignCenter, AlignRight, AlignJustify, ListOrdered, Palette, PaintBucket, Image as ImageIcon, Ruler, StickyNote, Languages,
@@ -25,6 +25,7 @@ import {
 import { WritingToolIcon } from './WritingToolIcons';
 import { FloatingImageControls } from './FloatingImageControls';
 import { FloatingInkSelectionToolbar } from './FloatingInkSelectionToolbar';
+import { UNIFIED_PEN_QUICK_THICKNESS_PRESETS } from './strokeSizePresets';
 import { DocumentationControls, DocumentationTabs, type DocumentationSection } from './DocumentationControls';
 import { runDocumentLayoutHistory } from './documentLayoutTransition';
 import { requestDocumentationLink } from './notebookLinkEditing';
@@ -32,7 +33,15 @@ import { TextFontPicker } from './TextFontPicker';
 import { TextColorPalette } from './TextColorPalette';
 import { useTextHighlightMode } from './useTextHighlightMode';
 import { NotebookWorkspaceControls } from './NotebookWorkspaceControls';
-import { applyNotebookTextFont } from './textTypography';
+import {
+  applyNotebookTextFont,
+  applyNotebookTextSpacing,
+  clampTextLineHeight,
+  clampTextParagraphSpacing,
+  DEFAULT_TEXT_LINE_HEIGHT,
+  DEFAULT_TEXT_PARAGRAPH_SPACING,
+  TEXT_LINE_HEIGHT_PRESETS,
+} from './textTypography';
 import type { Editor } from '@tiptap/react';
 import type { NotebookEngine } from './engine/NotebookEngine';
 import { isLinearShapeType, type DrawingToolId, type EraserMode, type ShapeType, type StrokePattern, type ToolState } from './engine/drawingTypes';
@@ -141,7 +150,7 @@ const QUICK_COLOR_PRESETS: Record<DrawingTool, readonly string[]> = {
 };
 
 const QUICK_THICKNESS_PRESETS: Record<DrawingTool, readonly number[]> = {
-  pen: [1.2, 2.4, 3.6],
+  pen: UNIFIED_PEN_QUICK_THICKNESS_PRESETS,
   pencil: [1, 1.5, 2.5],
   marker: [3, 5, 8],
   highlighter: [8, 12, 16],
@@ -1607,41 +1616,71 @@ function TextFormatMenuContent({ engine, commandEditor, applyTextCommand, onDism
 function TextFormattingStrip({ editor, engine, enabled }: { editor: Editor | null; engine: NotebookEngine; enabled: boolean }) {
   useProExtensionRegistry();
   const hasProFlashcards = hasProFeature('flashcards');
-  const resolvedEditor = resolveFormattingEditor(editor, engine);
+  const resolvedEditor = enabled ? resolveFormattingEditor(editor, engine) : null;
   const textHighlighter = useTextHighlightMode(engine, enabled);
-  const [openMenu, setOpenMenu] = useState<'aa' | 'textStyle' | 'highlight' | null>(null);
+  const [openMenu, setOpenMenu] = useState<'aa' | 'textStyle' | 'highlight' | 'spacing' | null>(null);
   const menuAnchorRef = useRef<HTMLButtonElement>(null);
   const textColorRef = useRef<HTMLButtonElement>(null);
   const highlightRef = useRef<HTMLButtonElement>(null);
+  const spacingRef = useRef<HTMLButtonElement>(null);
   const sessionSelectionRef = useRef<FormattingSelection | null>(null);
   const [, refreshOnFormattingChange] = useState(0);
   useEffect(() => {
-    if (!resolvedEditor) return;
+    if (!enabled) return;
+    const refresh = () => refreshOnFormattingChange(value => value + 1);
+    const unsubSelection = engine.selection.subscribe(refresh);
+    const onFocusText = () => requestAnimationFrame(refresh);
+    document.addEventListener('panvas:focus-text', onFocusText);
+    return () => {
+      unsubSelection();
+      document.removeEventListener('panvas:focus-text', onFocusText);
+    };
+  }, [engine, enabled]);
+  useEffect(() => {
+    if (!enabled || !resolvedEditor) return;
+    sessionSelectionRef.current = captureFormattingSelection(resolvedEditor);
     const signature = () => JSON.stringify([
       ...['bold', 'italic', 'underline', 'strike', 'code', 'link', 'table', 'blockMath', 'inlineMath', 'bulletList', 'orderedList', 'taskList', 'blockquote', 'codeBlock'].map(mark => resolvedEditor.isActive(mark)),
       ...[1, 2, 3].map(level => resolvedEditor.isActive('heading', { level })),
       resolvedEditor.getAttributes('textStyle'), resolvedEditor.getAttributes('highlight'),
       formattingColorIsMixed(resolvedEditor, 'textStyle'), formattingColorIsMixed(resolvedEditor, 'highlight'),
-      ...['left', 'center', 'right', 'justify'].map(textAlign => resolvedEditor.isActive({ textAlign })), resolvedEditor.isEditable,
+      ...['left', 'center', 'right', 'justify'].map(textAlign => resolvedEditor.isActive({ textAlign })), resolvedEditor.isEditable, resolvedEditor.isInitialized,
     ]);
     let previous = signature();
     const update = ({ transaction }: { transaction: import('@tiptap/pm/state').Transaction }) => {
-      sessionSelectionRef.current = mapFormattingSelection(sessionSelectionRef.current, transaction);
+      if (transaction.selectionSet || transaction.docChanged) {
+        sessionSelectionRef.current = captureFormattingSelection(resolvedEditor);
+      } else {
+        sessionSelectionRef.current = mapFormattingSelection(sessionSelectionRef.current, transaction);
+      }
       if (!transaction.docChanged && !transaction.selectionSet && !transaction.storedMarksSet) return;
       const next = signature();
       if (next !== previous) { previous = next; refreshOnFormattingChange(value => value + 1); }
     };
+    const onFocusOrSel = () => {
+      sessionSelectionRef.current = captureFormattingSelection(resolvedEditor);
+      refreshOnFormattingChange(value => value + 1);
+    };
+    const onStyleChanged = () => refreshOnFormattingChange(value => value + 1);
     resolvedEditor.on('transaction', update);
-    return () => { resolvedEditor.off('transaction', update); };
-  }, [resolvedEditor]);
-  useEffect(() => { setOpenMenu(null); sessionSelectionRef.current = null; }, [resolvedEditor, enabled]);
+    resolvedEditor.on('focus', onFocusOrSel);
+    resolvedEditor.on('selectionUpdate', onFocusOrSel);
+    document.addEventListener('panvas:text-style-changed', onStyleChanged);
+    return () => {
+      resolvedEditor.off('transaction', update);
+      resolvedEditor.off('focus', onFocusOrSel);
+      resolvedEditor.off('selectionUpdate', onFocusOrSel);
+      document.removeEventListener('panvas:text-style-changed', onStyleChanged);
+    };
+  }, [enabled, resolvedEditor]);
+  useEffect(() => { setOpenMenu(null); sessionSelectionRef.current = resolvedEditor ? captureFormattingSelection(resolvedEditor) : null; }, [resolvedEditor, enabled]);
   // Mount the existing row when Text mode starts, before the first mouse drag.
   // Mounting it on editor focus moves the paper under the pointer mid-selection.
   if (!enabled) return null;
   const canFormat = Boolean(resolvedEditor?.isInitialized && resolvedEditor.isEditable && resolvedEditor.view.dom.isConnected);
   const active = (mark: string | { textAlign: string }) => canFormat && Boolean(resolvedEditor?.isActive(mark as any));
   const restoreFocus = () => { if (resolvedEditor && !resolvedEditor.isDestroyed && resolvedEditor.isEditable) resolvedEditor.view.focus(); };
-  const open = (menu: 'aa' | 'textStyle' | 'highlight') => {
+  const open = (menu: 'aa' | 'textStyle' | 'highlight' | 'spacing') => {
     if (menu !== 'highlight' && (!canFormat || !resolvedEditor)) return;
     textHighlighter.disarm();
     sessionSelectionRef.current = canFormat && resolvedEditor ? captureFormattingSelection(resolvedEditor) : null;
@@ -1649,11 +1688,30 @@ function TextFormattingStrip({ editor, engine, enabled }: { editor: Editor | nul
   };
   const apply = (command: FormattingCommand) => {
     if (!canFormat || !resolvedEditor) return;
-    sessionSelectionRef.current = runFormattingCommand(resolvedEditor, openMenu ? sessionSelectionRef.current : null, command);
+    const targetSelection = !resolvedEditor.state.selection.empty
+      ? captureFormattingSelection(resolvedEditor)
+      : sessionSelectionRef.current;
+    sessionSelectionRef.current = runFormattingCommand(resolvedEditor, targetSelection, command);
+    refreshOnFormattingChange(value => value + 1);
   };
   const colorButton = 'flex h-9 w-[34px] shrink-0 flex-col items-center justify-center gap-0.5 rounded-lg text-panvas-text-secondary hover:bg-panvas-bg-hover focus-ring';
   const textColor = canFormat ? resolvedEditor?.getAttributes('textStyle').color : undefined;
   const highlight = canFormat ? resolvedEditor?.getAttributes('highlight').color : undefined;
+  const currentFontSizeRaw = canFormat ? parseFloat(resolvedEditor?.getAttributes('textStyle').fontSize || '14') : 14;
+  const currentFontSize = Number.isFinite(currentFontSizeRaw) ? Math.round(currentFontSizeRaw) : 14;
+  const stepFontSize = (delta: number) => {
+    const nextSize = Math.max(8, Math.min(384, currentFontSize + delta));
+    apply(c => c.setFontSize(`${nextSize}px`));
+  };
+  const targetTextObj = (() => {
+    const selectedIds = new Set(engine.selection.getSelectedElements().filter(e => e.type === 'text').map(e => e.id));
+    const foundSelected = engine.texts.getTexts().find(t => selectedIds.has(t.id));
+    if (foundSelected) return foundSelected;
+    if (resolvedEditor) return engine.texts.getTexts().find(t => engine.texts.getEditor(t.id) === resolvedEditor) ?? null;
+    return null;
+  })();
+  const activeLineHeight = clampTextLineHeight(targetTextObj?.lineHeight ?? DEFAULT_TEXT_LINE_HEIGHT);
+  const activeParaSpacing = clampTextParagraphSpacing(targetTextObj?.paragraphSpacing ?? DEFAULT_TEXT_PARAGRAPH_SPACING);
   const hasTextRange = canFormat && resolvedEditor && !resolvedEditor.state.selection.empty;
   const paletteHighlight = hasTextRange ? highlight : textHighlighter.color;
   const displayedHighlight = textHighlighter.armed ? textHighlighter.color : active('highlight') ? formattingColorValue(highlight, '#fff4b8') : null;
@@ -1664,18 +1722,28 @@ function TextFormattingStrip({ editor, engine, enabled }: { editor: Editor | nul
     textHighlighter.arm(color);
     restoreFocus();
   };
-  return <div role="toolbar" aria-label="Text formatting" className="panvas-text-formatting-strip panvas-floating-surface pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-0.5 px-1.5 py-0.5">
+  return <div role="toolbar" aria-label="Text formatting" data-floating-text-toolbar="true" onPointerDown={e => e.stopPropagation()} onMouseDown={e => { if (!(e.target instanceof HTMLInputElement)) e.preventDefault(); }} className="panvas-text-formatting-strip panvas-floating-surface pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-0.5 px-1.5 py-0.5">
     <ToolButton disabled={!canFormat} icon={<Bold size={15} />} active={active('bold')} onClick={() => apply(c => c.toggleBold())} tooltip="Bold (Ctrl+B)" />
     <ToolButton disabled={!canFormat} icon={<Italic size={15} />} active={active('italic')} onClick={() => apply(c => c.toggleItalic())} tooltip="Italic (Ctrl+I)" />
     <ToolButton disabled={!canFormat} icon={<Underline size={15} />} active={active('underline')} onClick={() => apply(c => c.toggleUnderline())} tooltip="Underline (Ctrl+U)" />
     <ToolButton disabled={!canFormat} icon={<Strikethrough size={15} />} active={active('strike')} onClick={() => apply(c => c.toggleStrike())} tooltip="Strikethrough" />
+    <ToolButton disabled={!canFormat} icon={<List size={15} />} active={active('bulletList')} onClick={() => apply(c => c.toggleBulletList())} tooltip="Bullet list" />
     <ToolButton disabled={!canFormat} icon={<Link2 size={15} />} active={active('link')} onClick={() => { if (canFormat && resolvedEditor) requestDocumentationLink(resolvedEditor); }} tooltip="Edit link (Ctrl+K)" />
+    <div aria-hidden="true" className="mx-0.5 h-6 w-px bg-panvas-border-subtle" />
+    <div className="flex items-center gap-0.5" role="group" aria-label="Font size controls">
+      <button disabled={!canFormat} type="button" aria-label="Decrease font size" title="Decrease font size" className="flex h-8 w-7 items-center justify-center rounded-md text-panvas-text-secondary hover:bg-panvas-bg-hover hover:text-panvas-text-primary focus-ring disabled:opacity-40" onMouseDown={e => e.preventDefault()} onClick={() => stepFontSize(-2)}><Minus size={13} /></button>
+      <span className="min-w-[26px] text-center text-xs font-medium tabular-nums text-panvas-text-primary select-none" data-testid="text-font-size-value">{currentFontSize}</span>
+      <button disabled={!canFormat} type="button" aria-label="Increase font size" title="Increase font size" className="flex h-8 w-7 items-center justify-center rounded-md text-panvas-text-secondary hover:bg-panvas-bg-hover hover:text-panvas-text-primary focus-ring disabled:opacity-40" onMouseDown={e => e.preventDefault()} onClick={() => stepFontSize(2)}><Plus size={13} /></button>
+    </div>
     <div aria-hidden="true" className="mx-0.5 h-6 w-px bg-panvas-border-subtle" />
     <ToolButton disabled={!canFormat} icon={<AlignLeft size={15} />} active={active({ textAlign: 'left' })} onClick={() => apply(c => c.setTextAlign('left'))} tooltip="Align left" />
     <ToolButton disabled={!canFormat} icon={<AlignCenter size={15} />} active={active({ textAlign: 'center' })} onClick={() => apply(c => c.setTextAlign('center'))} tooltip="Align center" />
     <ToolButton disabled={!canFormat} icon={<AlignRight size={15} />} active={active({ textAlign: 'right' })} onClick={() => apply(c => c.setTextAlign('right'))} tooltip="Align right" />
     <ToolButton disabled={!canFormat} icon={<AlignJustify size={15} />} active={active({ textAlign: 'justify' })} onClick={() => apply(c => c.setTextAlign('justify'))} tooltip="Justify" />
     <div aria-hidden="true" className="mx-0.5 h-6 w-px bg-panvas-border-subtle" />
+    <button disabled={!canFormat} ref={spacingRef} type="button" aria-label="Line and paragraph spacing" title={`Line spacing (${activeLineHeight.toFixed(2)})`} aria-haspopup="dialog" aria-expanded={openMenu === 'spacing'} className={`${colorButton} w-auto px-1.5 flex-row gap-1 text-2xs font-medium tabular-nums`} onMouseDown={event => event.preventDefault()} onClick={() => open('spacing')}>
+      <ArrowUpDown size={13} /><span>{activeLineHeight.toFixed(2).replace(/\.00$/, '')}</span>
+    </button>
     <button disabled={!canFormat} ref={textColorRef} type="button" aria-label="Text color" title={formattingColorIsMixed(resolvedEditor, 'textStyle') ? 'Text color (mixed)' : 'Text color'} aria-haspopup="menu" aria-expanded={openMenu === 'textStyle'} className={colorButton} onMouseDown={event => event.preventDefault()} onClick={() => open('textStyle')}>
       <Type size={15} /><span aria-hidden="true" className="h-0.5 w-4 rounded" style={{ backgroundColor: formattingColorValue(textColor, '#20242a') }} />
     </button>
@@ -1715,8 +1783,68 @@ function TextFormattingStrip({ editor, engine, enabled }: { editor: Editor | nul
         </button>
       </>
     )}
-    <OverlayManager isOpen={openMenu === 'aa'} onClose={() => setOpenMenu(null)} onEscape={restoreFocus} initialFocus='[role="tab"][aria-selected="true"]' anchorRef={menuAnchorRef} placement="bottom-end" exclusiveGroup="documentation">
-      <div role="dialog" aria-label="Text formatting options" className="w-[288px] rounded-xl border border-panvas-border-strong bg-panvas-bg-primary shadow-xl overflow-y-auto max-h-[min(400px,calc(100dvh-8rem))] py-2" onMouseDown={event => event.stopPropagation()}>
+    <OverlayManager isOpen={openMenu === 'spacing'} onClose={() => setOpenMenu(null)} onEscape={restoreFocus} anchorRef={spacingRef} placement="bottom-end" exclusiveGroup="documentation">
+      <div role="dialog" aria-label="Line and paragraph spacing" className="w-[224px] rounded-xl border border-panvas-border-strong bg-panvas-bg-primary p-3 shadow-xl space-y-2.5" onPointerDown={e => e.stopPropagation()} onMouseDown={e => { e.stopPropagation(); if (!(e.target instanceof HTMLInputElement)) e.preventDefault(); }}>
+        <div>
+          <div className="mb-1.5 flex items-center justify-between text-2xs font-medium text-panvas-text-secondary">
+            <span>Line spacing</span>
+            <span className="tabular-nums text-panvas-text-primary">{activeLineHeight.toFixed(2)}</span>
+          </div>
+          <div className="grid grid-cols-5 gap-1">
+            {TEXT_LINE_HEIGHT_PRESETS.map(preset => (
+              <button
+                key={preset}
+                type="button"
+                aria-pressed={Math.abs(activeLineHeight - preset) < 0.01}
+                onMouseDown={e => e.preventDefault()}
+                onClick={() => applyNotebookTextSpacing(engine, { lineHeight: preset }, resolvedEditor)}
+                className={`rounded-md border px-1 py-1 text-2xs tabular-nums transition-colors ${Math.abs(activeLineHeight - preset) < 0.01 ? 'border-panvas-accent-blue bg-panvas-accent-blue/12 text-panvas-accent-blue font-semibold' : 'border-panvas-border-subtle bg-panvas-bg-secondary text-panvas-text-secondary hover:bg-panvas-bg-hover'}`}
+              >
+                {preset}
+              </button>
+            ))}
+          </div>
+          <div className="mt-1.5 flex items-center gap-1.5">
+            <label className="text-2xs text-panvas-text-tertiary">Custom</label>
+            <input
+              type="number"
+              min={0.9}
+              max={3.0}
+              step={0.05}
+              aria-label="Custom line spacing"
+              defaultValue={activeLineHeight}
+              key={`lh-${activeLineHeight}`}
+              onBlur={e => {
+                const v = Number.parseFloat(e.target.value);
+                if (Number.isFinite(v)) applyNotebookTextSpacing(engine, { lineHeight: v }, resolvedEditor);
+              }}
+              onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur(); restoreFocus(); } }}
+              className="h-7 w-20 rounded-md border border-panvas-border-default bg-panvas-bg-secondary px-2 text-xs tabular-nums text-panvas-text-primary focus-ring"
+            />
+          </div>
+        </div>
+        <div className="border-t border-panvas-border-subtle pt-2">
+          <div className="mb-1 flex items-center justify-between text-2xs font-medium text-panvas-text-secondary">
+            <span>Paragraph gap</span>
+            <span className="tabular-nums text-panvas-text-primary">{activeParaSpacing.toFixed(2)}em</span>
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={1.5}
+            step={0.05}
+            aria-label="Paragraph spacing"
+            value={activeParaSpacing}
+            onChange={e => applyNotebookTextSpacing(engine, { paragraphSpacing: Number.parseFloat(e.target.value) }, resolvedEditor)}
+            className="w-full h-1.5 rounded-full bg-panvas-border-default appearance-none cursor-pointer accent-panvas-accent-blue"
+          />
+        </div>
+      </div>
+    </OverlayManager>
+    {openMenu === 'textStyle' && <TextColorPalette kind="textStyle" anchorRef={textColorRef} value={textColor} mixed={formattingColorIsMixed(resolvedEditor, 'textStyle')} noneSelected={!textColor} onChange={color => apply(c => color === null ? c.unsetColor() : c.setColor(color))} onClose={() => setOpenMenu(null)} onEscape={() => { setOpenMenu(null); restoreFocus(); }} />}
+    {openMenu === 'highlight' && <TextColorPalette kind="highlight" anchorRef={highlightRef} value={paletteHighlight ?? undefined} mixed={formattingColorIsMixed(resolvedEditor, 'highlight')} noneSelected={paletteHighlight == null} onChange={chooseHighlight} onClose={() => setOpenMenu(null)} onEscape={() => { setOpenMenu(null); restoreFocus(); }} />}
+    <OverlayManager isOpen={openMenu === 'aa'} onClose={() => setOpenMenu(null)} onEscape={restoreFocus} anchorRef={menuAnchorRef} placement="bottom-end" exclusiveGroup="documentation">
+      <div role="dialog" aria-label="Text formatting options" className="w-[288px] rounded-xl border border-panvas-border-strong bg-panvas-bg-primary shadow-xl overflow-y-auto max-h-[min(400px,calc(100dvh-8rem))] py-2" onPointerDown={event => event.stopPropagation()} onMouseDown={event => { event.stopPropagation(); if (!(event.target instanceof HTMLInputElement)) event.preventDefault(); }}>
         <TextFormatMenuContent engine={engine} commandEditor={resolvedEditor} applyTextCommand={apply} onDismiss={() => { setOpenMenu(null); restoreFocus(); }} />
       </div>
     </OverlayManager>
@@ -2505,6 +2633,7 @@ function ToolButton({ icon, active, onClick, tooltip, hasPopup, disabled }: { ic
     <button
       type="button"
       disabled={disabled}
+      onPointerDown={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.preventDefault()}
       onClick={onClick}
       title={tooltip}

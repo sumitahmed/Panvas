@@ -58,11 +58,15 @@ function drawSurfaceToCanvas(canvas: HTMLCanvasElement, surface: PdfCachedSurfac
   if (!sw || !sh) return false;
   const ctx = canvas.getContext('2d');
   if (!ctx) return false;
-  canvas.width = sw;
-  canvas.height = sh;
-  ctx.clearRect(0, 0, sw, sh);
-  ctx.drawImage(surface, 0, 0, sw, sh);
-  return true;
+  try {
+    canvas.width = sw;
+    canvas.height = sh;
+    ctx.clearRect(0, 0, sw, sh);
+    ctx.drawImage(surface, 0, 0, sw, sh);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function surfaceToCachedEntry(
@@ -87,6 +91,102 @@ async function surfaceToCachedEntry(
   return { pageNumber, bitmap: canvas, width, height, scale, rotation, bytes };
 }
 
+export async function renderPdfPageToCanvas(options: {
+  pdfDocument: PDFDocumentProxy;
+  docKey: string;
+  pageNumber: number;
+  scale: number;
+  rotation: number;
+  isCompactOrTouch: boolean;
+  lowRam: boolean;
+  canvas: HTMLCanvasElement;
+  signal?: AbortSignal;
+}): Promise<boolean> {
+  const { pdfDocument, docKey, pageNumber, scale, rotation, isCompactOrTouch, lowRam, canvas, signal } =
+    options;
+  const cache = getPdfRenderCache(docKey, lowRam);
+  const page: PDFPageProxy = await pdfDocument.getPage(pageNumber);
+  if (signal?.aborted) return false;
+
+  const effectiveRotation = (((page.rotate ?? 0) + rotation) % 360 + 360) % 360;
+  const base = page.getViewport({ scale: 1, rotation: effectiveRotation });
+  const backingScale = resolveCanvasBackingScale(
+    resolveMobileSafeDpr(
+      typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
+      isCompactOrTouch,
+      2,
+    ),
+    scale,
+    base.width,
+    base.height,
+    1,
+    lowRam
+      ? MAX_LOW_RAM_ACTIVE_CANVAS_PIXELS
+      : isCompactOrTouch
+        ? MAX_MOBILE_ACTIVE_CANVAS_PIXELS
+        : MAX_ACTIVE_CANVAS_PIXELS,
+  );
+
+  // Consume any matching prefetched bitmap straight onto the mounted DOM canvas
+  // and release the duplicate ImageBitmap copy so Chromium never double-stores
+  // the same full-res PDF page in GPU memory.
+  const cacheHit = cache.peek(pageNumber);
+  if (
+    cacheHit &&
+    cacheHit.rotation === effectiveRotation &&
+    Math.abs(cacheHit.scale - backingScale) < 1e-4
+  ) {
+    const drew = drawSurfaceToCanvas(canvas, cacheHit.bitmap);
+    if (drew) {
+      cache.delete(pageNumber);
+      return true;
+    }
+  }
+
+  // Render double-buffered offscreen so the existing DOM canvas stays sharp
+  // throughout zoom/scale changes with zero blank frame flashes.
+  const nextCanvas = document.createElement('canvas');
+  const ctx = nextCanvas.getContext('2d');
+  if (!ctx) return false;
+  let renderTask: { promise: Promise<unknown>; cancel: () => void } | null = null;
+  const onAbort = () => {
+    try {
+      renderTask?.cancel();
+    } catch {
+      /* ignore */
+    }
+  };
+  try {
+    const renderViewport = page.getViewport({
+      scale: backingScale,
+      rotation: effectiveRotation,
+    });
+    nextCanvas.width = Math.max(1, Math.floor(renderViewport.width));
+    nextCanvas.height = Math.max(1, Math.floor(renderViewport.height));
+    renderTask = page.render({ canvasContext: ctx, viewport: renderViewport });
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+        return false;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    await renderTask.promise;
+    if (signal?.aborted) return false;
+    const drew = drawSurfaceToCanvas(canvas, nextCanvas);
+    if (drew) {
+      // Remove any stale lower-zoom cache entry for this page once the fresh
+      // native-DPR frame is safely painted on the DOM canvas.
+      cache.delete(pageNumber);
+    }
+    return drew;
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+    nextCanvas.width = 0;
+    nextCanvas.height = 0;
+  }
+}
+
 export async function renderPdfPageToCache(options: {
   pdfDocument: PDFDocumentProxy;
   docKey: string;
@@ -103,14 +203,7 @@ export async function renderPdfPageToCache(options: {
   const cacheHit = cache.get(pageNumber);
 
   const page: PDFPageProxy = await pdfDocument.getPage(pageNumber);
-  if (signal?.aborted) {
-    try {
-      page.cleanup();
-    } catch {
-      /* ignore */
-    }
-    return null;
-  }
+  if (signal?.aborted) return null;
 
   const effectiveRotation = (((page.rotate ?? 0) + rotation) % 360 + 360) % 360;
   const base = page.getViewport({ scale: 1, rotation: effectiveRotation });
@@ -136,76 +229,65 @@ export async function renderPdfPageToCache(options: {
     cacheHit.rotation === effectiveRotation &&
     Math.abs(cacheHit.scale - backingScale) < 1e-4
   ) {
-    try {
-      page.cleanup();
-    } catch {
-      /* ignore */
-    }
     return cacheHit;
   }
 
   const renderKey = `${docKey}:${pageNumber}:${backingScale.toFixed(4)}:${effectiveRotation}`;
-  try {
-    return await getOrStartPdfPageRender(
-      renderKey,
-      async (canCancel) => {
-        const nextCanvas = document.createElement('canvas');
-        const ctx = nextCanvas.getContext('2d');
-        if (!ctx) return null;
-        let renderTask: { promise: Promise<unknown>; cancel: () => void } | null = null;
-        let ownedByCache = false;
-        try {
-          const renderViewport = page.getViewport({
-            scale: backingScale,
-            rotation: effectiveRotation,
-          });
-          nextCanvas.width = Math.max(1, Math.floor(renderViewport.width));
-          nextCanvas.height = Math.max(1, Math.floor(renderViewport.height));
-          renderTask = page.render({ canvasContext: ctx, viewport: renderViewport });
-          if (signal) {
-            signal.addEventListener(
-              'abort',
-              () => {
-                // Never cancel if another mount or lookahead still retains this render!
-                queueMicrotask(() => {
-                  if (canCancel()) {
-                    try {
-                      renderTask?.cancel();
-                    } catch {
-                      /* ignore */
-                    }
+  return await getOrStartPdfPageRender(
+    renderKey,
+    async (canCancel) => {
+      const nextCanvas = document.createElement('canvas');
+      const ctx = nextCanvas.getContext('2d');
+      if (!ctx) return null;
+      let renderTask: { promise: Promise<unknown>; cancel: () => void } | null = null;
+      let ownedByCache = false;
+      try {
+        const renderViewport = page.getViewport({
+          scale: backingScale,
+          rotation: effectiveRotation,
+        });
+        nextCanvas.width = Math.max(1, Math.floor(renderViewport.width));
+        nextCanvas.height = Math.max(1, Math.floor(renderViewport.height));
+        renderTask = page.render({ canvasContext: ctx, viewport: renderViewport });
+        if (signal) {
+          signal.addEventListener(
+            'abort',
+            () => {
+              // Never cancel if another mount or lookahead still retains this render!
+              queueMicrotask(() => {
+                if (canCancel()) {
+                  try {
+                    renderTask?.cancel();
+                  } catch {
+                    /* ignore */
                   }
-                });
-              },
-              { once: true },
-            );
-          }
-          await renderTask.promise;
-          const entry = await surfaceToCachedEntry(
-            nextCanvas,
-            pageNumber,
-            backingScale,
-            effectiveRotation,
+                }
+              });
+            },
+            { once: true },
           );
-          ownedByCache = entry.bitmap === nextCanvas;
-          cache.set(pageNumber, entry);
-          return cache.peek(pageNumber) ?? entry;
-        } finally {
-          if (!ownedByCache) {
-            nextCanvas.width = 0;
-            nextCanvas.height = 0;
-          }
         }
-      },
-      signal,
-    );
-  } finally {
-    try {
-      page.cleanup();
-    } catch {
-      /* ignore */
-    }
-  }
+        await renderTask.promise;
+        const entry = await surfaceToCachedEntry(
+          nextCanvas,
+          pageNumber,
+          backingScale,
+          effectiveRotation,
+        );
+        ownedByCache = entry.bitmap === nextCanvas;
+        const stored = cache.set(pageNumber, entry);
+        // Never return a disposed ImageBitmap if cache.set rejected an oversized entry.
+        if (!stored) return cache.peek(pageNumber) ?? null;
+        return cache.peek(pageNumber) ?? entry;
+      } finally {
+        if (!ownedByCache) {
+          nextCanvas.width = 0;
+          nextCanvas.height = 0;
+        }
+      }
+    },
+    signal,
+  );
 }
 
 export interface PdfPageRendererProps {
@@ -244,8 +326,8 @@ export const PdfPageRenderer = React.memo(function PdfPageRenderer({
 
   const docKey = resolvePdfDocCacheKey(pdfDocument, cacheKey);
 
-  // Step A / B (0 ms synchronous paint): Blit cached full-res bitmap or thumbnail snapshot
-  // immediately before paint so scrolling back or into prefetched pages never flashes white.
+  // 0 ms synchronous paint from full-res cache on mount/page/rotation/scale changes.
+  // Never overwrite an already-painted sharp frame with a tiny sidebar thumbnail.
   useLayoutEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -259,23 +341,38 @@ export const PdfPageRenderer = React.memo(function PdfPageRenderer({
       }
       return;
     }
-    const thumb = getPdfThumbnailSnapshot(docKey, pageNumber);
-    if (thumb && drawSurfaceToCanvas(canvas, thumb)) {
-      setRendered(true);
+    if (canvas.width === 0 || canvas.height === 0) {
+      const thumb = getPdfThumbnailSnapshot(docKey, pageNumber);
+      if (thumb && drawSurfaceToCanvas(canvas, thumb)) {
+        setRendered(true);
+      }
     }
-  }, [docKey, lowRam, pageNumber, rotation]);
+  }, [docKey, lowRam, pageNumber, rotation, scale]);
+
+  // Zero backing canvas strictly on unmount or when switching document/page,
+  // never during zoom/scale changes (which previously left blank dark frames).
+  useEffect(() => {
+    return () => {
+      const canvas = canvasRef.current;
+      if (canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+    };
+  }, [docKey, pageNumber]);
 
   useEffect(() => {
     let isMounted = true;
     let textLayer: TextLayer | null = null;
-    let loadedPage: PDFPageProxy | null = null;
     const abortController = new AbortController();
     setError(null);
     setLinks([]);
 
     (async () => {
       try {
-        const entry = await renderPdfPageToCache({
+        const canvas = canvasRef.current;
+        if (!canvas || !isMounted) return;
+        const drew = await renderPdfPageToCanvas({
           pdfDocument,
           docKey,
           pageNumber,
@@ -283,28 +380,20 @@ export const PdfPageRenderer = React.memo(function PdfPageRenderer({
           rotation,
           isCompactOrTouch,
           lowRam,
+          canvas,
           signal: abortController.signal,
         });
-        const canvas = canvasRef.current;
-        if (!isMounted || !canvas) return;
-        if (entry && drawSurfaceToCanvas(canvas, entry.bitmap)) {
+        if (!isMounted || !canvasRef.current) return;
+        if (drew) {
           setRendered(true);
           const ui = useUIStore.getState();
           if (ui.theme === 'dark' && ui.fullDarkView && !ui.isPrinting) {
-            setBrightDocument(isBrightDocumentCanvas(canvas));
+            setBrightDocument(isBrightDocumentCanvas(canvasRef.current));
           }
         }
 
         const page = await pdfDocument.getPage(pageNumber);
-        loadedPage = page;
-        if (!isMounted) {
-          try {
-            page.cleanup();
-          } catch {
-            /* ignore */
-          }
-          return;
-        }
+        if (!isMounted) return;
         const effectiveRotation = (((page.rotate ?? 0) + rotation) % 360 + 360) % 360;
         const base = page.getViewport({ scale: 1, rotation: effectiveRotation });
         const viewport = page.getViewport({ scale, rotation: effectiveRotation });
@@ -338,16 +427,6 @@ export const PdfPageRenderer = React.memo(function PdfPageRenderer({
       isMounted = false;
       abortController.abort();
       textLayer?.cancel();
-      try {
-        loadedPage?.cleanup?.();
-      } catch {
-        /* ignore */
-      }
-      const canvas = canvasRef.current;
-      if (canvas) {
-        canvas.width = 0;
-        canvas.height = 0;
-      }
     };
   }, [pdfDocument, docKey, pageNumber, rotation, scale, isCompactOrTouch, lowRam]);
 

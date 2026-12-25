@@ -1,4 +1,5 @@
 import type { WebContents, ipcMain } from 'electron';
+import { createHash } from 'node:crypto';
 import { GoogleAuthDiagnosticError, googleAuthService } from './google-auth-service.js';
 import { GoogleDriveSyncProvider, type DriveTransferActivity } from '../../src/services/cloudsync/googleDriveProvider.js';
 import { presentCloudError } from '../../src/services/cloudsync/errors.js';
@@ -6,9 +7,15 @@ import { validateRemoteManifest } from '../../src/services/cloudsync/manifest.js
 import type { ObjectUpload, SyncManifestV1 } from '../../src/services/cloudsync/types.js';
 import { requireTrustedSender } from './security.js';
 import { SyncRunAuthority } from '../../src/services/cloudsync/runAuthority.js';
+import type { DirectUploadSpec, WorkerAssetReference } from './cloudsync-worker-host.js';
 
 const WORKSPACE_ID = /^ws-[A-Za-z0-9_-]+$/;
 const OBJECT_HASH = /^[a-f0-9]{64}$/i;
+const ENTITY_ID = /^[A-Za-z0-9_-]{1,128}$/;
+const VALID_ENTITY_KINDS = new Set([
+  'workspace', 'folder', 'notebook', 'notebookSection', 'notebookPage',
+  'pageContent', 'pageDrawing', 'canvasFile', 'canvasScene', 'customBlock', 'asset',
+]);
 
 function assertWorkspaceId(value: unknown): asserts value is string {
   if (typeof value !== 'string' || !WORKSPACE_ID.test(value)) throw new Error('Invalid workspace identifier.');
@@ -20,6 +27,56 @@ function assertObjectHash(value: unknown): asserts value is string {
 
 function assertRootFile(name: unknown): asserts name is string {
   if (name !== 'profile.json' && name !== 'catalog.json') throw new Error('Invalid V2 root file.');
+}
+
+function assertDirectUploadSpec(value: unknown): asserts value is DirectUploadSpec {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid direct upload spec.');
+  const spec = value as Record<string, unknown>;
+  if (typeof spec.kind !== 'string' || !VALID_ENTITY_KINDS.has(spec.kind)) throw new Error('Invalid direct upload entity kind.');
+  if (typeof spec.entityId !== 'string' || !ENTITY_ID.test(spec.entityId)) throw new Error('Invalid direct upload entity identifier.');
+  assertObjectHash(spec.hash);
+  if (typeof spec.sizeBytes !== 'number' || !Number.isFinite(spec.sizeBytes) || spec.sizeBytes < 0) {
+    throw new Error('Invalid direct upload size.');
+  }
+  if ((spec.kind === 'pageContent' || spec.kind === 'pageDrawing') && (typeof spec.notebookId !== 'string' || !ENTITY_ID.test(spec.notebookId))) {
+    throw new Error('Invalid direct upload notebook identifier.');
+  }
+  if (spec.kind === 'customBlock' && (typeof spec.canvasId !== 'string' || !ENTITY_ID.test(spec.canvasId))) {
+    throw new Error('Invalid direct upload canvas identifier.');
+  }
+  if (spec.kind === 'asset') {
+    if (spec.assetKind !== 'pdf' && spec.assetKind !== 'image' && spec.assetKind !== 'audio') {
+      throw new Error('Invalid direct upload asset kind.');
+    }
+    if (typeof spec.ownerId !== 'string' || !ENTITY_ID.test(spec.ownerId)) {
+      throw new Error('Invalid direct upload asset owner.');
+    }
+  }
+}
+
+function validateExtraAssetRefs(value: unknown): WorkerAssetReference[] | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value) || value.length > 50_000) throw new Error('Invalid extra asset references.');
+  const out: WorkerAssetReference[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('Invalid asset reference.');
+    const ref = item as Record<string, unknown>;
+    if ((ref.kind !== 'pdf' && ref.kind !== 'image' && ref.kind !== 'audio')
+      || typeof ref.id !== 'string' || !ENTITY_ID.test(ref.id)
+      || typeof ref.ownerId !== 'string' || !ENTITY_ID.test(ref.ownerId)) {
+      throw new Error('Invalid asset reference entry.');
+    }
+    out.push({
+      kind: ref.kind,
+      id: ref.id,
+      ownerId: ref.ownerId,
+      ...(typeof ref.fileName === 'string' ? { fileName: ref.fileName.slice(0, 260) } : {}),
+      ...(typeof ref.mimeType === 'string' ? { mimeType: ref.mimeType.slice(0, 160) } : {}),
+      ...(typeof ref.createdAt === 'number' && Number.isFinite(ref.createdAt) ? { createdAt: ref.createdAt } : {}),
+      userId: null,
+    });
+  }
+  return out;
 }
 
 let activeTransferSender: WebContents | null = null;
@@ -247,5 +304,63 @@ export function registerCloudSyncHandlers(registrar: IpcHandleRegistrar) {
     if (!Array.isArray(hashes) || hashes.length > 100_000) throw new Error('Invalid V2 metadata query.');
     hashes.forEach(hash => assertObjectHash(hash));
     return driveV2Provider.getMetadataBatch(hashes);
+  }));
+
+  registerPrivilegedHandler('cloudsync:worker:scanWorkspace', async (workspaceId: unknown, extraAssetRefs?: unknown) => {
+    assertWorkspaceId(workspaceId);
+    const validatedExtras = validateExtraAssetRefs(extraAssetRefs);
+    const [{ workspaceService }, { scanWorkspaceInWorker }] = await Promise.all([
+      import('./WorkspaceService.js'),
+      import('./cloudsync-worker-host.js'),
+    ]);
+    const ctx = await workspaceService.getSyncWorkerWorkspaceContext(workspaceId);
+    return scanWorkspaceInWorker({ ...ctx, ...(validatedExtras ? { extraAssetRefs: validatedExtras } : {}) });
+  });
+
+  registerPrivilegedHandler('cloudsync:driveV2:putLocalObjectIfAbsent', (workspaceId: unknown, specValue: unknown, optionsValue?: unknown) => safeDriveCall('v2-object-transfer', async () => {
+    assertWorkspaceId(workspaceId);
+    assertDirectUploadSpec(specValue);
+    const [{ workspaceService }, { loadCanonicalPayloadFromWorker }] = await Promise.all([
+      import('./WorkspaceService.js'),
+      import('./cloudsync-worker-host.js'),
+    ]);
+    const ctx = await workspaceService.getSyncWorkerWorkspaceContext(workspaceId);
+    const loaded = await loadCanonicalPayloadFromWorker(ctx, specValue);
+    if (!loaded || !loaded.bytes) {
+      throw new Error('Local sync payload is unavailable on disk.');
+    }
+    if (loaded.hash !== specValue.hash) {
+      throw new Error('Local sync payload changed during upload.');
+    }
+    const skipExistenceCheck = Boolean(optionsValue && typeof optionsValue === 'object' && (optionsValue as { skipExistenceCheck?: unknown }).skipExistenceCheck === true);
+    const bytes = loaded.bytes instanceof Uint8Array ? loaded.bytes : new Uint8Array(loaded.bytes);
+    return driveV2Provider.putObjectIfAbsent('v2', { hash: loaded.hash, bytes }, skipExistenceCheck ? { skipExistenceCheck: true } : undefined);
+  }));
+
+  registerPrivilegedHandler('cloudsync:driveV2:downloadAssetToDisk', (hash: unknown) => safeDriveCall('v2-object-download', async () => {
+    assertObjectHash(hash);
+    const [{ workspaceService }, { decodeAssetEnvelopeInWorker }] = await Promise.all([
+      import('./WorkspaceService.js'),
+      import('./cloudsync-worker-host.js'),
+    ]);
+    const envelopeBytes = await driveV2Provider.getObject('v2', hash);
+    const actualHash = createHash('sha256').update(envelopeBytes).digest('hex');
+    if (actualHash !== hash) {
+      throw new Error('Downloaded asset integrity check failed.');
+    }
+    const decoded = await decodeAssetEnvelopeInWorker(envelopeBytes);
+    if (!decoded || !ENTITY_ID.test(decoded.metadata.id)) {
+      throw new Error('Downloaded asset envelope is invalid.');
+    }
+    const rawBytes = decoded.bytes instanceof Uint8Array ? decoded.bytes : new Uint8Array(decoded.bytes);
+    await workspaceService.writeBinaryAssetBackground(
+      decoded.metadata.assetKind,
+      decoded.metadata.id,
+      decoded.metadata.fileName || decoded.metadata.id,
+      decoded.metadata.mimeType || 'application/octet-stream',
+      rawBytes,
+      decoded.metadata.createdAt ?? Date.now(),
+    );
+    return { metadata: decoded.metadata, byteLength: envelopeBytes.byteLength };
   }));
 }
