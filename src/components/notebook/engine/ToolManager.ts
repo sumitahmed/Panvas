@@ -87,7 +87,28 @@ export class ToolManager {
     return () => this.listeners.delete(listener);
   }
 
+  /** Apply multiple tool updates while emitting at most one subscriber notification. */
+  private batchDepth = 0;
+  private batchDirty = false;
+
+  batch(update: () => void): void {
+    this.batchDepth += 1;
+    try {
+      update();
+    } finally {
+      this.batchDepth -= 1;
+      if (this.batchDepth === 0 && this.batchDirty) {
+        this.batchDirty = false;
+        this.notify();
+      }
+    }
+  }
+
   private notify(): void {
+    if (this.batchDepth > 0) {
+      this.batchDirty = true;
+      return;
+    }
     this.snapshot = Object.freeze({ ...this.state });
     const snapshot = this.snapshot;
     for (const listener of this.listeners) {

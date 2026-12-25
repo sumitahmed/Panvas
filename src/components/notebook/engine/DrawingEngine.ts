@@ -542,6 +542,12 @@ export class DrawingEngine {
     if (selectionDamage) expand(selectionDamage);
 
     for (const id of this.selectionExcludeIds) {
+      const origBox = this.selectionEngine?.getOriginalElementBox?.(id);
+      if (origBox) {
+        const origPos = this.selectionEngine?.getOriginalPosition?.(id);
+        const origRot = origPos && typeof origPos === 'object' && !Array.isArray(origPos) ? (origPos.rotation ?? 0) : 0;
+        expand(this.rotatedBoxBounds(origBox.x, origBox.y, origBox.width, origBox.height ?? 0, origRot, 8));
+      }
       const s = this.getStrokeById(id);
       if (s) {
         expand(this.getCachedEraseBounds(s));
@@ -1693,6 +1699,27 @@ export class DrawingEngine {
     return this.getCachedEraseBounds(stroke);
   }
 
+  syncStrokesDelta(updated: Iterable<Stroke>, removedIds: Iterable<string>): void {
+    const deleted: string[] = [];
+    for (const id of removedIds) {
+      this.strokeMap.delete(id);
+      this.retainedStrokeMetrics.delete(id);
+      this.retainedInkPaths.delete(id);
+      deleted.push(id);
+    }
+    for (const stroke of updated) {
+      this.strokeMap.set(stroke.id, stroke);
+      if (!this.strokeBoundsCache.has(stroke)) {
+        this.retainedStrokeMetrics.delete(stroke.id);
+        this.retainedInkPaths.delete(stroke.id);
+        this.spatialIndex.invalidateStroke(stroke.id);
+      }
+    }
+    if (deleted.length > 0) this.spatialIndex.removeStrokeIds(deleted);
+    this.invalidateRenderedSurface();
+    this.scheduleOverviewSync();
+  }
+
   /** Reconcile stroke lookup maps and retained geometry caches after in-place splicing or undo/redo. */
   syncStrokesIndex(): void {
     this.strokeMap.clear();
@@ -2735,7 +2762,7 @@ export class DrawingEngine {
       if (this.wetInk.target.canvas.isConnected) {
         this.wetInk.pause();
         this.spareWetInk = this.wetInk;
-        this.spareWetInkTimer = setTimeout(() => this.releaseSpareWetInk(), 4000);
+        this.spareWetInkTimer = setTimeout(() => this.releaseSpareWetInk(), 30_000);
       } else this.wetInk.dispose();
     }
     this.wetInk = null;

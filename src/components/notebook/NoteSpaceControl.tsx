@@ -14,11 +14,27 @@ const sides = [
   ['Left', 'extraLeft'],
 ] as const;
 
-export function NoteSpaceControl({ properties, onChange, onApplyToSection }: {
+export interface NoteSpaceControlProps {
   properties: Partial<PagePropertySet>;
   onChange: (updates: Partial<PagePropertySet>) => void;
   onApplyToSection?: (noteSpace: ReturnType<typeof resolvePageNoteSpace>) => Promise<void> | void;
-}) {
+  applyAllLabel?: string;
+  onApplyToAllPages?: (noteSpace: ReturnType<typeof resolvePageNoteSpace>) => Promise<void> | void;
+  syncAllPages?: boolean;
+  onToggleSyncAllPages?: (enabled: boolean) => void;
+  totalPages?: number;
+}
+
+export function NoteSpaceControl({
+  properties,
+  onChange,
+  onApplyToSection,
+  applyAllLabel,
+  onApplyToAllPages,
+  syncAllPages = false,
+  onToggleSyncAllPages,
+  totalPages,
+}: NoteSpaceControlProps) {
   const noteSpace = resolvePageNoteSpace(properties);
   const [expanded, setExpanded] = useState(false);
   const [stepAmount, setStepAmount] = useState(DEFAULT_STEP);
@@ -37,6 +53,10 @@ export function NoteSpaceControl({ properties, onChange, onApplyToSection }: {
     ...(key === 'extraBottom' ? { extraHeight: 0 } : {}),
   });
   const hasSpace = Object.values(noteSpace).some(value => value > 0);
+  const roundedTotalPages = typeof totalPages === 'number' && Number.isFinite(totalPages) ? Math.round(totalPages) : 0;
+  const sectionApplyLabel = applyAllLabel ?? 'Apply to all pages in this section';
+  const pdfApplyAllLabel = applyAllLabel
+    ?? (roundedTotalPages > 1 && roundedTotalPages <= 9999 ? `Apply to all ${roundedTotalPages} pages` : 'Apply to all pages');
 
   return (
     <section className="rounded-xl border border-panvas-border-subtle bg-panvas-bg-secondary/45" aria-labelledby="note-space-heading">
@@ -114,9 +134,54 @@ export function NoteSpaceControl({ properties, onChange, onApplyToSection }: {
               try { await onApplyToSection(noteSpace); }
               finally { setApplying(false); }
             }}
-            className="mt-2 w-full rounded-md border border-panvas-border-default bg-panvas-bg-primary px-2 py-1.5 text-xs font-medium text-panvas-text-primary hover:bg-panvas-bg-hover disabled:opacity-50 focus-ring"
+            className="mt-2 w-full rounded-md border border-panvas-border-default bg-panvas-bg-primary px-2 py-1.5 text-center text-xs font-medium leading-snug text-panvas-text-primary hover:bg-panvas-bg-hover disabled:opacity-50 focus-ring"
           >
-            Apply to all pages in this section
+            {sectionApplyLabel}
+          </button>
+        )}
+        {onApplyToAllPages && (
+          <button
+            type="button"
+            data-testid="research-space-apply-all-btn"
+            disabled={applying}
+            onClick={async () => {
+              setApplying(true);
+              try { await onApplyToAllPages(noteSpace); }
+              finally { setApplying(false); }
+            }}
+            className="mt-2 w-full rounded-md border border-panvas-border-default bg-panvas-bg-primary px-2 py-1.5 text-center text-xs font-medium leading-snug text-panvas-text-primary hover:bg-panvas-bg-hover disabled:opacity-50 focus-ring"
+          >
+            {pdfApplyAllLabel}
+          </button>
+        )}
+        {onToggleSyncAllPages && (
+          <button
+            type="button"
+            role="switch"
+            aria-checked={syncAllPages}
+            data-testid="research-space-sync-all-toggle"
+            onClick={() => onToggleSyncAllPages(!syncAllPages)}
+            className="mt-1.5 flex w-full items-center justify-between gap-2 rounded-md border border-panvas-border-subtle bg-panvas-bg-primary px-2 py-1.5 text-left hover:bg-panvas-bg-hover focus-ring"
+          >
+            <span className="min-w-0 flex-1 text-[11px] font-medium leading-tight text-panvas-text-primary">
+              Apply changes to all pages
+            </span>
+            <span
+              aria-hidden="true"
+              className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full border transition-colors ${
+                syncAllPages
+                  ? 'border-panvas-text-primary bg-panvas-text-primary'
+                  : 'border-panvas-border-default bg-panvas-bg-active'
+              }`}
+            >
+              <span
+                className={`block h-3 w-3 rounded-full shadow-sm transition-transform ${
+                  syncAllPages
+                    ? 'translate-x-3 bg-panvas-bg-elevated dark:bg-panvas-bg-primary'
+                    : 'translate-x-0.5 bg-panvas-bg-elevated dark:bg-panvas-text-secondary'
+                }`}
+              />
+            </span>
           </button>
         )}
       </div>}

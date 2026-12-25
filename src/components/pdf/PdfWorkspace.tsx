@@ -46,6 +46,7 @@ import { enterPrimaryWorkspaceFullscreen, exitFullscreenSession } from '@/compon
 import { isAnyWorkspaceFullscreen } from '@/lib/splitScreenState';
 import { canvasRepository } from '@/repositories/CanvasRepository';
 import { extractPdfSourcePage, normalizePdfPageState } from '@/services/pdf/pdfPageOperations';
+import type { PdfPageStateWithSync } from '@/services/pdf/pdfPageState';
 import type { PdfPageEditOperation, PdfPageEditUndoSnapshot } from '@/services/pdf/pdfPageEditor';
 import { hasProFeature, useProExtensionRegistry } from '@/lib/proExtensionRegistry';
 import { pdfAnnotationStorageId } from '@/services/search/searchIndexEvents';
@@ -192,6 +193,10 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
   const applyTextSelectionHighlightRef = useRef<(payload: PdfTextSelectionPayload, color: string) => void>(() => {});
   const residentCenterRef = useRef(1);
   const hydratingScene = useRef(false);
+  const annoDraggingRef = useRef(false);
+  const cleanupAnnoDragRef = useRef<(() => void) | null>(null);
+  const syncNoteSpaceSeqRef = useRef(0);
+  const pendingScrollAnchorRef = useRef<{ page: number; top: number; left: number } | null>(null);
 
   const { pdfDocument, numPages, isLoading, error } = usePdfDocument(page?.pdfDataId, pdfRevision);
   const workspaces = useWorkspaceStore(s => s.workspaces), notebooks = useWorkspaceStore(s => s.notebooks), { loadWorkspaceContents, setActiveNotebook, setActiveNotebookSection, setActivePage } = useWorkspaceStore.getState();
@@ -415,6 +420,12 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
   const [isExporting, setIsExporting] = useState(false);
   const userId = useAuthStore(state => state.user?.id ?? null);
   const pdfPageState = useMemo(() => normalizePdfPageState(page?.pdfPageState, numPages), [numPages, page?.pdfPageState]);
+  const [syncResearchSpaceAllPages, setSyncResearchSpaceAllPages] = useState<boolean>(
+    () => Boolean((page?.pdfPageState as PdfPageStateWithSync | undefined)?.syncResearchSpaceAllPages),
+  );
+  useEffect(() => {
+    setSyncResearchSpaceAllPages(Boolean((page?.pdfPageState as PdfPageStateWithSync | undefined)?.syncResearchSpaceAllPages));
+  }, [page?.id, page?.pdfPageState]);
   const currentRotation = pdfPageState.rotations[currentPage] ?? 0;
   const currentOrderIndex = Math.max(0, pdfPageState.pageOrder.indexOf(visiblePage));
   const residentOrderIndex = Math.max(0, pdfPageState.pageOrder.indexOf(residentCenter));
@@ -430,18 +441,26 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
   const currentNoteSpace = activeSceneReady ? noteSpace : pageDescriptors[currentPage]?.noteSpace ?? noteSpace;
   const primaryGeometry = useMemo(() => pdfSurroundingGeometry(currentSource, currentRotation, currentNoteSpace), [currentSource, currentRotation, currentNoteSpace]);
   const paperDimensions = primaryGeometry.visual;
-  const patchDescriptor = (p: number, patch: Partial<PdfPageDescriptor>) =>
+  const patchDescriptor = (p: number, patch: Partial<PdfPageDescriptor>) => {
+    if (patch.drawing && loadedDrawingPagesRef.current.has(p)) {
+      latestDrawingByPageRef.current.set(p, patch.drawing);
+    }
     setPageDescriptors(cur => cur[p] ? { ...cur, [p]: { ...cur[p], ...patch } } : cur);
+  };
   useEffect(() => notebookEngine.onPropertiesChange(props => {
     if (hydratingScene.current) return;
     const nextNoteSpace = resolvePageNoteSpace(props);
     setNoteSpace(nextNoteSpace);
     patchDescriptor(currentPage, { noteSpace: nextNoteSpace, drawing: notebookEngine.getDrawingData() });
   }), [currentPage, notebookEngine]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     notebookEngine.viewport.setPageCoordinateTransform(currentRotation, primaryGeometry.sheet.width, primaryGeometry.sheet.height, primaryGeometry.offset.x, primaryGeometry.offset.y);
     notebookEngine.drawing.redraw();
   }, [notebookEngine, currentRotation, primaryGeometry]);
+
+  useEffect(() => () => {
+    cleanupAnnoDragRef.current?.();
+  }, []);
 
   const handlePrimaryEditorFocus = (editor: Editor) => setActiveEditor(editor);
 
@@ -473,6 +492,7 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
   } | null>(null);
   const [isBottomNavCollapsed, setIsBottomNavCollapsed] = useState(false);
   const loadedDrawingPagesRef = useRef<Set<number>>(new Set());
+  const latestDrawingByPageRef = useRef<Map<number, DrawingData>>(new Map());
   const geometryReady = numPages > 0 && Boolean(pageDescriptors[currentPage] || Object.keys(pageDescriptors).length > 0);
   
 
@@ -671,7 +691,7 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
     commandedPageRef.current = null; fittedDocumentRef.current = null; positionedDocumentRef.current = null;
     pendingResumeRef.current = null; setResumedBannerPage(null);
     prevScrollTopRef.current = 0; scrollDirectionRef.current = 1;
-    setDimensionsSourceId(undefined); loadedDrawingPagesRef.current.clear(); setPageDescriptors({});
+    setDimensionsSourceId(undefined); loadedDrawingPagesRef.current.clear(); latestDrawingByPageRef.current.clear(); setPageDescriptors({});
     setUndoSnapshot(null); setConvertModalOpen(false);
     setContentEditorModal({ open: false, bytes: null }); setPdfStudioModal({ open: false, bytes: null });
   }, [page?.id, page?.pdfDataId]);
@@ -705,22 +725,61 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
 
     const loadPages = async (pages: number[], includeDrawing: boolean) => {
       if (!pages.length) return;
+      const startSyncSeq = syncNoteSpaceSeqRef.current;
       const entries = await Promise.all(pages.map(async sourcePage => {
         const pdfPage = await pdfDocument.getPage(sourcePage);
         const vp = pdfPage.getViewport({ scale: 1 });
         let drawing: DrawingData | null = null;
         if (includeDrawing) {
           drawing = await notebookRepository.loadDrawingData(workspace.id, notebook.id, pdfAnnotationStorageId(page.id, sourcePage));
-          loadedDrawingPagesRef.current.add(sourcePage);
+          if (!cancelled) loadedDrawingPagesRef.current.add(sourcePage);
         }
         const base = liveRef.current.descriptors[sourcePage] ?? FALLBACK_DESC;
+        const staleSync = syncNoteSpaceSeqRef.current !== startSyncSeq;
+        const resolvedNoteSpace = staleSync
+          ? base.noteSpace
+          : drawing ? resolvePageNoteSpace(drawing.properties ?? {}) : base.noteSpace;
+        const resolvedDrawing = drawing
+          ? (staleSync ? { ...drawing, properties: { ...(drawing.properties ?? {}), extraTop: base.noteSpace.top, extraRight: base.noteSpace.right, extraBottom: base.noteSpace.bottom, extraLeft: base.noteSpace.left, extraHeight: 0 } } : drawing)
+          : base.drawing;
         return [sourcePage, {
           source: { width: vp.width, height: vp.height },
-          noteSpace: drawing ? resolvePageNoteSpace(drawing.properties ?? {}) : base.noteSpace,
-          drawing: drawing ?? base.drawing,
-        }] as const;
+          noteSpace: resolvedNoteSpace,
+          drawing: resolvedDrawing,
+        }, includeDrawing] as const;
       }));
-      if (!cancelled && entries.length) setPageDescriptors(prev => ({ ...prev, ...Object.fromEntries(entries) }));
+      if (!cancelled && entries.length) {
+        const merged = { ...liveRef.current.descriptors };
+        for (const [sourcePage, desc, hasDrawing] of entries) {
+          if (!hasDrawing && merged[sourcePage] && loadedDrawingPagesRef.current.has(sourcePage)) {
+            continue;
+          }
+          if (hasDrawing) {
+            const existingLatest = latestDrawingByPageRef.current.get(sourcePage);
+            if (!existingLatest) {
+              latestDrawingByPageRef.current.set(sourcePage, desc.drawing);
+            } else {
+              merged[sourcePage] = { ...desc, drawing: existingLatest, noteSpace: resolvePageNoteSpace(existingLatest.properties ?? desc.noteSpace) };
+              continue;
+            }
+          }
+          merged[sourcePage] = desc;
+        }
+        liveRef.current.descriptors = merged;
+        setPageDescriptors(prev => {
+          const next = { ...prev };
+          for (const [sourcePage, desc, hasDrawing] of entries) {
+            if (!hasDrawing && next[sourcePage] && loadedDrawingPagesRef.current.has(sourcePage)) {
+              continue;
+            }
+            const existingLatest = hasDrawing ? latestDrawingByPageRef.current.get(sourcePage) : undefined;
+            next[sourcePage] = existingLatest
+              ? { ...desc, drawing: existingLatest, noteSpace: resolvePageNoteSpace(existingLatest.properties ?? desc.noteSpace) }
+              : desc;
+          }
+          return next;
+        });
+      }
     };
 
     const run = async () => {
@@ -735,7 +794,8 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
         if (needs(currentPage) && !win.includes(currentPage)) win.unshift(currentPage);
         await loadPages(win, true);
 
-        const remaining = order.filter(p => !liveRef.current.descriptors[p]);
+        const loadedWin = new Set(win);
+        const remaining = order.filter(p => !loadedWin.has(p) && !liveRef.current.descriptors[p]);
         for (let i = 0; i < remaining.length && !cancelled; i += 4) {
           await loadPages(remaining.slice(i, i + 4).filter(p => !liveRef.current.descriptors[p]), false);
           if (i + 4 < remaining.length && !cancelled) await new Promise<void>(res => { batchTimer = setTimeout(res, 16); });
@@ -778,17 +838,20 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
     const outgoing = liveRef.current.currentPage;
     const activePageId = liveRef.current.pageId;
     if (activePageId && outgoing !== target && notebookEngine.getDrawingOwnership().pageId === pdfAnnotationStorageId(activePageId, outgoing)) {
-      patchDescriptor(outgoing, { drawing: notebookEngine.getDrawingData() });
+      const outgoingDrawing = notebookEngine.getDrawingData();
+      latestDrawingByPageRef.current.set(outgoing, outgoingDrawing);
+      patchDescriptor(outgoing, { drawing: outgoingDrawing });
     }
     const images = staticPageImages.current.get(target);
     const cachedDesc = liveRef.current.descriptors[target];
-    const fileIds = (cachedDesc?.drawing.objects ?? []).flatMap(object => object.type === 'image' ? [object.fileId] : []);
+    const cachedDrawing = latestDrawingByPageRef.current.get(target) ?? cachedDesc?.drawing;
+    const fileIds = (cachedDrawing?.objects ?? []).flatMap(object => object.type === 'image' ? [object.fileId] : []);
     if (images) notebookEngine.images.adoptDecodedImages(images, fileIds);
-    if (activePageId && cachedDesc && loadedDrawingPagesRef.current.has(target)) {
+    if (activePageId && cachedDrawing && loadedDrawingPagesRef.current.has(target)) {
       const targetStorageId = pdfAnnotationStorageId(activePageId, target);
       if (notebookEngine.getDrawingOwnership().pageId !== targetStorageId) {
         hydratingScene.current = true;
-        try { notebookEngine.setDrawingData(cachedDesc.drawing, targetStorageId); }
+        try { notebookEngine.setDrawingData(cachedDrawing, targetStorageId); }
         finally { hydratingScene.current = false; }
         syncTextObjectsIfChanged();
       }
@@ -1082,6 +1145,21 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
   useLayoutEffect(() => {
     const scroller = documentScrollRef.current;
     if (!scroller) return;
+    const anchor = pendingScrollAnchorRef.current;
+    if (anchor) {
+      pendingScrollAnchorRef.current = null;
+      const anchorEl = pageElementRefs.current.get(anchor.page);
+      if (anchorEl) {
+        const sr = scroller.getBoundingClientRect();
+        const er = anchorEl.getBoundingClientRect();
+        const deltaTop = (er.top - sr.top) - anchor.top;
+        const deltaLeft = (er.left - sr.left) - anchor.left;
+        if (Math.abs(deltaTop) >= 0.5) scroller.scrollTop += deltaTop;
+        if (Math.abs(deltaLeft) >= 0.5 && (isHorizontalScroll || !pdfFitsHorizontallyRef.current)) {
+          scroller.scrollLeft += deltaLeft;
+        }
+      }
+    }
     pageFrames.current = pdfPageState.pageOrder.flatMap(sourcePage => {
       const element = pageElementRefs.current.get(sourcePage);
       if (!element) return [];
@@ -1216,7 +1294,7 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
     const runPrefetch = async () => {
       if (controller.signal.aborted) return;
       if (
-        isDrawingRecentlyActive(500) ||
+        isDrawingRecentlyActive(2000) ||
         annotationGestureActive.current ||
         notebookEngine.input.navigationGestures.active ||
         isZooming()
@@ -1227,7 +1305,7 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
       for (const pageNumber of targets) {
         if (controller.signal.aborted) break;
         if (
-          isDrawingRecentlyActive(500) ||
+          isDrawingRecentlyActive(2000) ||
           annotationGestureActive.current ||
           notebookEngine.input.navigationGestures.active ||
           isZooming()
@@ -1343,12 +1421,12 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
       await notebookEngine.images.cacheImageFromBlob(imageId, file, natW, natH);
       if (notebookEngine.getDrawingOwnership().pageId !== targetAnnotationId || !notebookEngine.drawing.canEditActiveLayer()) return;
 
-      const maxDim = Math.max(120, Math.min(420, Math.min(paperDimensions.width, paperDimensions.height) * 0.6));
+      const maxDim = Math.max(120, Math.min(420, Math.min(currentSource.width, currentSource.height) * 0.6));
       const r = Math.min(1, maxDim / Math.max(natW, natH, 1));
       const width = Math.round(natW * r);
       const height = Math.round(natH * r);
-      const x = Math.max(10, Math.round((paperDimensions.width - width) / 2));
-      const y = Math.max(10, Math.round((paperDimensions.height - height) / 2));
+      const x = Math.max(10, Math.round((currentSource.width - width) / 2));
+      const y = Math.max(10, Math.round((currentSource.height - height) / 2));
 
       const snapshot = {
         type: 'image' as const,
@@ -1386,6 +1464,9 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
         },
       });
       const updated = notebookEngine.getDrawingData();
+      if (loadedDrawingPagesRef.current.has(currentPage)) {
+        latestDrawingByPageRef.current.set(currentPage, updated);
+      }
       setPageDescriptors(prev => {
         const existing = prev[currentPage];
         if (!existing) return prev;
@@ -1396,7 +1477,7 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
       console.error('[PdfWorkspace] Failed to paste image:', err);
       useUIStore.getState().showToast('Could not paste image onto PDF page', 'error');
     }
-  }, [currentPage, notebook, notebookEngine, page, paperDimensions.height, paperDimensions.width, workspace]);
+  }, [currentPage, currentSource.height, currentSource.width, notebook, notebookEngine, page, workspace]);
 
   const importTextToPdfPage = useCallback((rawText: string) => {
     if (!workspace || !notebook || !page || !notebookEngine.drawing.canEditActiveLayer()) return false;
@@ -1410,10 +1491,10 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
       type: 'paragraph',
       content: line ? [{ type: 'text', text: line }] : [],
     }));
-    const width = Math.max(180, Math.min(420, Math.round(paperDimensions.width * 0.55)));
+    const width = Math.max(180, Math.min(420, Math.round(currentSource.width * 0.55)));
     const estimatedHeight = Math.max(44, Math.min(360, lines.length * 22 + 24));
-    const x = Math.max(16, Math.round((paperDimensions.width - width) / 2));
-    const y = Math.max(16, Math.round((paperDimensions.height - estimatedHeight) / 2));
+    const x = Math.max(16, Math.round((currentSource.width - width) / 2));
+    const y = Math.max(16, Math.round((currentSource.height - estimatedHeight) / 2));
     const textId = generateId('txt');
     const activeLayerId = notebookEngine.layers.getActiveLayerId();
     const zIndex = notebookEngine.allocateNextZIndex();
@@ -1461,7 +1542,7 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
     patchDescriptor(currentPage, { drawing: updated });
     void savePdfPageDrawing(workspace.id, notebook.id, page.id, currentPage, updated).catch(() => {});
     return true;
-  }, [currentPage, notebook, notebookEngine, page, paperDimensions.height, paperDimensions.width, syncTextObjectsIfChanged, workspace]);
+  }, [currentPage, currentSource.height, currentSource.width, notebook, notebookEngine, page, syncTextObjectsIfChanged, workspace]);
 
   const handlePdfPasteFromOsClipboard = useCallback(async () => {
     try {
@@ -1592,11 +1673,32 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
     async function loadPageData() {
       if (!workspace || !notebook || !page) return;
       const pdfPageId = pdfAnnotationStorageId(page.id, currentPage);
-      const drawingData = liveRef.current.descriptors[currentPage]?.drawing
-        ?? await notebookRepository.loadDrawingData(workspace.id, notebook.id, pdfPageId);
+      // Never hydrate from a FALLBACK_DESC geometry-only placeholder; wait for the real drawing load.
+      const hasLoadedDrawing = loadedDrawingPagesRef.current.has(currentPage);
+      let drawingData: DrawingData | null = hasLoadedDrawing
+        ? latestDrawingByPageRef.current.get(currentPage) ?? liveRef.current.descriptors[currentPage]?.drawing ?? null
+        : null;
+      if (!hasLoadedDrawing || drawingData === null) {
+        drawingData = await notebookRepository.loadDrawingData(workspace.id, notebook.id, pdfPageId);
+        if (cancelled) return;
+        loadedDrawingPagesRef.current.add(currentPage);
+      }
       if (cancelled) return;
+      const resolvedDrawing = drawingData || createEmptyDrawingData();
+      latestDrawingByPageRef.current.set(currentPage, resolvedDrawing);
+      const existingDesc = liveRef.current.descriptors[currentPage];
+      if (existingDesc) {
+        liveRef.current.descriptors = {
+          ...liveRef.current.descriptors,
+          [currentPage]: {
+            ...existingDesc,
+            noteSpace: resolvePageNoteSpace(resolvedDrawing.properties ?? existingDesc.noteSpace),
+            drawing: resolvedDrawing,
+          },
+        };
+      }
       hydratingScene.current = true;
-      try { notebookEngine.setDrawingData(drawingData || createEmptyDrawingData(), pdfPageId); }
+      try { notebookEngine.setDrawingData(resolvedDrawing, pdfPageId); }
       finally { hydratingScene.current = false; }
       setTextObjects([...notebookEngine.texts.getTexts()]);
       setLoadedAnnotationId(pdfPageId);
@@ -1650,6 +1752,184 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
     useUIStore.getState().showToast(msg, type);
   };
 
+  const getActiveCanvasPagePoint = useCallback((clientX: number, clientY: number) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return null;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return null;
+    const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+    const cssWidth = canvas.clientWidth || parseFloat(canvas.style.width) || (canvas.width / dpr);
+    const cssHeight = canvas.clientHeight || parseFloat(canvas.style.height) || (canvas.height / dpr);
+    if (cssWidth <= 0 || cssHeight <= 0) return null;
+    const canvasX = ((clientX - rect.left) / rect.width) * cssWidth;
+    const canvasY = ((clientY - rect.top) / rect.height) * cssHeight;
+    return notebookEngine.viewport.canvasToPage(canvasX, canvasY);
+  }, [notebookEngine]);
+
+  const shouldInterceptPdfTextSelectPointer = useCallback((point: { x: number; y: number }) => {
+    if (notebookEngine.selection.getHandleAt(point.x, point.y)) return true;
+    if (notebookEngine.selection.shouldDragFreeformRegion(point.x, point.y)) return true;
+    const hit = notebookEngine.selection.hitTest(point.x, point.y);
+    if (!hit) return false;
+    // Allow normal text selection/copying across non-selected PDF text highlights.
+    if (hit.type === 'shape') {
+      const selected = notebookEngine.selection.getSelectedElements();
+      if (!selected.some(el => el.id === hit.id)) {
+        const shape = notebookEngine.shapes.getShape(hit.id);
+        if (shape?.metadata?.pdfAnnotationKind === 'text-highlight') return false;
+      }
+    }
+    return true;
+  }, [notebookEngine]);
+
+  const beginPdfAnnoDragBridge = useCallback(() => {
+    cleanupAnnoDragRef.current?.();
+    annoDraggingRef.current = true;
+    containerRef.current?.setAttribute('data-anno-dragging', 'true');
+    const canvas = canvasRef.current;
+    const finish = () => {
+      cleanupAnnoDragRef.current = null;
+      annoDraggingRef.current = false;
+      containerRef.current?.removeAttribute('data-anno-dragging');
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', finish);
+      canvas?.removeEventListener('lostpointercapture', finish);
+    };
+    window.addEventListener('pointerup', finish);
+    window.addEventListener('pointercancel', finish);
+    canvas?.addEventListener('lostpointercapture', finish);
+    cleanupAnnoDragRef.current = finish;
+  }, []);
+
+  const handleToggleSyncResearchSpaceAllPages = useCallback(async (enabled: boolean) => {
+    if (!workspace || !page) return;
+    setSyncResearchSpaceAllPages(enabled);
+    const nextState: PdfPageStateWithSync = {
+      ...normalizePdfPageState(page.pdfPageState, numPages),
+      ...(enabled ? { syncResearchSpaceAllPages: true } : {}),
+    };
+    if (!enabled) delete nextState.syncResearchSpaceAllPages;
+    try {
+      await notebookRepository.setPdfPageState(workspace.id, page.id, nextState);
+      await loadWorkspaceContents(workspace.id);
+    } catch (err) {
+      setSyncResearchSpaceAllPages(!enabled);
+      toast('Could not update Research Space sync preference.', 'error', err);
+    }
+  }, [loadWorkspaceContents, numPages, page, workspace]);
+
+  const handleApplyResearchSpaceToAllPages = useCallback(async (
+    targetNoteSpace: PageNoteSpace,
+    options?: { silent?: boolean },
+  ) => {
+    if (!workspace || !notebook || !page || numPages < 1) return;
+    const seq = ++syncNoteSpaceSeqRef.current;
+    const resolved: PageNoteSpace = {
+      top: Math.max(0, Math.min(6000, Math.round(targetNoteSpace.top || 0))),
+      right: Math.max(0, Math.min(6000, Math.round(targetNoteSpace.right || 0))),
+      bottom: Math.max(0, Math.min(6000, Math.round(targetNoteSpace.bottom || 0))),
+      left: Math.max(0, Math.min(6000, Math.round(targetNoteSpace.left || 0))),
+    };
+    const propPatch = {
+      extraTop: resolved.top,
+      extraRight: resolved.right,
+      extraBottom: resolved.bottom,
+      extraLeft: resolved.left,
+      extraHeight: 0,
+    };
+
+    const anyMarginChanged = Array.from({ length: numPages }, (_, i) => i + 1).some(p => {
+      const existing = liveRef.current.descriptors[p]?.noteSpace;
+      return !existing
+        || existing.top !== resolved.top
+        || existing.right !== resolved.right
+        || existing.bottom !== resolved.bottom
+        || existing.left !== resolved.left;
+    });
+    if (anyMarginChanged) {
+      const scroller = documentScrollRef.current;
+      const anchorPage = liveRef.current.visiblePage || liveRef.current.currentPage;
+      const anchorEl = pageElementRefs.current.get(anchorPage);
+      if (scroller && anchorEl) {
+        const sr = scroller.getBoundingClientRect();
+        const er = anchorEl.getBoundingClientRect();
+        pendingScrollAnchorRef.current = {
+          page: anchorPage,
+          top: er.top - sr.top,
+          left: er.left - sr.left,
+        };
+      }
+    } else {
+      pendingScrollAnchorRef.current = null;
+    }
+
+    const activeStorageId = pdfAnnotationStorageId(page.id, currentPage);
+    const activeOwned = notebookEngine.getDrawingOwnership().pageId === activeStorageId;
+    const activeDrawingSnapshot = activeOwned ? notebookEngine.getDrawingData() : null;
+
+    setNoteSpace(resolved);
+    setPageDescriptors(prev => {
+      const next = { ...prev };
+      for (let p = 1; p <= numPages; p += 1) {
+        const existing = next[p] ?? FALLBACK_DESC;
+        const baseDrawing = p === currentPage && activeDrawingSnapshot
+          ? activeDrawingSnapshot
+          : latestDrawingByPageRef.current.get(p) ?? existing.drawing;
+        const updatedDrawing: DrawingData = {
+          ...baseDrawing,
+          properties: { ...(baseDrawing.properties ?? {}), ...propPatch },
+        };
+        if (loadedDrawingPagesRef.current.has(p)) {
+          latestDrawingByPageRef.current.set(p, updatedDrawing);
+        }
+        next[p] = {
+          ...existing,
+          noteSpace: resolved,
+          drawing: updatedDrawing,
+        };
+      }
+      return next;
+    });
+
+    try {
+      const allPages = Array.from({ length: numPages }, (_, i) => i + 1);
+      const BATCH_SIZE = 6;
+      for (let i = 0; i < allPages.length; i += BATCH_SIZE) {
+        if (syncNoteSpaceSeqRef.current !== seq) return;
+        const batch = allPages.slice(i, i + BATCH_SIZE);
+        await Promise.all(batch.map(async sourcePage => {
+          let baseDrawing: DrawingData;
+          if (sourcePage === currentPage && activeDrawingSnapshot) {
+            baseDrawing = activeDrawingSnapshot;
+          } else if (loadedDrawingPagesRef.current.has(sourcePage) && (latestDrawingByPageRef.current.has(sourcePage) || liveRef.current.descriptors[sourcePage])) {
+            baseDrawing = latestDrawingByPageRef.current.get(sourcePage) ?? liveRef.current.descriptors[sourcePage].drawing;
+          } else {
+            baseDrawing = (await notebookRepository.loadDrawingData(
+              workspace.id,
+              notebook.id,
+              pdfAnnotationStorageId(page.id, sourcePage),
+            )) ?? createEmptyDrawingData();
+            loadedDrawingPagesRef.current.add(sourcePage);
+          }
+          const updatedDrawing: DrawingData = {
+            ...baseDrawing,
+            properties: { ...(baseDrawing.properties ?? {}), ...propPatch },
+          };
+          if (syncNoteSpaceSeqRef.current !== seq) return;
+          latestDrawingByPageRef.current.set(sourcePage, updatedDrawing);
+          await savePdfPageDrawing(workspace.id, notebook.id, page.id, sourcePage, updatedDrawing);
+        }));
+      }
+      if (syncNoteSpaceSeqRef.current === seq && !options?.silent) {
+        toast(`Applied Research Space to ${numPages} PDF page${numPages === 1 ? '' : 's'}`, 'success');
+      }
+    } catch (err) {
+      if (syncNoteSpaceSeqRef.current === seq) {
+        toast('Could not apply Research Space to all PDF pages.', 'error', err);
+      }
+    }
+  }, [currentPage, notebook, notebookEngine, numPages, page, workspace]);
+
   useEffect(() => {
     if (!workspace || !notebook || !page) return;
     let drawingSaveTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -1658,19 +1938,31 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
 
     const flushSave = (force = false) => {
       if (!pendingDirty) return;
-      if (!force && (annotationGestureActive.current || isDrawingRecentlyActive(400))) {
+      if (!force && (annotationGestureActive.current || isDrawingRecentlyActive(1800))) {
         if (drawingSaveTimeout) clearTimeout(drawingSaveTimeout);
         drawingSaveTimeout = setTimeout(() => flushSave(false), 800);
         return;
       }
-      if (notebookEngine.getDrawingOwnership().pageId !== expectedStorageId) {
+      // Never overwrite persisted annotations with an unhydrated placeholder.
+      if (
+        !loadedDrawingPagesRef.current.has(currentPage)
+        || notebookEngine.getDrawingOwnership().pageId !== expectedStorageId
+      ) {
         pendingDirty = false;
         return;
       }
       pendingDirty = false;
       if (drawingSaveTimeout) { clearTimeout(drawingSaveTimeout); drawingSaveTimeout = null; }
       const snapshot = notebookEngine.getDrawingData();
-      patchDescriptor(currentPage, { drawing: snapshot });
+      // Keep the latest snapshot in a ref so idle ink autosave never re-renders all 22 PDF pages.
+      latestDrawingByPageRef.current.set(currentPage, snapshot);
+      const existingDesc = liveRef.current.descriptors[currentPage];
+      if (existingDesc) {
+        liveRef.current.descriptors = {
+          ...liveRef.current.descriptors,
+          [currentPage]: { ...existingDesc, drawing: snapshot },
+        };
+      }
       useCanvasStore.getState().setSaveStatus('saving');
       void savePdfPageDrawing(workspace.id, notebook.id, page.id, currentPage, snapshot)
         .then(() => useCanvasStore.getState().setSaveStatus('saved'))
@@ -1678,10 +1970,14 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
     };
 
     const scheduleSave = () => {
-      if (hydratingScene.current || notebookEngine.getDrawingOwnership().pageId !== expectedStorageId) return;
+      if (
+        hydratingScene.current
+        || !loadedDrawingPagesRef.current.has(currentPage)
+        || notebookEngine.getDrawingOwnership().pageId !== expectedStorageId
+      ) return;
       pendingDirty = true;
       if (drawingSaveTimeout) clearTimeout(drawingSaveTimeout);
-      drawingSaveTimeout = setTimeout(() => flushSave(false), 1500);
+      drawingSaveTimeout = setTimeout(() => flushSave(false), 1800);
     };
     const unsubHistory = notebookEngine.history.subscribe((_canUndo, _canRedo, source) => { if (source === 'user') scheduleSave(); });
     const unsubDrawing = notebookEngine.input.onDrawingChange(scheduleSave);
@@ -1776,6 +2072,7 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
       });
       setUndoSnapshot(res.undoSnapshot);
       loadedDrawingPagesRef.current.clear();
+      latestDrawingByPageRef.current.clear();
       setPageDescriptors({});
       setLoadedAnnotationId(null);
       fittedDocumentRef.current = null;
@@ -1812,6 +2109,7 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
       });
       setUndoSnapshot(null);
       loadedDrawingPagesRef.current.clear();
+      latestDrawingByPageRef.current.clear();
       setPageDescriptors({});
       setLoadedAnnotationId(null);
       fittedDocumentRef.current = null;
@@ -2380,7 +2678,7 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
           onPointerDownCapture={handleDockTapStart}
           onPointerUp={e => {
             handleDockTapEnd(e);
-            if (isTextSelectable) {
+            if (isTextSelectable && !annoDraggingRef.current) {
               requestAnimationFrame(() => openSelectionPopoverFromDom());
             }
           }}
@@ -2415,11 +2713,101 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
                     ref={el => { if (el) pageElementRefs.current.set(sourcePage, el); else pageElementRefs.current.delete(sourcePage); }}
                     data-pdf-source-page={sourcePage}
                     onPointerDownCapture={e => {
-                      if (isTextSelectable) return;
+                      if (e.button !== 0) return;
+                      if ((e.target as HTMLElement | null)?.closest('[data-text-object-id]')) return;
+                      if (isTextSelectable) {
+                        if (workspaceViewMode !== 'edit' || toolState.mode !== 'select') return;
+                        if (!active || !activeSceneReady || annotationGestureActive.current || notebookEngine.input.navigationGestures.active || isZooming()) return;
+                        const point = getActiveCanvasPagePoint(e.clientX, e.clientY);
+                        if (point && shouldInterceptPdfTextSelectPointer(point)) {
+                          if (activeSelectionMenuRef.current) {
+                            customColorPendingRef.current = false;
+                            setIsHighlightTrayOpen(false);
+                            setTextSelectionMenu(null);
+                          }
+                          try {
+                            const sel = window.getSelection?.();
+                            if (sel && !sel.isCollapsed) sel.removeAllRanges();
+                          } catch {
+                            // Ignore selection clear failures.
+                          }
+                          e.preventDefault();
+                          e.stopPropagation();
+                          e.currentTarget.removeAttribute('data-anno-hover-cursor');
+                          e.currentTarget.style.removeProperty('cursor');
+                          beginPdfAnnoDragBridge();
+                          notebookEngine.input.routeOverlayPointerDown(e.nativeEvent);
+                          return;
+                        }
+                        if (
+                          notebookEngine.selection.getSelectedElements().length > 0
+                          && !(e.target as HTMLElement | null)?.closest('.panvas-pdf-link-anchor')
+                        ) {
+                          notebookEngine.selection.clearSelection();
+                        }
+                        return;
+                      }
                       if (active || annotationGestureActive.current || notebookEngine.input.navigationGestures.active || isZooming()) return;
                       if (e.pointerType === 'touch' && toolState.mode === 'hand') return;
                       flushSync(() => activatePage(sourcePage));
                       notebookEngine.input.routeOverlayPointerDown(e.nativeEvent);
+                    }}
+                    onPointerMove={e => {
+                      if (!isTextSelectable || workspaceViewMode !== 'edit' || toolState.mode !== 'select' || !active || !activeSceneReady || annoDraggingRef.current) {
+                        if (e.currentTarget.hasAttribute('data-anno-hover-cursor')) {
+                          e.currentTarget.removeAttribute('data-anno-hover-cursor');
+                          e.currentTarget.style.removeProperty('cursor');
+                        }
+                        return;
+                      }
+                      if (notebookEngine.selection.getSelectedElements().length === 0) {
+                        if (e.currentTarget.hasAttribute('data-anno-hover-cursor')) {
+                          e.currentTarget.removeAttribute('data-anno-hover-cursor');
+                          e.currentTarget.style.removeProperty('cursor');
+                        }
+                        return;
+                      }
+                      const point = getActiveCanvasPagePoint(e.clientX, e.clientY);
+                      const handleHit = point ? notebookEngine.selection.getHandleAt(point.x, point.y) : null;
+                      let nextCursor: string | null = null;
+                      if (handleHit) {
+                        switch (handleHit.handle) {
+                          case 'tl':
+                          case 'br':
+                            nextCursor = 'nwse-resize';
+                            break;
+                          case 'tr':
+                          case 'bl':
+                            nextCursor = 'nesw-resize';
+                            break;
+                          case 'tc':
+                          case 'bc':
+                            nextCursor = 'ns-resize';
+                            break;
+                          case 'ml':
+                          case 'mr':
+                            nextCursor = 'ew-resize';
+                            break;
+                          case 'rotate':
+                            nextCursor = 'grab';
+                            break;
+                        }
+                      } else if (point && shouldInterceptPdfTextSelectPointer(point)) {
+                        nextCursor = 'move';
+                      }
+                      if (nextCursor) {
+                        e.currentTarget.setAttribute('data-anno-hover-cursor', nextCursor);
+                        e.currentTarget.style.cursor = nextCursor;
+                      } else if (e.currentTarget.hasAttribute('data-anno-hover-cursor')) {
+                        e.currentTarget.removeAttribute('data-anno-hover-cursor');
+                        e.currentTarget.style.removeProperty('cursor');
+                      }
+                    }}
+                    onPointerLeave={e => {
+                      if (e.currentTarget.hasAttribute('data-anno-hover-cursor')) {
+                        e.currentTarget.removeAttribute('data-anno-hover-cursor');
+                        e.currentTarget.style.removeProperty('cursor');
+                      }
                     }}
                     className={`panvas-pdf-page-card ${active ? 'panvas-pdf-page-card--active' : ''}`}
                     style={{ width: geometry.visual.width * s, height: geometry.visual.height * s, backgroundColor: pageBg }}
@@ -2730,7 +3118,17 @@ export function PdfWorkspace({ page }: { page?: NotebookPage }) {
         />
       )}
 
-      {isPropertiesPanelOpen && notPresent && <WorkspaceViewInspectorPanel onClose={togglePropertiesPanel}><PdfNoteSpaceControl engine={notebookEngine} /></WorkspaceViewInspectorPanel>}
+      {isPropertiesPanelOpen && notPresent && (
+        <WorkspaceViewInspectorPanel onClose={togglePropertiesPanel}>
+          <PdfNoteSpaceControl
+            engine={notebookEngine}
+            totalPages={numPages}
+            syncAllPages={syncResearchSpaceAllPages}
+            onToggleSyncAllPages={handleToggleSyncResearchSpaceAllPages}
+            onApplyToAllPages={handleApplyResearchSpaceToAllPages}
+          />
+        </WorkspaceViewInspectorPanel>
+      )}
       {!notPresent && <PresentationOverlay />}
       {convertModalOpen && page?.pdfDataId && proFeatures?.ConvertPdfToNotebookModalComponent && (
         <proFeatures.ConvertPdfToNotebookModalComponent
@@ -3113,15 +3511,55 @@ export function BottomNavigation({
   );
 }
 
-/** A page-local command for the currently active source page. */
-function PdfNoteSpaceControl({ engine }: { engine: NotebookEngine }) {
+/** A page-local command for the currently active source page, with optional apply-to-all & live sync. */
+function PdfNoteSpaceControl({
+  engine,
+  totalPages,
+  syncAllPages,
+  onToggleSyncAllPages,
+  onApplyToAllPages,
+}: {
+  engine: NotebookEngine;
+  totalPages: number;
+  syncAllPages: boolean;
+  onToggleSyncAllPages: (enabled: boolean) => void;
+  onApplyToAllPages: (noteSpace: PageNoteSpace, options?: { silent?: boolean }) => Promise<void> | void;
+}) {
   const [properties, setProperties] = useState(engine.getProperties());
+  const syncAllRef = useRef(syncAllPages);
+  const applyAllRef = useRef(onApplyToAllPages);
+  syncAllRef.current = syncAllPages;
+  applyAllRef.current = onApplyToAllPages;
   useEffect(() => { setProperties(engine.getProperties()); return engine.onPropertiesChange(setProperties); }, [engine]);
   const update = (u: Partial<typeof properties>) => {
     const b = engine.getProperties();
-    engine.history.push({ description: 'Change PDF research space', execute: () => engine.setProperties({ ...b, ...u }), undo: () => engine.setProperties(b) });
+    const next = { ...b, ...u };
+    engine.history.push({
+      description: 'Change PDF research space',
+      execute: () => {
+        engine.setProperties(next);
+        if (syncAllRef.current) {
+          void applyAllRef.current(resolvePageNoteSpace(next), { silent: true });
+        }
+      },
+      undo: () => {
+        engine.setProperties(b);
+        if (syncAllRef.current) {
+          void applyAllRef.current(resolvePageNoteSpace(b), { silent: true });
+        }
+      },
+    });
   };
-  return <NoteSpaceControl properties={properties} onChange={update} />;
+  return (
+    <NoteSpaceControl
+      properties={properties}
+      onChange={update}
+      totalPages={totalPages}
+      syncAllPages={syncAllPages}
+      onToggleSyncAllPages={onToggleSyncAllPages}
+      onApplyToAllPages={noteSpace => onApplyToAllPages(noteSpace)}
+    />
+  );
 }
 
 export interface PdfTextSelectionMenuProps {

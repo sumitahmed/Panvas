@@ -179,10 +179,22 @@ export async function saveRollbackSnapshot(
   input: SaveRollbackSnapshotInput,
 ): Promise<CloudSyncRollbackSnapshotSummary> {
   const createdAt = input.createdAt ?? Date.now();
-  // Defensively drop any asset records so large binary blobs are never copied.
-  const lightweightRecords = input.records
-    .filter(record => (record.kind as string) !== 'asset')
-    .map(cloneRecord);
+  const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  const yieldCooperatively = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+  // Defensively drop any asset records so large binary blobs are never copied,
+  // and yield cooperatively so cloning many records cannot starve ink frames.
+  const lightweightRecords: CloudSyncRollbackSnapshotRecord[] = [];
+  let sliceStart = nowMs();
+  let copiedCount = 0;
+  for (const record of input.records) {
+    if ((record.kind as string) === 'asset') continue;
+    if (copiedCount > 0 && (copiedCount % 4 === 0 || nowMs() - sliceStart >= 4)) {
+      await yieldCooperatively();
+      sliceStart = nowMs();
+    }
+    lightweightRecords.push(cloneRecord(record));
+    copiedCount += 1;
+  }
   const workspaceIds = [...new Set(input.workspaceIds)];
   const workspaceNames = input.workspaceNames.length > 0 ? [...input.workspaceNames] : [...workspaceIds];
   const recordCount = lightweightRecords.length;
@@ -264,7 +276,15 @@ export async function captureLocalWorkspaceRecords(
   workspaceId: string,
   yieldEvery = 4,
 ): Promise<{ workspaceName: string; records: CloudSyncRollbackSnapshotRecord[] }> {
+  const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
   const yieldCooperatively = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+  let sliceStart = nowMs();
+  const maybeYield = async (index: number) => {
+    if (index > 0 && (index % yieldEvery === 0 || nowMs() - sliceStart >= 4)) {
+      await yieldCooperatively();
+      sliceStart = nowMs();
+    }
+  };
   const records: CloudSyncRollbackSnapshotRecord[] = [];
   let workspaceName = workspaceId;
 
@@ -302,7 +322,7 @@ export async function captureLocalWorkspaceRecords(
     }
     let pageIndex = 0;
     for (const page of pages) {
-      if (pageIndex > 0 && pageIndex % yieldEvery === 0) await yieldCooperatively();
+      await maybeYield(pageIndex);
       pageIndex += 1;
       records.push({ workspaceId, kind: 'notebookPage', id: page.id, parentId: page.sectionId ?? page.notebookId, tombstone: Boolean(page.deletedAt), payload: page });
       if (page.deletedAt) continue;
@@ -332,8 +352,11 @@ export async function captureLocalWorkspaceRecords(
       }
     }
     const drawingRecords = await api.cloudsync?.listPageDrawingRecords?.(workspaceId).catch(() => []) ?? [];
+    let drawingRecordIndex = 0;
     for (const entry of drawingRecords) {
       if (entry.id === entry.ownerPageId) continue;
+      await maybeYield(drawingRecordIndex);
+      drawingRecordIndex += 1;
       const drawing = await api.notebook.loadDrawing(workspaceId, entry.notebookId, entry.id).catch(() => null);
       if (drawing != null) {
         records.push({
@@ -348,7 +371,7 @@ export async function captureLocalWorkspaceRecords(
     }
     let canvasIndex = 0;
     for (const canvas of canvases) {
-      if (canvasIndex > 0 && canvasIndex % yieldEvery === 0) await yieldCooperatively();
+      await maybeYield(canvasIndex);
       canvasIndex += 1;
       records.push({ workspaceId, kind: 'canvasFile', id: canvas.id, parentId: canvas.folderId ?? canvas.notebookId ?? workspaceId, tombstone: Boolean(canvas.deletedAt), payload: canvas });
       if (canvas.deletedAt) continue;
@@ -416,7 +439,10 @@ export async function captureLocalWorkspaceRecords(
   for (const content of allContents.filter(item => pageIds.has(item.pageId))) {
     records.push({ workspaceId, kind: 'pageContent', id: content.pageId, parentId: content.pageId, tombstone: false, payload: content });
   }
+  let browserDrawingIndex = 0;
   for (const drawing of allDrawings) {
+    await maybeYield(browserDrawingIndex);
+    browserDrawingIndex += 1;
     const ownerPageId = parsePdfAnnotationStorageId(drawing.pageId)?.ownerPageId ?? drawing.pageId;
     if (!pageIds.has(ownerPageId)) continue;
     records.push({ workspaceId, kind: 'pageDrawing', id: drawing.pageId, parentId: ownerPageId, tombstone: false, payload: drawing });

@@ -61,7 +61,7 @@ export interface WorkerLoadedPayload {
   byteLength: number;
 }
 
-const WORKER_IDLE_TIMEOUT_MS = 60 * 1000;
+const WORKER_IDLE_TIMEOUT_MS = 3 * 60 * 1000;
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 let worker: UtilityProcess | null = null;

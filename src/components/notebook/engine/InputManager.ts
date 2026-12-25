@@ -87,6 +87,7 @@ const SELECTION_CURSORS = new Set([
 ]);
 
 const HOLD_SNAP_DELAY_MS = 350;
+const HOLD_SNAP_STALL_GUARD_MS = 180;
 const HOLD_SNAP_RETRY_MS = 180;
 const HOLD_SNAP_JITTER_CSS_PX = 14;
 const HOLD_SNAP_MIN_PATH_CSS_PX = 20;
@@ -206,7 +207,10 @@ export class InputManager {
     return bottom;
   }
   private holdSnapTimer: ReturnType<typeof setTimeout> | null = null;
+  private holdSnapExpectedFireMs = 0;
   private holdSnapAnchor: { clientX: number; clientY: number; sincePerfMs: number; maxDriftCss: number } | null = null;
+  private selectionWarmHandle: number | null = null;
+  private selectionWarmUsesIdle = false;
   private holdSnapState: HoldSnapState | null = null;
   private strokePointerType = 'mouse';
   private strokeLastClientX = 0;
@@ -391,6 +395,34 @@ export class InputManager {
     for (const listener of this.strokeLifecycleListeners) listener(event);
   }
 
+  private cancelSelectionBackingWarm(): void {
+    if (this.selectionWarmHandle === null) return;
+    if (this.selectionWarmUsesIdle && typeof cancelIdleCallback === 'function') {
+      cancelIdleCallback(this.selectionWarmHandle);
+    } else {
+      clearTimeout(this.selectionWarmHandle);
+    }
+    this.selectionWarmHandle = null;
+    this.selectionWarmUsesIdle = false;
+  }
+
+  private scheduleSelectionBackingWarm(): void {
+    if (this.selectionWarmHandle !== null) return;
+    const run = () => {
+      this.selectionWarmHandle = null;
+      this.selectionWarmUsesIdle = false;
+      if (!this.canvas || this.toolManager.getState().mode !== 'select' || this.selectionDragMode !== 'none') return;
+      this.drawingEngine.warmSelectionBacking?.();
+    };
+    if (typeof requestIdleCallback === 'function') {
+      this.selectionWarmUsesIdle = true;
+      this.selectionWarmHandle = requestIdleCallback(run, { timeout: 250 });
+    } else {
+      this.selectionWarmUsesIdle = false;
+      this.selectionWarmHandle = setTimeout(run, 0) as unknown as number;
+    }
+  }
+
   private setDrawingGestureActive(active: boolean): void {
     if (this.drawingGestureActive === active) return;
     this.drawingGestureActive = active;
@@ -429,8 +461,11 @@ export class InputManager {
         // Pen <-> Select switches can never stay stuck in the previous gesture.
         this.cancelTransientInteraction();
       }
-      if (state.mode === 'select' && previousToolMode !== 'select') this.drawingEngine.warmSelectionBacking?.();
-      else if (state.mode !== 'select' && previousToolMode === 'select') this.drawingEngine.releaseSelectionSurfaces?.();
+      if (state.mode === 'select' && previousToolMode !== 'select') this.scheduleSelectionBackingWarm();
+      else if (state.mode !== 'select' && previousToolMode === 'select') {
+        this.cancelSelectionBackingWarm();
+        this.drawingEngine.releaseSelectionSurfaces?.();
+      }
       if (state.mode !== 'select') {
         this.clearSelectionCursor();
         const selected = this.selectionEngine?.getSelectedElements?.() ?? [];
@@ -503,6 +538,7 @@ export class InputManager {
     const releaseNavigation = this.releasePanNavigation;
     this.releasePanNavigation = null;
     this.finishPanning();
+    this.cancelSelectionBackingWarm();
     this.flushPendingErasing();
     this.setDrawingGestureActive(false);
     this.unsubscribeToolState?.();
@@ -800,6 +836,12 @@ export class InputManager {
 
   private cancelTransientInteraction = (): void => {
     const wasErasing = this.eraserGesture !== null;
+    const hadActiveTape = this.activeTapeId !== null;
+    const hadHoldSnap = this.holdSnapState !== null;
+    const hadSelectionDrag = this.selectionDragMode !== 'none';
+    const hadRulerDrag = this.rulerDragMode !== null;
+    const hadLaser = this.laserPointerActive;
+    const hadTransientInk = this.isDrawing || this.currentPoints.length > 0 || this.inkSamples !== null;
     this.flushPendingErasing('cancel');
     const cancelledContext = this.strokeContextAtStart;
     const wasDrawingInk = this.isDrawing && this.strokeModeAtStart === 'draw';
@@ -835,7 +877,9 @@ export class InputManager {
     this.rulerDragMode = null;
     this.laserPointerActive = false;
     this.laserManager.clear();
-    if (!wasErasing) this.drawingEngine.redraw();
+    if (!wasErasing && (hadActiveTape || hadHoldSnap || hadSelectionDrag || hadRulerDrag || hadLaser || hadTransientInk)) {
+      this.drawingEngine.redraw();
+    }
 
     if (wasDrawingInk && cancelledContext?.recognitionEligible) {
       this.notifyStrokeLifecycle({
@@ -1441,6 +1485,7 @@ export class InputManager {
       clearTimeout(this.holdSnapTimer);
       this.holdSnapTimer = null;
     }
+    this.holdSnapExpectedFireMs = 0;
     if (this.holdSnapPreviewRafId !== null && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(this.holdSnapPreviewRafId);
       this.holdSnapPreviewRafId = null;
@@ -1476,6 +1521,7 @@ export class InputManager {
       clearTimeout(this.holdSnapTimer);
       this.holdSnapTimer = null;
     }
+    this.holdSnapExpectedFireMs = performance.now() + delayMs;
     this.holdSnapTimer = setTimeout(() => {
       this.onHoldSnapTimer();
     }, delayMs);
@@ -1483,11 +1529,20 @@ export class InputManager {
 
   private onHoldSnapTimer(): void {
     this.holdSnapTimer = null;
+    const now = performance.now();
+    const timerLateMs = this.holdSnapExpectedFireMs > 0 ? now - this.holdSnapExpectedFireMs : 0;
+    this.holdSnapExpectedFireMs = 0;
     if (!this.isDrawing || this.holdSnapState || this.holdAttemptedForAnchor) return;
     if (this.strokePathLenCss < HOLD_SNAP_MIN_PATH_CSS_PX) return;
+    // Guard against main-thread stalls firing the hold timer late before queued
+    // mid-word pointermoves arrive and falsifying a deliberate motionless hold.
+    if (timerLateMs > HOLD_SNAP_STALL_GUARD_MS) {
+      if (this.holdSnapAnchor) this.holdSnapAnchor.sincePerfMs = now;
+      this.scheduleHoldSnapTimer(HOLD_SNAP_DELAY_MS);
+      return;
+    }
     this.holdAttemptedForAnchor = true;
     this.holdTimerFired = true;
-    const now = performance.now();
     this.holdElapsedMs = this.holdSnapAnchor
       ? Math.max(this.holdElapsedMs, now - this.holdSnapAnchor.sincePerfMs)
       : Math.max(this.holdElapsedMs, HOLD_SNAP_DELAY_MS);
@@ -2330,6 +2385,7 @@ export class InputManager {
     this.gate0LastPointerDispatch = null;
     safeSetPointerCapture(this.canvas, e.pointerId);
     this.isDrawing = true;
+    this.setDrawingGestureActive(true);
     this.strokeModeAtStart = 'erase';
 
     const toolState = this.toolManager.getState();
@@ -2370,6 +2426,7 @@ export class InputManager {
     // Clear the input owner before synchronous history listeners capture the scene.
     this.eraserGesture = null;
     this.isDrawing = false;
+    this.setDrawingGestureActive(false);
     this.strokeModeAtStart = null;
     this.clearCachedCanvasRect();
     const changed = gesture.finish();

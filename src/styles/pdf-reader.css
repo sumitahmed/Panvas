@@ -135,9 +135,16 @@
 }
 
 /* Select-text-to-highlight & right-click highlight swatches */
-.panvas-pdf-workspace[data-text-selectable='true'] .panvas-pdf-anno-wrap,
-.panvas-pdf-workspace[data-text-selectable='true'] .panvas-pdf-anno-canvas {
+.panvas-pdf-workspace[data-text-selectable='true']:not([data-anno-dragging='true']) .panvas-pdf-anno-wrap,
+.panvas-pdf-workspace[data-text-selectable='true']:not([data-anno-dragging='true']) .panvas-pdf-anno-canvas {
   pointer-events: none !important;
+}
+
+.panvas-pdf-workspace[data-text-selectable='true'][data-anno-dragging='true'] .panvas-pdf-text-layer,
+.panvas-pdf-workspace[data-text-selectable='true'][data-anno-dragging='true'] .panvas-pdf-text-layer span {
+  pointer-events: none !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
 }
 
 .panvas-pdf-workspace:not([data-text-selectable='true']) .panvas-pdf-text-layer,
@@ -153,6 +160,11 @@
   -webkit-user-select: text;
   pointer-events: auto;
   cursor: text;
+}
+
+.panvas-pdf-workspace[data-text-selectable='true'] .panvas-pdf-page-card[data-anno-hover-cursor] .panvas-pdf-text-layer,
+.panvas-pdf-workspace[data-text-selectable='true'] .panvas-pdf-page-card[data-anno-hover-cursor] .panvas-pdf-text-layer span {
+  cursor: inherit !important;
 }
 
 .panvas-pdf-text-layer ::selection {

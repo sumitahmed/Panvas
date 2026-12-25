@@ -41,6 +41,7 @@ export class EraserGesture {
   private readonly clock: EraserFrameClock;
   private readonly budgetMs: number;
   private readonly immediateGeometry: boolean;
+  private deferredUntilFrame = false;
   private unpresentedChange = false;
   private unpresentedAt: number[] = [];
 
@@ -81,7 +82,11 @@ export class EraserGesture {
     this.pending.push({ point: ownedPoint, at: this.clock.now() });
     gate0Profiler.increment(this.profile, 'queuedPathPositions');
     this.sampleQueue();
-    if (this.immediateGeometry) this.process(true, false);
+    // Apply cheap geometry immediately without bypassing the per-frame budget;
+    // once a sweep overruns or leaves backlog queued, let rAF / finish() drain it.
+    if (this.immediateGeometry && !this.deferredUntilFrame && this.pending.length - this.head === 1) {
+      this.process(false, false);
+    }
     this.schedule();
   }
 
@@ -95,6 +100,7 @@ export class EraserGesture {
     if (this.frame !== null || this.state !== 'active') return;
     this.frame = this.clock.request(() => {
       this.frame = null;
+      this.deferredUntilFrame = false;
       if (this.state !== 'active') return;
       this.process(false);
       if (this.head < this.pending.length) this.schedule();
@@ -158,6 +164,9 @@ export class EraserGesture {
     const remaining = this.pending.length - this.head;
     gate0Profiler.sample(this.profile, 'backlogGrowthPositions', remaining - this.previousFramePending);
     this.previousFramePending = remaining;
+    if (!terminal && (this.head < this.pending.length || duration >= this.budgetMs)) {
+      this.deferredUntilFrame = true;
+    }
     // Compact consumed entries without shifting the array for every pointer sample.
     this.pending = this.pending.slice(this.head);
     this.head = 0;
@@ -168,6 +177,7 @@ export class EraserGesture {
   finish(): boolean {
     if (this.state !== 'active') return false;
     this.state = 'ending';
+    this.deferredUntilFrame = false;
     if (this.frame !== null) this.clock.cancel(this.frame);
     this.frame = null;
     const started = this.clock.now();

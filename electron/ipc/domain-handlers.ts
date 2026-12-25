@@ -1225,15 +1225,22 @@ export function registerDomainHandlers() {
   });
 
   registerHandler('notebook:saveDrawing', async (event, workspaceId: string, notebookId: string, pageId: string, drawingData: any) => {
-    requireDrawingPayload(drawingData);
-    const decoded = typeof drawingData === 'string' ? JSON.parse(drawingData) : drawingData;
+    // validateArguments already enforces requireDrawingPayload(args[3]) before this handler runs.
+    let serialized: string;
+    if (typeof drawingData === 'string') {
+      requireDrawingPayload(drawingData);
+      JSON.parse(drawingData);
+      serialized = drawingData;
+    } else {
+      serialized = JSON.stringify(drawingData);
+    }
     const dir = workspaceService.getWorkspaceDirById(workspaceId);
     requireWorkspacePage(await workspaceService.readWorkspaceJson(dir), notebookId, pageId);
     const pagesDir = path.join(dir, 'Notebooks', notebookId, 'pages');
     await fsPromises.mkdir(pagesDir, { recursive: true });
 
     const drawingPath = path.join(pagesDir, `${pageId}.drawing.json`);
-    await writeQueue.enqueue(drawingPath, JSON.stringify(decoded));
+    await writeQueue.enqueue(drawingPath, serialized);
   });
 
   registerHandler('notebook:loadDrawing', async (event, workspaceId: string, notebookId: string, pageId: string, asJson = false) => {

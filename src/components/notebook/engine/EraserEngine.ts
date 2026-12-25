@@ -18,10 +18,23 @@ export class EraserEngine {
   private historyChangeCallback: (() => void) | null = null;
   private bounds = new WeakMap<Stroke, EraseBounds>();
   private dirty: EraseBounds | null = null;
+  private dirtyUpdatedStrokes = new Map<string, Stroke>();
+  private dirtyRemovedStrokeIds = new Set<string>();
   private fullPresentation = false;
   private rulerSeparated = new Set<string>();
   private rulerProtected = new Set<string>();
   private usedIds = new Set<string>();
+
+  private flushIndexSync(): void {
+    if (this.dirtyUpdatedStrokes.size === 0 && this.dirtyRemovedStrokeIds.size === 0) return;
+    if (this.drawingEngine.syncStrokesDelta) {
+      this.drawingEngine.syncStrokesDelta(this.dirtyUpdatedStrokes.values(), this.dirtyRemovedStrokeIds);
+    } else {
+      this.drawingEngine.syncStrokesIndex?.();
+    }
+    this.dirtyUpdatedStrokes.clear();
+    this.dirtyRemovedStrokeIds.clear();
+  }
 
   private getBounds = (stroke: Stroke): EraseBounds => {
     let bounds = this.bounds.get(stroke);
@@ -49,8 +62,11 @@ export class EraserEngine {
 
   startErasing(mode: EraserMode, redraw = true): boolean {
     this.changes.clear();
-    this.bounds = new WeakMap();
+    // Retain WeakMap erase bounds across sweeps: replaced strokes are new objects,
+    // so untouched strokes reuse cached bounds without O(N) recomputation per drag.
     this.dirty = null;
+    this.dirtyUpdatedStrokes.clear();
+    this.dirtyRemovedStrokeIds.clear();
     this.fullPresentation = mode === 'all';
     this.rulerSeparated.clear();
     this.rulerProtected.clear();
@@ -61,8 +77,9 @@ export class EraserEngine {
       const body = this.rulerManager?.getBodyPolygon() ?? [];
       for (const stroke of [...this.drawingEngine.getStrokes()]) {
         if (this.drawingEngine.getLayerManager?.() && !this.drawingEngine.getLayerManager().isEditable(stroke.layerId)) continue;
-        this.applyCut(stroke, body.length ? cutStroke(stroke, exposedEraser(strokeRegion(stroke), body)) : null);
+        this.applyCut(stroke, body.length ? cutStroke(stroke, exposedEraser(strokeRegion(stroke), body)) : null, false);
       }
+      this.flushIndexSync();
       if (!body.length && this.shapeManager) {
         const layers = this.drawingEngine.getLayerManager?.();
         const editable = this.shapeManager.getShapes().filter(shape => !layers || layers.isEditable(shape.layerId));
@@ -73,18 +90,27 @@ export class EraserEngine {
     return this.changes.size > 0 || this.erasedShapes.length > 0;
   }
 
-  private applyCut(stroke: Stroke, next: Stroke | null | undefined): boolean {
+  private applyCut(stroke: Stroke, next: Stroke | null | undefined, syncNow = true): boolean {
     if (next === undefined) return false;
     const bounds = this.getBounds(stroke);
+    this.bounds.delete(stroke);
     this.dirty = this.dirty ? { left: Math.min(this.dirty.left,bounds.left), top: Math.min(this.dirty.top,bounds.top),
       right: Math.max(this.dirty.right,bounds.right), bottom: Math.max(this.dirty.bottom,bounds.bottom) } : { ...bounds };
     const previous = this.changes.get(stroke.id);
     this.changes.set(stroke.id, { before: previous ? previous.before : cloneStrokeSnapshot(stroke), after: next });
     const strokes = this.drawingEngine.getStrokes();
-    const index = strokes.findIndex(candidate => candidate.id === stroke.id);
+    let index = strokes.indexOf(stroke);
+    if (index < 0) index = strokes.findIndex(candidate => candidate.id === stroke.id);
     // Keep object order: translucent overlaps must not change after an erase.
     if (index >= 0) strokes.splice(index, 1, ...(next ? [next] : []));
-    this.drawingEngine.syncStrokesIndex?.();
+    if (next) {
+      this.dirtyUpdatedStrokes.set(next.id, next);
+      this.dirtyRemovedStrokeIds.delete(next.id);
+    } else {
+      this.dirtyRemovedStrokeIds.add(stroke.id);
+      this.dirtyUpdatedStrokes.delete(stroke.id);
+    }
+    if (syncNow) this.flushIndexSync();
     return true;
   }
 
@@ -106,10 +132,13 @@ export class EraserEngine {
       if (this.rulerSeparated.has(stroke.id)) this.rulerSeparated.add(id);
       return { ...fragment, id };
     });
-    this.applyCut(stroke, replacements[0] ?? null);
-    replacements.slice(1).forEach(next => this.changes.set(next.id, { before: null, after: next }));
-    if (replacements.length > 1) strokes.splice(index + 1, 0, ...replacements.slice(1));
-    this.drawingEngine.syncStrokesIndex?.();
+    this.applyCut(stroke, replacements[0] ?? null, false);
+    replacements.slice(1).forEach(next => {
+      this.changes.set(next.id, { before: null, after: next });
+      this.dirtyUpdatedStrokes.set(next.id, next);
+      this.dirtyRemovedStrokeIds.delete(next.id);
+    });
+    if (index >= 0 && replacements.length > 1) strokes.splice(index + 1, 0, ...replacements.slice(1));
     return true;
   }
 
@@ -126,8 +155,14 @@ export class EraserEngine {
     // Exact ruler clipping is a compatibility path, not the ordinary ink path.
     let exposed: ReturnType<typeof exposedEraser> | undefined;
     const rulerPoints = body[0]?.[0] ?? [];
-    const rulerBounds = {left:Math.min(...rulerPoints.map(p=>p[0])),right:Math.max(...rulerPoints.map(p=>p[0])),
-      top:Math.min(...rulerPoints.map(p=>p[1])),bottom:Math.max(...rulerPoints.map(p=>p[1]))};
+    const rulerBounds = body.length && rulerPoints.length
+      ? {
+          left: Math.min(...rulerPoints.map(p => p[0])),
+          right: Math.max(...rulerPoints.map(p => p[0])),
+          top: Math.min(...rulerPoints.map(p => p[1])),
+          bottom: Math.max(...rulerPoints.map(p => p[1])),
+        }
+      : { left: 0, right: 0, top: 0, bottom: 0 };
     let changed = false;
     const layers = this.drawingEngine.getLayerManager?.();
     const sweepBounds = { left: Math.min(start.x,end.x)-radius, right: Math.max(start.x,end.x)+radius,
@@ -168,7 +203,7 @@ export class EraserEngine {
       if (mode !== 'pixel') {
         // Existing clips can hide a hit on the original centerline.
         if (stroke.inkClip && !regionIntersects(strokeRegion(stroke), eraserCapsule(start,end,radius))) continue;
-        changed = this.applyCut(stroke, null) || changed;
+        changed = this.applyCut(stroke, null, false) || changed;
       } else {
         const fragments = splitOutsideCapsule(stroke, start, end, radius);
         if (fragments) changed = this.applyFragments(stroke, fragments) || changed;
@@ -199,12 +234,14 @@ export class EraserEngine {
         changed = true;
       }
     }
+    this.flushIndexSync();
     if (changed && redraw) this.drawingEngine.redraw();
     if (operationStartedAt) gate0Profiler.sample(active, 'eraseSweepDurationMs', performance.now() - operationStartedAt);
     return changed;
   }
 
   finishErasing(): boolean {
+    this.flushIndexSync();
     if (!this.changes.size && !this.erasedShapes.length) return false;
     const changes = [...this.changes].map(([id, change]) => [id, {
       before: change.before, after: change.after ? cloneStrokeSnapshot(change.after) : null,

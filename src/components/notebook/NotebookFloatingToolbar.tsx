@@ -611,22 +611,26 @@ export const NotebookFloatingToolbar: React.FC<NotebookFloatingToolbarProps> = (
     } else if (toolId === 'tape') {
       engine.tools.setMode('tape');
     } else if (toolId === 'eraser') {
-      engine.tools.setEraserMode(eraserSettings.mode);
-      engine.tools.setThickness(eraserSettings.thickness);
+      engine.tools.batch(() => {
+        engine.tools.setEraserMode(eraserSettings.mode);
+        engine.tools.setThickness(eraserSettings.thickness);
+      });
     } else if (isShapeTool(toolId)) {
       engine.tools.setShapeTool(toolId as any);
     } else if (toolId === 'laser') {
       engine.tools.setDrawingTool('laser');
     } else if (isConfigurableDrawingTool(toolId)) {
-      engine.tools.setDrawingTool(toolId);
       const settings = toolSettings[toolId as DrawingTool];
-      engine.tools.setColor(settings.color);
-      engine.tools.setThickness(settings.thickness);
-      engine.tools.setOpacity(settings.opacity / 100);
-      engine.tools.setPressureSensitivity(settings.pressureSensitivity);
-      engine.tools.setStabilization(settings.stabilization);
-      engine.tools.setStrokePattern(settings.strokePattern);
-      engine.tools.setInkFamily(settings.inkFamily);
+      engine.tools.batch(() => {
+        engine.tools.setDrawingTool(toolId);
+        engine.tools.setColor(settings.color);
+        engine.tools.setThickness(settings.thickness);
+        engine.tools.setOpacity(settings.opacity / 100);
+        engine.tools.setPressureSensitivity(settings.pressureSensitivity);
+        engine.tools.setStabilization(settings.stabilization);
+        engine.tools.setStrokePattern(settings.strokePattern);
+        engine.tools.setInkFamily(settings.inkFamily);
+      });
     }
 
     // Close the overflow menu on activation (roadmap section 7). Done at the

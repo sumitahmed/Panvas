@@ -1113,7 +1113,8 @@ export class SelectionEngine {
     const scale = this.getViewportScale();
     const handleSize = 12 / scale;
     const h2 = handleSize / 2;
-    const padding = 36 / scale;
+    // Rotation handle is centered at box.y - 32 / scale with hit radius 8 / scale.
+    const padding = 44 / scale;
 
     if (this.selectedElements.length > 1) {
       const box = this.getCollectiveSelectionBox() ?? this.getCollectiveBoundingBox();
@@ -1760,6 +1761,7 @@ export class SelectionEngine {
       // final points once. This avoids O(points) mutation and bounds
       // invalidation on every pointer frame.
     }
+    this.flushPendingSelectionRedraw();
     this.drawingEngine.beginSelectionDrag?.(this.selectedElements);
   }
 

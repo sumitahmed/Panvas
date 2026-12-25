@@ -208,30 +208,54 @@ function getV2BaselineStore(): LocalStorageSyncV2BaselineStore {
   return v2BaselineStore ??= new LocalStorageSyncV2BaselineStore();
 }
 
+let projectionRefreshInFlight: Promise<void> | null = null;
+let lastProjectionRefreshCompletedAt = 0;
+const PROJECTION_REFRESH_COOLDOWN_MS = 2000;
+
 /**
  * A sync apply writes canonical metadata/payloads before the run reports
  * success. Refresh both the workspace index and the active workspace's
  * projection so a newly reconstructed tree cannot remain visually stale until
  * the next navigation or app restart.
  */
-async function refreshWorkspaceProjectionAfterSync(): Promise<void> {
-  setApplyingRemoteSync(true);
-  try {
-    if (isUserInteracting()) {
-      await waitUntilUserIdle().catch(() => {});
-    }
-    const workspaceStore = await import('@/stores/workspaceStore');
-    const store = workspaceStore.useWorkspaceStore.getState();
-    await store.loadWorkspaces();
-    const activeWorkspaceId = workspaceStore.useWorkspaceStore.getState().activeWorkspaceId;
-    if (activeWorkspaceId) {
+async function refreshWorkspaceProjectionAfterSync(options?: { force?: boolean }): Promise<void> {
+  const force = Boolean(options?.force);
+  if (projectionRefreshInFlight) {
+    if (!force) return projectionRefreshInFlight;
+    await projectionRefreshInFlight.catch(() => {});
+  } else if (!force && Date.now() - lastProjectionRefreshCompletedAt < PROJECTION_REFRESH_COOLDOWN_MS) {
+    return;
+  }
+
+  const run = (async () => {
+    setApplyingRemoteSync(true);
+    try {
       if (isUserInteracting()) {
         await waitUntilUserIdle().catch(() => {});
       }
-      await workspaceStore.useWorkspaceStore.getState().loadWorkspaceContents(activeWorkspaceId);
+      const workspaceStore = await import('@/stores/workspaceStore');
+      const store = workspaceStore.useWorkspaceStore.getState();
+      await store.loadWorkspaces();
+      const activeWorkspaceId = workspaceStore.useWorkspaceStore.getState().activeWorkspaceId;
+      if (activeWorkspaceId) {
+        if (isUserInteracting()) {
+          await waitUntilUserIdle().catch(() => {});
+        }
+        await workspaceStore.useWorkspaceStore.getState().loadWorkspaceContents(activeWorkspaceId);
+      }
+      lastProjectionRefreshCompletedAt = Date.now();
+    } finally {
+      setApplyingRemoteSync(false);
     }
+  })();
+
+  projectionRefreshInFlight = run;
+  try {
+    await run;
   } finally {
-    setApplyingRemoteSync(false);
+    if (projectionRefreshInFlight === run) {
+      projectionRefreshInFlight = null;
+    }
   }
 }
 
@@ -497,7 +521,7 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
       if (!snapshot) return false;
       const restored = await restoreRollbackSnapshotRecords(snapshot);
       if (!restored) return false;
-      await refreshWorkspaceProjectionAfterSync();
+      await refreshWorkspaceProjectionAfterSync({ force: true });
       for (const workspaceId of snapshot.workspaceIds) {
         markCloudSyncWorkspaceDirty(workspaceId);
       }
@@ -994,8 +1018,7 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
     }
 
     if (CLOUD_SYNC_V2_ENABLED) {
-      const hasOffThreadWorker = Boolean(typeof window !== 'undefined' && window.panvas?.cloudsync?.worker?.scanWorkspace);
-      const preemptBackgroundOnInteraction = !isManualSync && !hasOffThreadWorker;
+      const preemptBackgroundOnInteraction = !isManualSync;
       const idleStatusFor = (state: CloudSyncState): CloudSyncStatus =>
         !isOnline() ? 'offline' : (state.lastSyncedByProvider.googledrive ? 'synced' : 'connected');
       if (preemptBackgroundOnInteraction && isUserInteracting()) {
@@ -1243,7 +1266,7 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
       });
       const localIds = await localWorkspaceIds();
       assertCurrent();
-      const rerunPending = v2SyncRunner.hasPending && (v2SyncRunner.hasPendingManual || isManualSync || hasOffThreadWorker || !isUserInteracting());
+      const rerunPending = v2SyncRunner.hasPending && (v2SyncRunner.hasPendingManual || isManualSync || !isUserInteracting());
       if (v2SyncRunner.hasPending && !rerunPending) {
         v2SyncRunner.cancelPending({ preserveManual: true });
         if (get().autoSync) scheduleAutoCloudSync();
@@ -1327,7 +1350,7 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
         migrationWorkspaceIds: [],
       }));
       if (v2.downloaded > 0) {
-        if (hasOffThreadWorker && !isManualSync) {
+        if (!isManualSync) {
           await waitUntilUserIdle(runAbort.signal).catch(() => {});
         }
         await refreshWorkspaceProjectionAfterSync();
@@ -1359,7 +1382,7 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
           return;
         }
         const shown = presentCloudError(error, 'sync-v2');
-        const rerunPending = v2SyncRunner.hasPending && (v2SyncRunner.hasPendingManual || isManualSync || hasOffThreadWorker || !isUserInteracting());
+        const rerunPending = v2SyncRunner.hasPending && (v2SyncRunner.hasPendingManual || isManualSync || !isUserInteracting());
         if (v2SyncRunner.hasPending && !rerunPending) {
           v2SyncRunner.cancelPending({ preserveManual: true });
           if (get().autoSync) scheduleAutoCloudSync();
@@ -1719,7 +1742,7 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
         set(state => ({ lastSyncedByProvider: { ...state.lastSyncedByProvider, googledrive: syncedAt }, progress: { stage: 'complete', completed: 1, total: 1, message: 'Up to date' } }));
       }
       retireLegacyV1SyncMetadata();
-      await refreshWorkspaceProjectionAfterSync();
+      await refreshWorkspaceProjectionAfterSync({ force: true });
     }
     return terminal;
   },
