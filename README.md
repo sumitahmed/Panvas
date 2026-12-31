@@ -7,7 +7,7 @@
 > **Local-first visual workspace for notes, handwriting, PDFs, and spatial thinking.**
 
 <p align="center">
-  <a href="https://github.com/sumitahmed/Panvas/releases/download/v0.17.2/Panvas-0.17.2-Setup.exe">
+  <a href="https://github.com/sumitahmed/Panvas/releases/download/v0.17.3/Panvas-0.17.3-Setup.exe">
     <img src="https://img.shields.io/badge/Download-Windows_x64-243c4a?style=flat&logo=windows" alt="Download for Windows" />
   </a>
   <a href="https://panvas.vercel.app/app">
@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v0.17.2-blue.svg" alt="Version 0.17.2" />
+  <img src="https://img.shields.io/badge/version-v0.17.3-blue.svg" alt="Version 0.17.3" />
   <img src="https://img.shields.io/badge/license-MIT-green.svg" alt="MIT License" />
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Web-lightgrey.svg" alt="Platforms" />
   <img src="https://img.shields.io/badge/storage-Local--First-orange.svg" alt="Local First" />
@@ -55,11 +55,11 @@ Panvas bridges structured notebooks and infinite canvases into a single, distrac
 - **Study Workflows & Personalization**: 3D Bookshelf view, 10 Classic procedural stationery covers plus custom image covers, Split-Screen view, Active Recall Tape masking tool, Focus / Pomodoro timer, local Study & Stats dashboard, and a 4-tier responsive toolbar.
 - **Local-First Storage**: Desktop files are stored on disk under `Documents/Panvas/` (atomic write queue); web workspaces persist in origin-scoped Dexie IndexedDB with full JSON backup export/import.
 
-### What's New in v0.17.2
+### What's New in v0.17.3
 
-- Moved desktop Cloud Sync workspace scanning, hashing, and large asset transfers into an isolated background `panvas-cloud-sync` utility process (`99.98%` lower Renderer IPC traffic, zero multi-second UI freezes while syncing), fixed `Upload-Only` rescan loops, deferred cold-start auto-sync and staggered PDF thumbnails for responsive startup, and eliminated PDF blank/blurry page regressions.
-- Eliminated stylus lag on PDFs and over pasted images, fixed Pen/Select tool desync, suppressed accidental stylus press-and-hold popups in Pen mode, enabled `Ctrl+V` pasting of both images and text directly onto PDF pages, fixed PDF text copy, and rebuilt floating text boxes with clean borders, compact default rhythm, editable line/paragraph spacing, and 1-click chained formatting.
-- Added editable per-side and step pixel inputs to Research Space with current-section-only apply, scoped batch background/page-format apply strictly to the current section/sub-section, moved the Fullscreen Focus Timer to top-left with zero overlap, fixed heavy-ink notebook PDF export/print `Maximum call stack size exceeded` errors (#6), unified Pen and Lasso stroke size presets (`1.2`, `2.4`, `3.6`, `6.0` px, `0.1` px step), and restored the Settings icon on the Home/Library screen.
+- Eliminated periodic multi-second freezes and multi-GB RAM spikes during long study sessions by moving desktop rollback snapshots to a streaming disk store in Electron Main (`diskRollbackSnapshotStore.ts`), separating Web IndexedDB snapshot summaries, adding a 30-minute Upload-Only snapshot cooldown and 4-way Drive metadata batching, isolating foreground vs background `WriteQueue` lanes, adding OneDrive lock-safe JSON reads, and baking dark-mode PDF rasters off steady-state CSS filters.
+- Added cross-page and cross-document clipboard support (`Ctrl+C`, `Ctrl+X`, `Ctrl+V`) for strokes, pasted images, shapes, text boxes, and sticky notes across PDF pages and Notebook pages, plus full PDF Notes utilities parity (`NotebookContextMenu`, `Copy Page/Selection as Image`, handwriting conversion, `/sticky`, persisted PDF Undo/Redo) and a scroll-locked Image Crop overhaul (`Free`, `1:1`, `4:3`, `16:9`, live readout, `Enter` apply, `Ctrl+Z` undo).
+- Added workspace wheel fallback for stylus barrel scroll buttons, redirected unmatched Desktop routes to `/app/library`, switched `TopBar` to a non-overlapping 3-track CSS Grid with compact narrow-window Timer and Sync controls, fixed sub-`xl` Notebook `Page & view` drawer visibility, fixed a React `#311` hook crash on narrow PDF resizes, and moved the narrow PDF overlay sidebar out of flex flow.
 
 | Structured Notebooks & Ink | Spatial Canvas |
 |:---:|:---:|
@@ -72,16 +72,16 @@ Panvas bridges structured notebooks and infinite canvases into a single, distrac
 ## Download
 
 ### Windows (Desktop)
-- **Panvas v0.17.2 (64-bit)**: Download the [Windows installer](https://github.com/sumitahmed/Panvas/releases/download/v0.17.2/Panvas-0.17.2-Setup.exe) or [portable EXE](https://github.com/sumitahmed/Panvas/releases/download/v0.17.2/Panvas-0.17.2-Portable.exe) from the [v0.17.2 release](https://github.com/sumitahmed/Panvas/releases/tag/v0.17.2).
+- **Panvas v0.17.3 (64-bit)**: Download the [Windows installer](https://github.com/sumitahmed/Panvas/releases/download/v0.17.3/Panvas-0.17.3-Setup.exe) or [portable EXE](https://github.com/sumitahmed/Panvas/releases/download/v0.17.3/Panvas-0.17.3-Portable.exe) from the [v0.17.3 release](https://github.com/sumitahmed/Panvas/releases/tag/v0.17.3).
 - **SHA-256 Checksum Verification**: Verify the downloaded installer against the official checksum published in `SHA256SUMS.txt`:
   ```powershell
-  Get-FileHash Panvas-0.17.2-Setup.exe -Algorithm SHA256
-  # SHA-256: c80f61b11701d3fc68e9bbdb103b74ba1c228d288497c5111f37af8e22035af9 (300,285,925 bytes)
+  Get-FileHash Panvas-0.17.3-Setup.exe -Algorithm SHA256
+  # SHA-256: 5b52e693adf185badff53ec4623aab792f6e59bc26e4214d2669c48d01c5b9c2 (300,295,674 bytes)
 
-  Get-FileHash Panvas-0.17.2-Portable.exe -Algorithm SHA256
-  # SHA-256: 0a54b4a04d39b69ae3b3967d1c9a49ecd75616897a1329e4a11e377e77e633cf (299,969,940 bytes)
+  Get-FileHash Panvas-0.17.3-Portable.exe -Algorithm SHA256
+  # SHA-256: 5fab97d5ae62b5b751e93977e29b4be85eaa1b320ea01f4fc1f1788b87a5c5ec (299,979,611 bytes)
   ```
-  *The v0.17.2 installer and portable EXE are unsigned and may trigger SmartScreen. Check the [published SHA-256 manifest](https://github.com/sumitahmed/Panvas/releases/download/v0.17.2/SHA256SUMS.txt) before running either file.*
+  *The v0.17.3 installer and portable EXE are unsigned and may trigger SmartScreen. Check the [published SHA-256 manifest](https://github.com/sumitahmed/Panvas/releases/download/v0.17.3/SHA256SUMS.txt) before running either file.*
 
 ### Web
 - **Browser App**: Launch [panvas.vercel.app/app](https://panvas.vercel.app/app) to use Panvas directly in Chromium, Firefox, or Safari (stored in origin-scoped IndexedDB).
