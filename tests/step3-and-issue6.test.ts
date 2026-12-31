@@ -110,7 +110,12 @@ test('WriteQueue allows newly queued foreground save to preempt remaining backgr
     const bg3 = queue.enqueue(path.join(dir, 'bg3.txt'), 'b3', 'background').then(() => order.push('bg3'));
     const fg = queue.enqueue(path.join(dir, 'fg.txt'), 'f1', 'foreground').then(() => order.push('fg'));
     await Promise.all([bg1, bg2, bg3, fg]);
-    assert.deepEqual(order, ['bg1', 'fg', 'bg2', 'bg3'], `expected foreground write to preempt bg2/bg3, got ${order.join(',')}`);
+    const bgOrder = order.filter((item) => item.startsWith('bg'));
+    assert.deepEqual(bgOrder, ['bg1', 'bg2', 'bg3'], `background writes must remain FIFO, got ${order.join(',')}`);
+    assert.ok(
+      order.indexOf('fg') < order.indexOf('bg2') && order.indexOf('fg') < order.indexOf('bg3'),
+      `expected foreground write to preempt bg2/bg3, got ${order.join(',')}`,
+    );
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }

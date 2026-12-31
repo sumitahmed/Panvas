@@ -100,8 +100,7 @@
   padding: 0.25rem;
   border-radius: 0.875rem;
   border: 1px solid rgb(var(--border-default) / 0.85);
-  background: rgb(var(--bg-elevated) / 0.88);
-  backdrop-filter: blur(16px) saturate(150%);
+  background: rgb(var(--bg-elevated) / 0.97);
   box-shadow: var(--shadow-surface);
 }
 
@@ -321,11 +320,11 @@
   height: 100%;
   transform: translateZ(0);
   contain: strict;
-  transition: opacity 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .panvas-pdf-raster-canvas[data-rendered='false'] {
   opacity: 0;
+  transition: opacity 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 /* Docked Desktop Resizable Sidebar & Responsive Touch Overlay */
@@ -335,7 +334,6 @@
   max-height: 100%;
   width: 14rem;
   overflow-y: auto;
-  will-change: transform, opacity;
   transition:
     transform 220ms cubic-bezier(0.23, 1, 0.32, 1),
     opacity 220ms cubic-bezier(0.23, 1, 0.32, 1),
@@ -350,7 +348,6 @@
   border-right: 1px solid rgb(var(--border-subtle));
   background: rgb(var(--bg-elevated) / 0.96);
   color: rgb(var(--text-primary));
-  will-change: width, opacity;
   transition:
     width 200ms cubic-bezier(0.23, 1, 0.32, 1),
     opacity 180ms cubic-bezier(0.23, 1, 0.32, 1),
@@ -379,7 +376,6 @@
 
 .panvas-pdf-sidebar--resizing {
   transition: none !important;
-  will-change: width;
 }
 
 .panvas-pdf-sidebar-resizer {
@@ -422,6 +418,15 @@
   outline: none;
 }
 
+.panvas-pdf-sidebar:not(.panvas-pdf-sidebar--docked) {
+  position: absolute;
+  top: 0.75rem;
+  bottom: 0.75rem;
+  left: 0.75rem;
+  height: auto;
+  z-index: var(--z-sheet);
+}
+
 .panvas-pdf-sidebar:not(.panvas-pdf-sidebar--docked)[data-open='false'] {
   transform: translateX(calc(-100% - 1.25rem));
   opacity: 0;
@@ -456,9 +461,9 @@
 }
 
 .panvas-pdf-sidebar-backdrop {
-  position: fixed;
+  position: absolute;
   inset: 0;
-  z-index: 90;
+  z-index: var(--z-floating-control);
   background: rgb(14 15 17 / 0.32);
   opacity: 0;
   pointer-events: none;
@@ -733,8 +738,7 @@
   align-items: center;
   justify-content: center;
   padding: 1.25rem;
-  background: rgb(14 15 17 / 0.46);
-  backdrop-filter: blur(4px);
+  background: rgb(14 15 17 / 0.56);
 }
 
 .panvas-pdf-organize-dialog {

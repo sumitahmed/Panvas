@@ -1,6 +1,6 @@
 import { app, utilityProcess, type IpcMainInvokeEvent, type UtilityProcess, type WebContents } from 'electron';
 import path from 'node:path';
-import { existsSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { existsSync, promises as fsPromises } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { requireTrustedSender } from './security.js';
 
@@ -46,20 +46,25 @@ function getCacheDir(): string {
   return path.join(app.getPath('userData'), 'models', 'math-ocr');
 }
 
-function directoryBytes(dirPath: string): number {
-  if (!existsSync(dirPath)) return 0;
+async function directoryBytesAsync(dirPath: string): Promise<number> {
+  let entries;
+  try {
+    entries = await fsPromises.readdir(dirPath, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
   let total = 0;
-  for (const entry of readdirSync(dirPath, { withFileTypes: true })) {
+  for (const entry of entries) {
     const full = path.join(dirPath, entry.name);
-    if (entry.isDirectory()) total += directoryBytes(full);
+    if (entry.isDirectory()) total += await directoryBytesAsync(full);
     else if (entry.isFile()) {
-      try { total += statSync(full).size; } catch { /* ignore temp files */ }
+      try { total += (await fsPromises.stat(full)).size; } catch { /* ignore temp files */ }
     }
   }
   return total;
 }
 
-export function getMathOcrStatusSync(): MathOcrStatus {
+export async function getMathOcrStatusAsync(): Promise<MathOcrStatus> {
   const modelRoot = path.join(getCacheDir(), 'onnx-community', 'TexTeller3-ONNX');
   const required = [
     path.join(modelRoot, 'config.json'),
@@ -71,15 +76,19 @@ export function getMathOcrStatusSync(): MathOcrStatus {
     path.join(modelRoot, 'onnx', 'encoder_model_quantized.onnx'),
     path.join(modelRoot, 'onnx', 'decoder_model_merged_quantized.onnx'),
   ];
-  const ready = required.every(p => existsSync(p))
-    && onnxRequired.every(p => existsSync(p) && statSync(p).size >= 10_000_000);
+  const [reqStats, onnxStats, cacheBytes] = await Promise.all([
+    Promise.all(required.map(p => fsPromises.stat(p).then(st => st.isFile()).catch(() => false))),
+    Promise.all(onnxRequired.map(p => fsPromises.stat(p).then(st => st.isFile() && st.size >= 10_000_000).catch(() => false))),
+    directoryBytesAsync(modelRoot),
+  ]);
+  const ready = reqStats.every(Boolean) && onnxStats.every(Boolean);
   return {
     ready,
     modelId: MATH_OCR_MODEL_ID,
     dtype: MATH_OCR_MODEL_DTYPE,
     approxSizeMb: MATH_OCR_APPROX_SIZE_MB,
     license: MATH_OCR_LICENSE,
-    cacheBytes: directoryBytes(modelRoot),
+    cacheBytes,
   };
 }
 
@@ -102,7 +111,9 @@ function ensureWorker(): UtilityProcess {
     resetIdleTimer();
     return worker;
   }
-  const workerPath = path.join(__dirname, 'mathOcrWorker.mjs');
+  const rawPath = path.join(__dirname, 'mathOcrWorker.mjs');
+  const unpackedPath = rawPath.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
+  const workerPath = unpackedPath !== rawPath && existsSync(unpackedPath) ? unpackedPath : rawPath;
   const child = utilityProcess.fork(workerPath, [], {
     serviceName: 'panvas-math-ocr',
     env: {
@@ -170,7 +181,7 @@ function validatePngBytes(input: unknown): Uint8Array {
 
 export async function handleMathOcrGetStatus(event: IpcMainInvokeEvent): Promise<MathOcrStatus> {
   requireTrustedSender(event);
-  return getMathOcrStatusSync();
+  return getMathOcrStatusAsync();
 }
 
 export async function handleMathOcrDownloadModel(event: IpcMainInvokeEvent): Promise<MathOcrStatus> {
@@ -197,10 +208,8 @@ export async function handleMathOcrRemoveModel(event: IpcMainInvokeEvent): Promi
     return callWorker<MathOcrStatus>('clearCache');
   }
   const modelRoot = path.join(getCacheDir(), 'onnx-community', 'TexTeller3-ONNX');
-  if (existsSync(modelRoot)) {
-    rmSync(modelRoot, { recursive: true, force: true });
-  }
-  return getMathOcrStatusSync();
+  await fsPromises.rm(modelRoot, { recursive: true, force: true }).catch(() => undefined);
+  return getMathOcrStatusAsync();
 }
 
 export async function shutdownMathOcrWorker(): Promise<void> {

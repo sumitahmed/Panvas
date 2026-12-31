@@ -13,8 +13,12 @@ import {
 import { useFullDarkView } from '@/hooks/useFullDarkView';
 import { useHasTouchInput } from '@/hooks/useHasTouchInput';
 import { useIsMobileViewport } from '@/hooks/useIsMobileViewport';
-import { FULL_DARK_PDF_FILTER, isBrightDocumentCanvas } from '@/lib/fullDarkView';
-import { useUIStore } from '@/stores/uiStore';
+import {
+  FULL_DARK_PDF_FILTER,
+  getCachedDocumentBrightness,
+  isBrightDocumentCanvasAsync,
+  setCachedDocumentBrightness,
+} from '@/lib/fullDarkView';
 import { extractPdfPageLinks, type PdfLinkAnnotationItem } from './pdfLinksAndOutline';
 import { PdfLinkLayer } from './PdfLinkLayer';
 import {
@@ -52,7 +56,80 @@ export function resolvePdfDocCacheKey(
   return `pdf-doc-${id}`;
 }
 
-function drawSurfaceToCanvas(canvas: HTMLCanvasElement, surface: PdfCachedSurface): boolean {
+// Serialize double-buffered offscreen nextCanvas allocations across mounted PDF
+// pages so zoom settles keep at most one extra full-resolution backing buffer
+// alive at a time instead of three simultaneously.
+let pdfRenderSlotBusy = false;
+const pdfRenderSlotQueue: Array<{ priority: number; resolve: () => void }> = [];
+
+async function acquirePdfRenderSlot(priority: number, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return false;
+  if (!pdfRenderSlotBusy) {
+    pdfRenderSlotBusy = true;
+    return true;
+  }
+  return new Promise<boolean>((resolve) => {
+    const entry = {
+      priority,
+      resolve: () => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve(!signal?.aborted);
+      },
+    };
+    const onAbort = () => {
+      const idx = pdfRenderSlotQueue.indexOf(entry);
+      if (idx !== -1) pdfRenderSlotQueue.splice(idx, 1);
+      resolve(false);
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    let insertAt = pdfRenderSlotQueue.length;
+    for (let i = 0; i < pdfRenderSlotQueue.length; i += 1) {
+      if (priority > pdfRenderSlotQueue[i].priority) {
+        insertAt = i;
+        break;
+      }
+    }
+    pdfRenderSlotQueue.splice(insertAt, 0, entry);
+  });
+}
+
+function releasePdfRenderSlot(): void {
+  const next = pdfRenderSlotQueue.shift();
+  if (next) {
+    next.resolve();
+  } else {
+    pdfRenderSlotBusy = false;
+  }
+}
+
+export function resolvePdfBackingScale(
+  baseWidth: number,
+  baseHeight: number,
+  scale: number,
+  isCompactOrTouch: boolean,
+  lowRam: boolean,
+): number {
+  const rawDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+  const safeDpr = Math.min(resolveMobileSafeDpr(rawDpr, isCompactOrTouch, 2), isCompactOrTouch ? 2 : 3);
+  return resolveCanvasBackingScale(
+    safeDpr,
+    scale,
+    baseWidth,
+    baseHeight,
+    1,
+    lowRam
+      ? MAX_LOW_RAM_ACTIVE_CANVAS_PIXELS
+      : isCompactOrTouch
+        ? MAX_MOBILE_ACTIVE_CANVAS_PIXELS
+        : MAX_ACTIVE_CANVAS_PIXELS,
+  );
+}
+
+function drawSurfaceToCanvas(
+  canvas: HTMLCanvasElement,
+  surface: PdfCachedSurface,
+  applyDarkFilter = false,
+): boolean {
   const sw = 'width' in surface ? surface.width : 0;
   const sh = 'height' in surface ? surface.height : 0;
   if (!sw || !sh) return false;
@@ -61,8 +138,13 @@ function drawSurfaceToCanvas(canvas: HTMLCanvasElement, surface: PdfCachedSurfac
   try {
     canvas.width = sw;
     canvas.height = sh;
+    ctx.save();
     ctx.clearRect(0, 0, sw, sh);
+    if (applyDarkFilter && 'filter' in ctx) {
+      ctx.filter = FULL_DARK_PDF_FILTER;
+    }
     ctx.drawImage(surface, 0, 0, sw, sh);
+    ctx.restore();
     return true;
   } catch {
     return false;
@@ -74,6 +156,7 @@ async function surfaceToCachedEntry(
   pageNumber: number,
   scale: number,
   rotation: number,
+  darkFiltered = false,
 ): Promise<PdfRenderCacheEntry> {
   const width = Math.max(1, canvas.width);
   const height = Math.max(1, canvas.height);
@@ -83,12 +166,12 @@ async function surfaceToCachedEntry(
       const bitmap = await createImageBitmap(canvas);
       canvas.width = 0;
       canvas.height = 0;
-      return { pageNumber, bitmap, width, height, scale, rotation, bytes };
+      return { pageNumber, bitmap, width, height, scale, rotation, bytes, darkFiltered };
     } catch {
       // Fallback to keeping offscreen canvas in cache if createImageBitmap fails
     }
   }
-  return { pageNumber, bitmap: canvas, width, height, scale, rotation, bytes };
+  return { pageNumber, bitmap: canvas, width, height, scale, rotation, bytes, darkFiltered };
 }
 
 export async function renderPdfPageToCanvas(options: {
@@ -100,32 +183,33 @@ export async function renderPdfPageToCanvas(options: {
   isCompactOrTouch: boolean;
   lowRam: boolean;
   canvas: HTMLCanvasElement;
+  fullDarkView?: boolean;
+  priority?: number;
   signal?: AbortSignal;
-}): Promise<boolean> {
-  const { pdfDocument, docKey, pageNumber, scale, rotation, isCompactOrTouch, lowRam, canvas, signal } =
-    options;
+}): Promise<{ drew: boolean; isBright: boolean; darkBaked: boolean }> {
+  const {
+    pdfDocument,
+    docKey,
+    pageNumber,
+    scale,
+    rotation,
+    isCompactOrTouch,
+    lowRam,
+    canvas,
+    fullDarkView = false,
+    priority = 1,
+    signal,
+  } = options;
   const cache = getPdfRenderCache(docKey, lowRam);
   const page: PDFPageProxy = await pdfDocument.getPage(pageNumber);
-  if (signal?.aborted) return false;
+  if (signal?.aborted) return { drew: false, isBright: false, darkBaked: false };
 
   const effectiveRotation = (((page.rotate ?? 0) + rotation) % 360 + 360) % 360;
   const base = page.getViewport({ scale: 1, rotation: effectiveRotation });
-  const backingScale = resolveCanvasBackingScale(
-    resolveMobileSafeDpr(
-      typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
-      isCompactOrTouch,
-      2,
-    ),
-    scale,
-    base.width,
-    base.height,
-    1,
-    lowRam
-      ? MAX_LOW_RAM_ACTIVE_CANVAS_PIXELS
-      : isCompactOrTouch
-        ? MAX_MOBILE_ACTIVE_CANVAS_PIXELS
-        : MAX_ACTIVE_CANVAS_PIXELS,
-  );
+  const backingScale = resolvePdfBackingScale(base.width, base.height, scale, isCompactOrTouch, lowRam);
+
+  const cachedBright = getCachedDocumentBrightness(docKey, pageNumber);
+  const wantDarkBaked = Boolean(fullDarkView && cachedBright === true);
 
   // Consume any matching prefetched bitmap straight onto the mounted DOM canvas
   // and release the duplicate ImageBitmap copy so Chromium never double-stores
@@ -134,20 +218,34 @@ export async function renderPdfPageToCanvas(options: {
   if (
     cacheHit &&
     cacheHit.rotation === effectiveRotation &&
-    Math.abs(cacheHit.scale - backingScale) < 1e-4
+    Math.abs(cacheHit.scale - backingScale) < 1e-4 &&
+    (!fullDarkView || cachedBright !== undefined)
   ) {
-    const drew = drawSurfaceToCanvas(canvas, cacheHit.bitmap);
-    if (drew) {
-      cache.delete(pageNumber);
-      return true;
+    const cachedIsDark = Boolean(cacheHit.darkFiltered);
+    // If cached bitmap is raw (unfiltered), we can bake dark filter directly
+    // while drawing onto the DOM canvas; if already dark-baked, only use when
+    // we also want dark-baked.
+    if (!cachedIsDark || wantDarkBaked) {
+      const applyFilter = wantDarkBaked && !cachedIsDark;
+      const drew = drawSurfaceToCanvas(canvas, cacheHit.bitmap, applyFilter);
+      if (drew) {
+        cache.delete(pageNumber);
+        return { drew: true, isBright: Boolean(cachedBright), darkBaked: wantDarkBaked };
+      }
     }
   }
 
+  const acquired = await acquirePdfRenderSlot(priority, signal);
+  if (!acquired) return { drew: false, isBright: cachedBright ?? false, darkBaked: false };
+
   // Render double-buffered offscreen so the existing DOM canvas stays sharp
-  // throughout zoom/scale changes with zero blank frame flashes.
+  // throughout zoom/scale/theme changes with zero blank frame flashes.
   const nextCanvas = document.createElement('canvas');
   const ctx = nextCanvas.getContext('2d');
-  if (!ctx) return false;
+  if (!ctx) {
+    releasePdfRenderSlot();
+    return { drew: false, isBright: cachedBright ?? false, darkBaked: false };
+  }
   let renderTask: { promise: Promise<unknown>; cancel: () => void } | null = null;
   const onAbort = () => {
     try {
@@ -167,23 +265,34 @@ export async function renderPdfPageToCanvas(options: {
     if (signal) {
       if (signal.aborted) {
         onAbort();
-        return false;
+        return { drew: false, isBright: cachedBright ?? false, darkBaked: false };
       }
       signal.addEventListener('abort', onAbort, { once: true });
     }
     await renderTask.promise;
-    if (signal?.aborted) return false;
-    const drew = drawSurfaceToCanvas(canvas, nextCanvas);
+    if (signal?.aborted) return { drew: false, isBright: cachedBright ?? false, darkBaked: false };
+
+    // Compute brightness asynchronously strictly once per (docKey, pageNumber)
+    // and only when Full Dark View is active, offloading GPU downsample via
+    // createImageBitmap so large GPU PDF canvases never stall the main thread.
+    let isBright = getCachedDocumentBrightness(docKey, pageNumber) ?? false;
+    if (fullDarkView && getCachedDocumentBrightness(docKey, pageNumber) === undefined) {
+      isBright = await isBrightDocumentCanvasAsync(nextCanvas);
+      if (signal?.aborted) return { drew: false, isBright: false, darkBaked: false };
+      setCachedDocumentBrightness(docKey, pageNumber, isBright);
+    }
+
+    const darkBaked = Boolean(fullDarkView && isBright);
+    const drew = drawSurfaceToCanvas(canvas, nextCanvas, darkBaked);
     if (drew) {
-      // Remove any stale lower-zoom cache entry for this page once the fresh
-      // native-DPR frame is safely painted on the DOM canvas.
       cache.delete(pageNumber);
     }
-    return drew;
+    return { drew, isBright, darkBaked };
   } finally {
     signal?.removeEventListener('abort', onAbort);
     nextCanvas.width = 0;
     nextCanvas.height = 0;
+    releasePdfRenderSlot();
   }
 }
 
@@ -207,38 +316,38 @@ export async function renderPdfPageToCache(options: {
 
   const effectiveRotation = (((page.rotate ?? 0) + rotation) % 360 + 360) % 360;
   const base = page.getViewport({ scale: 1, rotation: effectiveRotation });
-  const backingScale = resolveCanvasBackingScale(
-    resolveMobileSafeDpr(
-      typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
-      isCompactOrTouch,
-      2,
-    ),
-    scale,
-    base.width,
-    base.height,
-    1,
-    lowRam
-      ? MAX_LOW_RAM_ACTIVE_CANVAS_PIXELS
-      : isCompactOrTouch
-        ? MAX_MOBILE_ACTIVE_CANVAS_PIXELS
-        : MAX_ACTIVE_CANVAS_PIXELS,
-  );
+  const backingScale = resolvePdfBackingScale(base.width, base.height, scale, isCompactOrTouch, lowRam);
 
   if (
     cacheHit &&
+    !cacheHit.darkFiltered &&
     cacheHit.rotation === effectiveRotation &&
     Math.abs(cacheHit.scale - backingScale) < 1e-4
   ) {
     return cacheHit;
   }
 
+  // Pre-check byte cap BEFORE rendering so >48 MiB pages are never rendered
+  // and immediately discarded by PdfRenderCache.set().
+  const estimatedWidth = Math.max(1, Math.floor(base.width * backingScale));
+  const estimatedHeight = Math.max(1, Math.floor(base.height * backingScale));
+  const estimatedBytes = estimatedWidth * estimatedHeight * 4;
+  if (estimatedBytes > cache.stats().maxBytes) {
+    return null;
+  }
+
   const renderKey = `${docKey}:${pageNumber}:${backingScale.toFixed(4)}:${effectiveRotation}`;
   return await getOrStartPdfPageRender(
     renderKey,
     async (canCancel) => {
+      const acquired = await acquirePdfRenderSlot(0, signal);
+      if (!acquired) return null;
       const nextCanvas = document.createElement('canvas');
       const ctx = nextCanvas.getContext('2d');
-      if (!ctx) return null;
+      if (!ctx) {
+        releasePdfRenderSlot();
+        return null;
+      }
       let renderTask: { promise: Promise<unknown>; cancel: () => void } | null = null;
       let ownedByCache = false;
       try {
@@ -253,7 +362,6 @@ export async function renderPdfPageToCache(options: {
           signal.addEventListener(
             'abort',
             () => {
-              // Never cancel if another mount or lookahead still retains this render!
               queueMicrotask(() => {
                 if (canCancel()) {
                   try {
@@ -268,15 +376,20 @@ export async function renderPdfPageToCache(options: {
           );
         }
         await renderTask.promise;
+        if (getCachedDocumentBrightness(docKey, pageNumber) === undefined) {
+          const isBright = await isBrightDocumentCanvasAsync(nextCanvas);
+          if (signal?.aborted) return null;
+          setCachedDocumentBrightness(docKey, pageNumber, isBright);
+        }
         const entry = await surfaceToCachedEntry(
           nextCanvas,
           pageNumber,
           backingScale,
           effectiveRotation,
+          false,
         );
         ownedByCache = entry.bitmap === nextCanvas;
         const stored = cache.set(pageNumber, entry);
-        // Never return a disposed ImageBitmap if cache.set rejected an oversized entry.
         if (!stored) return cache.peek(pageNumber) ?? null;
         return cache.peek(pageNumber) ?? entry;
       } finally {
@@ -284,6 +397,7 @@ export async function renderPdfPageToCache(options: {
           nextCanvas.width = 0;
           nextCanvas.height = 0;
         }
+        releasePdfRenderSlot();
       }
     },
     signal,
@@ -298,6 +412,7 @@ export interface PdfPageRendererProps {
   cacheKey?: string;
   onNavigatePage?: (pageNumber: number) => void;
   interactiveLinks?: boolean;
+  isActivePage?: boolean;
 }
 
 export const PdfPageRenderer = React.memo(function PdfPageRenderer({
@@ -308,49 +423,56 @@ export const PdfPageRenderer = React.memo(function PdfPageRenderer({
   cacheKey,
   onNavigatePage,
   interactiveLinks = true,
+  isActivePage = false,
 }: PdfPageRendererProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const fullDarkView = useFullDarkView();
   const lowRam = isLowRamDevice();
-  const isCompactOrTouch = useIsMobileViewport(1023) || useHasTouchInput() || lowRam;
-  const [brightDocument, setBrightDocument] = useState(false);
+  // Always call both hooks unconditionally so resizing across 1023px never triggers React error #311.
+  const isCompactViewport = useIsMobileViewport(1023);
+  const hasTouchInput = useHasTouchInput();
+  const isCompactOrTouch = isCompactViewport || hasTouchInput || lowRam;
+  const docKey = resolvePdfDocCacheKey(pdfDocument, cacheKey);
+  const [brightDocument, setBrightDocument] = useState<boolean>(
+    () => getCachedDocumentBrightness(docKey, pageNumber) ?? false,
+  );
+  const [darkBaked, setDarkBaked] = useState(false);
   const [rendered, setRendered] = useState(false);
   const [links, setLinks] = useState<PdfLinkAnnotationItem[]>([]);
-  useLayoutEffect(() => {
-    if (fullDarkView && canvasRef.current) {
-      setBrightDocument(isBrightDocumentCanvas(canvasRef.current));
-    }
-  }, [fullDarkView]);
   const textLayerRef = useRef<HTMLDivElement>(null);
   const [error, setError] = useState<Error | null>(null);
 
-  const docKey = resolvePdfDocCacheKey(pdfDocument, cacheKey);
-
-  // 0 ms synchronous paint from full-res cache on mount/page/rotation/scale changes.
-  // Never overwrite an already-painted sharp frame with a tiny sidebar thumbnail.
+  // 0 ms synchronous paint on mount ONLY when canvas is empty (width === 0).
+  // Never overwrite an already-sharp DOM canvas with a lower-zoom cache hit or
+  // tiny thumbnail during zoom/theme updates.
   useLayoutEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!canvas || (canvas.width > 0 && canvas.height > 0)) return;
     const cache = getPdfRenderCache(docKey, lowRam);
     const cached = cache.get(pageNumber);
-    if (cached && drawSurfaceToCanvas(canvas, cached.bitmap)) {
-      setRendered(true);
-      const ui = useUIStore.getState();
-      if (ui.theme === 'dark' && ui.fullDarkView && !ui.isPrinting) {
-        setBrightDocument(isBrightDocumentCanvas(canvas));
-      }
-      return;
-    }
-    if (canvas.width === 0 || canvas.height === 0) {
-      const thumb = getPdfThumbnailSnapshot(docKey, pageNumber);
-      if (thumb && drawSurfaceToCanvas(canvas, thumb)) {
+    const cachedBright = getCachedDocumentBrightness(docKey, pageNumber);
+    if (cached && (!cached.darkFiltered || (fullDarkView && cachedBright === true))) {
+      const applyFilter = Boolean(fullDarkView && cachedBright === true && !cached.darkFiltered);
+      if (drawSurfaceToCanvas(canvas, cached.bitmap, applyFilter)) {
         setRendered(true);
+        if (cachedBright !== undefined) setBrightDocument(cachedBright);
+        setDarkBaked(Boolean(cached.darkFiltered || applyFilter));
+        return;
       }
     }
-  }, [docKey, lowRam, pageNumber, rotation, scale]);
+    const thumb = getPdfThumbnailSnapshot(docKey, pageNumber);
+    if (thumb) {
+      const applyFilter = Boolean(fullDarkView && cachedBright === true);
+      if (drawSurfaceToCanvas(canvas, thumb, applyFilter)) {
+        setRendered(true);
+        if (cachedBright !== undefined) setBrightDocument(cachedBright);
+        setDarkBaked(applyFilter);
+      }
+    }
+  }, [docKey, fullDarkView, lowRam, pageNumber]);
 
   // Zero backing canvas strictly on unmount or when switching document/page,
-  // never during zoom/scale changes (which previously left blank dark frames).
+  // never during zoom/scale/theme changes.
   useEffect(() => {
     return () => {
       const canvas = canvasRef.current;
@@ -361,18 +483,18 @@ export const PdfPageRenderer = React.memo(function PdfPageRenderer({
     };
   }, [docKey, pageNumber]);
 
+  // Raster render effect: re-runs on page/rotation/scale/fullDarkView so dark
+  // filter is baked once into the canvas backing store with zero CSS filter pass.
   useEffect(() => {
     let isMounted = true;
-    let textLayer: TextLayer | null = null;
     const abortController = new AbortController();
     setError(null);
-    setLinks([]);
 
     (async () => {
       try {
         const canvas = canvasRef.current;
         if (!canvas || !isMounted) return;
-        const drew = await renderPdfPageToCanvas({
+        const result = await renderPdfPageToCanvas({
           pdfDocument,
           docKey,
           pageNumber,
@@ -381,17 +503,39 @@ export const PdfPageRenderer = React.memo(function PdfPageRenderer({
           isCompactOrTouch,
           lowRam,
           canvas,
+          fullDarkView,
+          priority: isActivePage ? 2 : 1,
           signal: abortController.signal,
         });
         if (!isMounted || !canvasRef.current) return;
-        if (drew) {
+        if (result.drew) {
           setRendered(true);
-          const ui = useUIStore.getState();
-          if (ui.theme === 'dark' && ui.fullDarkView && !ui.isPrinting) {
-            setBrightDocument(isBrightDocumentCanvas(canvasRef.current));
-          }
+          setBrightDocument(result.isBright);
+          setDarkBaked(result.darkBaked);
         }
+      } catch (err: unknown) {
+        if (isMounted && !isPdfCancel(err)) {
+          console.error('[PdfPageRenderer] Render error:', err);
+          setError(err instanceof Error ? err : new Error(String(err)));
+        }
+      }
+    })();
 
+    return () => {
+      isMounted = false;
+      abortController.abort();
+    };
+  }, [pdfDocument, docKey, pageNumber, rotation, scale, isCompactOrTouch, lowRam, fullDarkView, isActivePage]);
+
+  // Text layer and link annotations do not depend on fullDarkView, so toggling
+  // Full Dark View never rebuilds the PDF text layer DOM.
+  useEffect(() => {
+    let isMounted = true;
+    let textLayer: TextLayer | null = null;
+    setLinks([]);
+
+    (async () => {
+      try {
         const page = await pdfDocument.getPage(pageNumber);
         if (!isMounted) return;
         const effectiveRotation = (((page.rotate ?? 0) + rotation) % 360 + 360) % 360;
@@ -417,20 +561,23 @@ export const PdfPageRenderer = React.memo(function PdfPageRenderer({
         }
       } catch (err: unknown) {
         if (isMounted && !isPdfCancel(err)) {
-          console.error('[PdfPageRenderer] Render error:', err);
-          setError(err instanceof Error ? err : new Error(String(err)));
+          console.error('[PdfPageRenderer] TextLayer error:', err);
         }
       }
     })();
 
     return () => {
       isMounted = false;
-      abortController.abort();
       textLayer?.cancel();
     };
-  }, [pdfDocument, docKey, pageNumber, rotation, scale, isCompactOrTouch, lowRam]);
+  }, [pdfDocument, pageNumber, rotation, scale]);
 
   if (error) return <div className="panvas-pdf-page-error">Failed to render page {pageNumber}</div>;
+
+  // CSS filter is applied ONLY as a brief fallback if fullDarkView just flipped
+  // before the baked double-buffer swap finishes — steady-state CSS filter is
+  // always undefined so Chromium Viz allocates ZERO intermediate filter textures.
+  const needsFallbackCssFilter = fullDarkView && brightDocument && !darkBaked;
 
   return (
     <div className="relative w-full h-full">
@@ -445,7 +592,8 @@ export const PdfPageRenderer = React.memo(function PdfPageRenderer({
         data-pdf-raster
         data-rendered={rendered ? 'true' : 'false'}
         data-bright-document={brightDocument}
-        style={{ filter: fullDarkView && brightDocument ? FULL_DARK_PDF_FILTER : undefined }}
+        data-dark-baked={darkBaked ? 'true' : 'false'}
+        style={{ filter: needsFallbackCssFilter ? FULL_DARK_PDF_FILTER : undefined }}
         dir="ltr"
       />
       <div

@@ -1,3 +1,9 @@
+// Raise libuv's threadpool before async filesystem/crypto calls initialize so
+// OneDrive fsyncs cannot starve concurrent page/image/PDF reads.
+if (!process.env.UV_THREADPOOL_SIZE) {
+  process.env.UV_THREADPOOL_SIZE = '12';
+}
+
 import path from 'path';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'url';
@@ -9,6 +15,7 @@ import { registerRecognitionHandlers } from './ipc/recognition-handlers.js';
 import { registerCloudSyncDiagnosticHandler } from './ipc/cloudsync-diagnostic-handler.js';
 import { writeQueue } from './ipc/write-queue.js';
 import { GracefulShutdownController } from './graceful-shutdown.js';
+import { classifyWriteEntityKind, freezeFlightRecorder, registerFreezeDiagHandler } from './services/freezeFlightRecorder.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -183,6 +190,15 @@ function createWindow() {
       win.webContents.send('window:fullScreenChanged', false);
     }
   });
+  win.webContents.on('render-process-gone', (_event, details) => {
+    freezeFlightRecorder.recordProcessEvent('renderer', `gone:${details.reason}:${details.exitCode}`);
+  });
+  win.on('unresponsive', () => {
+    freezeFlightRecorder.recordProcessEvent('renderer', 'unresponsive');
+  });
+  win.on('responsive', () => {
+    freezeFlightRecorder.recordProcessEvent('renderer', 'responsive');
+  });
 }
 
 if (!gotSingleInstanceLock) {
@@ -270,10 +286,42 @@ if (!gotSingleInstanceLock) {
     if (mathOcrPromise) void mathOcrPromise.then(m => m.shutdownMathOcrWorker());
     void import('./ipc/cloudsync-worker-host.js').then(m => m.shutdownCloudSyncWorker()).catch(() => {});
     if (aiSidecarPromise) void aiSidecarPromise.then((m) => m.shutdownAiSidecar());
+    void freezeFlightRecorder.flushNow().finally(() => freezeFlightRecorder.dispose());
     gracefulShutdown.handleBeforeQuit(event);
   });
 
+  app.on('child-process-gone', (_event, details) => {
+    if (details.type === 'GPU') {
+      freezeFlightRecorder.recordProcessEvent('gpu', `gone:${details.reason}:${details.exitCode}`);
+    }
+  });
+
   app.whenReady().then(() => {
+    freezeFlightRecorder.init(app.getPath('userData'), {
+      memSampler: () => {
+        const metrics = app.getAppMetrics();
+        const mem: { browser?: number; gpu?: number; renderer?: number; syncWorker?: number } = {};
+        for (const m of metrics) {
+          const mb = Math.round((m.memory.workingSetSize / 1024) * 10) / 10;
+          if (m.type === 'Browser') mem.browser = (mem.browser ?? 0) + mb;
+          else if (m.type === 'GPU') mem.gpu = (mem.gpu ?? 0) + mb;
+          else if (m.type === 'Tab') mem.renderer = (mem.renderer ?? 0) + mb;
+          else if (m.serviceName === 'panvas-cloud-sync') mem.syncWorker = mb;
+        }
+        return mem;
+      },
+    });
+    writeQueue.setSlowWriteObserver((event) => {
+      freezeFlightRecorder.recordWriteQueueSlow(event.durMs, {
+        entityKind: classifyWriteEntityKind(event.filePath),
+        priority: event.priority,
+        retries: event.retries,
+        errCode: event.errCode,
+        fgDepth: event.fgDepth,
+        bgDepth: event.bgDepth,
+      });
+    });
+    registerFreezeDiagHandler(ipcMain);
     registerDomainHandlers();
     registerKnowledgeHandlers();
     registerRecognitionHandlers();

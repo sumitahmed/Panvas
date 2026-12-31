@@ -2,7 +2,7 @@
   "name": "panvas",
   "private": true,
   "license": "MIT",
-  "version": "0.17.2",
+  "version": "0.17.3",
   "description": "Panvas - A local-first visual workspace for notes, handwriting, PDFs and technical documents",
   "main": "dist-electron/main.js",
   "type": "module",
@@ -213,7 +213,9 @@
     "asar": true,
     "asarUnpack": [
       "**/*.node",
-      "dist-electron/cloudSyncWorker.mjs"
+      "dist-electron/cloudSyncWorker.mjs",
+      "dist-electron/mathOcrWorker.mjs",
+      "dist-electron/mathOcrCore.mjs"
     ],
     "win": {
       "icon": "build/icon.ico",

@@ -44,12 +44,11 @@ import { BackgroundSyncPreemptedError, isDrawingRecentlyActive, isUserInteractin
 import { AdaptiveConcurrencyController, transferPolicyForMode } from '@/services/cloudsync/v2/transferScheduler';
 import { setApplyingRemoteSync } from '@/services/cloudsync/recordLocalChange';
 import {
-  captureLocalWorkspaceRecords,
+  captureAndSaveRollbackSnapshot,
   deleteRollbackSnapshot as deleteStoredRollbackSnapshot,
   getRollbackSnapshot,
   listRollbackSnapshots,
   restoreRollbackSnapshotRecords,
-  saveRollbackSnapshot,
 } from '@/services/cloudsync/v2/rollbackSnapshotStore';
 
 export type { DeviceSyncMode, CloudSyncRollbackSnapshotSummary };
@@ -122,6 +121,9 @@ const dirtyWorkspaceEpochs = new Map<string, number>();
 
 const DEVICE_SYNC_MODE_KEY = 'panvas.cloudSync.deviceMode';
 const AUTO_SYNC_KEY = 'panvas.cloudSync.autoSync';
+const UPLOAD_ONLY_SNAPSHOT_COOLDOWN_MS = 30 * 60 * 1000;
+const lastUploadOnlySnapshotAtByWorkspace = new Map<string, number>();
+
 const PERIODIC_AUTO_SYNC_INTERVAL_MS = 60_000;
 
 function readPersistedDeviceSyncMode(): DeviceSyncMode {
@@ -517,12 +519,21 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
     if (get().isRestoringSnapshot) return false;
     set({ isRestoringSnapshot: true });
     try {
-      const snapshot = await getRollbackSnapshot(snapshotId);
-      if (!snapshot) return false;
-      const restored = await restoreRollbackSnapshotRecords(snapshot);
-      if (!restored) return false;
+      const nativeBridge = typeof window !== 'undefined' ? window.panvas?.rollbackSnapshot : undefined;
+      let restoredWorkspaceIds: string[] = [];
+      if (nativeBridge && typeof nativeBridge.restore === 'function') {
+        const result = await nativeBridge.restore(snapshotId);
+        if (!result || result.recordCount <= 0) return false;
+        restoredWorkspaceIds = result.workspaceIds;
+      } else {
+        const snapshot = await getRollbackSnapshot(snapshotId);
+        if (!snapshot) return false;
+        const restored = await restoreRollbackSnapshotRecords(snapshot);
+        if (!restored) return false;
+        restoredWorkspaceIds = snapshot.workspaceIds;
+      }
       await refreshWorkspaceProjectionAfterSync({ force: true });
-      for (const workspaceId of snapshot.workspaceIds) {
+      for (const workspaceId of restoredWorkspaceIds) {
         markCloudSyncWorkspaceDirty(workspaceId);
       }
       await get().loadRollbackSnapshots();
@@ -1176,15 +1187,22 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
         deviceMode: get().deviceSyncMode,
         onBeforeOverwriteLocal: async ({ reason, workspaceId: affectedWsId, deviceMode }) => {
           try {
-            const captured = await captureLocalWorkspaceRecords(affectedWsId);
-            if (captured.records.length === 0) return;
-            await saveRollbackSnapshot({
+            // Upload-Only never overwrites local files; avoid re-snapshotting the entire
+            // workspace on every 60-second background push cycle while keeping a fresh
+            // safety checkpoint every 30 minutes.
+            if (reason === 'upload-only-push') {
+              const lastAt = lastUploadOnlySnapshotAtByWorkspace.get(affectedWsId) ?? 0;
+              if (Date.now() - lastAt < UPLOAD_ONLY_SNAPSHOT_COOLDOWN_MS) {
+                return;
+              }
+              lastUploadOnlySnapshotAtByWorkspace.set(affectedWsId, Date.now());
+            }
+            const saved = await captureAndSaveRollbackSnapshot({
+              workspaceId: affectedWsId,
               reason,
               deviceMode,
-              workspaceIds: [affectedWsId],
-              workspaceNames: [captured.workspaceName],
-              records: captured.records,
             });
+            if (!saved) return;
             await get().loadRollbackSnapshots();
           } catch {
             // Snapshot capture must never abort an otherwise valid sync.

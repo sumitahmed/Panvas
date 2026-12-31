@@ -402,6 +402,14 @@ export class ImageManager {
     for (const listener of this.decodedListeners) listener();
   }
 
+  private hiddenForCropId: string | null = null;
+
+  setHiddenForCrop(id: string | null): void {
+    if (this.hiddenForCropId === id) return;
+    this.hiddenForCropId = id;
+    this.redrawCallback?.();
+  }
+
   renderImages(
     ctx: CanvasRenderingContext2D,
     layerId?: string,
@@ -410,6 +418,7 @@ export class ImageManager {
   ): void {
     if (cullBounds && isEmptyBounds(cullBounds)) return;
     for (const imgObj of this.images) {
+      if (this.hiddenForCropId && imgObj.id === this.hiddenForCropId) continue;
       if (excludeIds && excludeIds.has(imgObj.id)) continue;
       const imgLayerId = imgObj.layerId ?? DEFAULT_PAGE_LAYER_ID;
       if (layerId && imgLayerId !== layerId) continue;
@@ -420,6 +429,7 @@ export class ImageManager {
   }
 
   renderImage(ctx: CanvasRenderingContext2D, imgObj: ImageObject): void {
+    if (this.hiddenForCropId && imgObj.id === this.hiddenForCropId) return;
     const m = typeof ctx.getTransform === 'function' ? ctx.getTransform() : null;
     const fallbackScale = this.viewport
       ? this.viewport.getState().scale * this.viewport.getDevicePixelRatio()

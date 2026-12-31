@@ -5,7 +5,7 @@ export const MAX_JSON_PAYLOAD_BYTES = 10 * 1024 * 1024;
 // headroom so a single dense page cannot block every subsequent save.
 export const MAX_DRAWING_PAYLOAD_BYTES = 64 * 1024 * 1024;
 
-export function requireJsonPayload(value: unknown, label: string, maxBytes = MAX_JSON_PAYLOAD_BYTES): void {
+export function requireJsonPayload(value: unknown, label: string, maxBytes = MAX_JSON_PAYLOAD_BYTES): string {
   let serialized: string;
   try {
     serialized = JSON.stringify(value);
@@ -13,14 +13,15 @@ export function requireJsonPayload(value: unknown, label: string, maxBytes = MAX
     throw new Error(`Invalid ${label}.`);
   }
   if (serialized === undefined || Buffer.byteLength(serialized, 'utf8') > maxBytes) throw new Error(`Invalid ${label}.`);
+  return serialized;
 }
 
-export function requireDrawingPayload(value: unknown): void {
+export function requireDrawingPayload(value: unknown): string {
   if (typeof value === 'string') {
     if (Buffer.byteLength(value, 'utf8') > MAX_DRAWING_PAYLOAD_BYTES) throw new Error('Invalid content payload.');
-    return;
+    return value;
   }
-  requireJsonPayload(value, 'drawing payload', MAX_DRAWING_PAYLOAD_BYTES);
+  return requireJsonPayload(value, 'drawing payload', MAX_DRAWING_PAYLOAD_BYTES);
 }
 
 /** Cloud Sync applies page drawings through the same expanded ceiling. */

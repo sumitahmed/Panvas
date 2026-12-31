@@ -1,4 +1,5 @@
 import path from 'path';
+import os from 'node:os';
 import { promises as fsPromises, constants as fsConstants } from 'fs';
 import { app } from 'electron';
 import { writeQueue } from './write-queue.js';
@@ -24,9 +25,11 @@ const SYSTEM_DEFAULT_PAGE_ID = 'page-system-default-v1';
 const SAFE_SYNC_FILE_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const MAX_STARTUP_WORKSPACES = 2_000;
 const MAX_STARTUP_ITEMS = 100_000;
-const WORKSPACE_DISCOVERY_CONCURRENCY = 16;
+const WORKSPACE_DISCOVERY_CONCURRENCY = 4;
 const MAX_RECOVERY_ENTRIES = 512;
 const MAX_RECOVERY_DEPTH = 7;
+const TRANSIENT_LOCK_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const BINARY_READ_CONCURRENCY = 4;
 
 async function mapWithConcurrency<T, R>(items: readonly T[], limit: number, worker: (item: T) => Promise<R>): Promise<R[]> {
   const results = new Array<R>(items.length);
@@ -60,6 +63,65 @@ export class WorkspaceService {
   private workspaceDiscoveryComplete = false;
   private storageOverview: StorageOverview | null = null;
   private storageInspection: Promise<StorageOverview> | null = null;
+  private readonly pageIndexCache = new Map<string, Map<string, { notebookId: string; type: string }>>();
+  private activeBinaryReads = 0;
+  private readonly binaryReadWaiters: Array<() => void> = [];
+
+  private async withBinaryReadSlot<T>(operation: () => Promise<T>): Promise<T> {
+    if (this.activeBinaryReads >= BINARY_READ_CONCURRENCY) {
+      await new Promise<void>(resolve => this.binaryReadWaiters.push(resolve));
+    }
+    this.activeBinaryReads += 1;
+    try {
+      return await operation();
+    } finally {
+      this.activeBinaryReads -= 1;
+      const next = this.binaryReadWaiters.shift();
+      if (next) next();
+    }
+  }
+
+  private normalizeDirKey(workspaceDir: string): string {
+    const resolved = path.resolve(workspaceDir);
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  }
+
+  private updatePageIndexCache(workspaceDir: string, ws: any): void {
+    const index = new Map<string, { notebookId: string; type: string }>();
+    const pages = Array.isArray(ws?.notebookPages) ? ws.notebookPages : [];
+    for (const page of pages) {
+      if (page && typeof page.id === 'string' && typeof page.notebookId === 'string' && !page.deletedAt) {
+        index.set(page.id, { notebookId: page.notebookId, type: typeof page.type === 'string' ? page.type : 'default' });
+      }
+    }
+    this.pageIndexCache.set(this.normalizeDirKey(workspaceDir), index);
+  }
+
+  invalidateWorkspaceCache(workspaceDir?: string): void {
+    if (workspaceDir) {
+      this.pageIndexCache.delete(this.normalizeDirKey(workspaceDir));
+    } else {
+      this.pageIndexCache.clear();
+    }
+  }
+
+  /** Fast O(1) page ownership check backed by workspace metadata cache; falls back to disk on miss. */
+  async hasWorkspacePage(workspaceDir: string, notebookId: string, pageId: string): Promise<boolean> {
+    const parsedAnnotation = parsePdfAnnotationStorageId(pageId);
+    const targetPageId = parsedAnnotation ? parsedAnnotation.ownerPageId : pageId;
+    const requiresPdf = Boolean(parsedAnnotation);
+    const matches = (entry?: { notebookId: string; type: string }) => Boolean(
+      entry && entry.notebookId === notebookId && (!requiresPdf || entry.type === 'pdf'),
+    );
+    const key = this.normalizeDirKey(workspaceDir);
+    const cached = this.pageIndexCache.get(key);
+    if (cached && matches(cached.get(targetPageId))) {
+      return true;
+    }
+    await this.readWorkspaceJson(workspaceDir);
+    const refreshed = this.pageIndexCache.get(key);
+    return Boolean(refreshed && matches(refreshed.get(targetPageId)));
+  }
 
   constructor() {
     const profileRoot = process.env.PANVAS_GATE0_PROFILE === '1'
@@ -275,6 +337,8 @@ export class WorkspaceService {
   }
 
   unregisterWorkspace(workspaceId: string) {
+    const dir = this.workspaceRegistry.get(workspaceId);
+    if (dir) this.invalidateWorkspaceCache(dir);
     this.workspaceRegistry.delete(workspaceId);
     this.persistedWorkspaceLocations.delete(workspaceId);
   }
@@ -545,17 +609,19 @@ export class WorkspaceService {
 
   async readBinaryAsset(kind: 'pdf' | 'image' | 'audio', id: string): Promise<{ data: Buffer; fileName: string; mimeType?: string; createdAt: number } | null> {
     if (!SAFE_SYNC_FILE_ID.test(id)) throw new Error('Invalid asset identifier.');
-    for (const directory of await this.getBinaryReadDirectories(kind)) {
-      try {
-        const meta = JSON.parse(await fsPromises.readFile(path.join(directory, `${id}.meta.json`), 'utf8'));
-        if (!meta || typeof meta !== 'object' || Array.isArray(meta) || meta.id !== undefined && meta.id !== id) throw new Error('Invalid asset metadata.');
-        return { fileName: typeof meta.fileName === 'string' ? meta.fileName : id,
-          mimeType: typeof meta.mimeType === 'string' ? meta.mimeType : undefined,
-          createdAt: Number.isFinite(meta.createdAt) ? Number(meta.createdAt) : 0,
-          data: await fsPromises.readFile(path.join(directory, `${id}.bin`)) };
-      } catch (error: any) { if (error?.code !== 'ENOENT') throw error; }
-    }
-    return null;
+    return this.withBinaryReadSlot(async () => {
+      for (const directory of await this.getBinaryReadDirectories(kind)) {
+        try {
+          const meta = JSON.parse(await fsPromises.readFile(path.join(directory, `${id}.meta.json`), 'utf8'));
+          if (!meta || typeof meta !== 'object' || Array.isArray(meta) || meta.id !== undefined && meta.id !== id) throw new Error('Invalid asset metadata.');
+          return { fileName: typeof meta.fileName === 'string' ? meta.fileName : id,
+            mimeType: typeof meta.mimeType === 'string' ? meta.mimeType : undefined,
+            createdAt: Number.isFinite(meta.createdAt) ? Number(meta.createdAt) : 0,
+            data: await fsPromises.readFile(path.join(directory, `${id}.bin`)) };
+        } catch (error: any) { if (error?.code !== 'ENOENT') throw error; }
+      }
+      return null;
+    });
   }
 
   async deleteBinaryAsset(kind: 'pdf' | 'image' | 'audio', id: string): Promise<void> {
@@ -712,8 +778,7 @@ export class WorkspaceService {
     return matches[0]?.value ?? null;
   }
 
-  private parseWorkspaceJson(content: string) {
-    const ws = JSON.parse(content);
+  private normalizeWorkspaceObject(ws: any) {
     if (!ws || typeof ws !== 'object' || Array.isArray(ws) || typeof ws.id !== 'string') {
       throw new Error('Workspace metadata is not a valid object.');
     }
@@ -725,16 +790,49 @@ export class WorkspaceService {
     return ws;
   }
 
+  private parseWorkspaceJson(content: string) {
+    return this.normalizeWorkspaceObject(JSON.parse(content));
+  }
+
+  private async readTextWithLockRetry(filePath: string): Promise<string> {
+    let delay = 40;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      try {
+        return await fsPromises.readFile(filePath, 'utf8');
+      } catch (error: any) {
+        if (attempt < 3 && typeof error?.code === 'string' && TRANSIENT_LOCK_CODES.has(error.code)) {
+          await new Promise(resolve => setTimeout(resolve, delay));
+          delay *= 2;
+          continue;
+        }
+        throw error;
+      }
+    }
+    return fsPromises.readFile(filePath, 'utf8');
+  }
+
   async readWorkspaceJson(workspaceDir: string) {
     const workspacePath = this.getWorkspaceJsonPath(workspaceDir);
     try {
-      return this.parseWorkspaceJson(await fsPromises.readFile(workspacePath, 'utf8'));
-    } catch (primaryError) {
+      const parsed = this.parseWorkspaceJson(await this.readTextWithLockRetry(workspacePath));
+      this.updatePageIndexCache(workspaceDir, parsed);
+      return parsed;
+    } catch (primaryError: any) {
+      const errCode = typeof primaryError?.code === 'string' ? primaryError.code : '';
+      const isTransientLock = TRANSIENT_LOCK_CODES.has(errCode);
+      const isMissingOrCorrupt = errCode === 'ENOENT'
+        || primaryError instanceof SyntaxError
+        || (primaryError instanceof Error && primaryError.message.includes('Workspace metadata is not a valid object'));
       try {
-        const recoveryContent = await fsPromises.readFile(this.getWorkspaceRecoveryPath(workspaceDir), 'utf8');
+        const recoveryContent = await this.readTextWithLockRetry(this.getWorkspaceRecoveryPath(workspaceDir));
         const recovered = this.parseWorkspaceJson(recoveryContent);
-        await writeQueue.enqueue(workspacePath, JSON.stringify(recovered, null, 2));
-        console.warn('[WorkspaceService] Restored corrupt workspace metadata from last-good recovery.');
+        this.updatePageIndexCache(workspaceDir, recovered);
+        // Never overwrite workspace.json on a transient OneDrive/AV file lock;
+        // only repair workspace.json when it is genuinely missing or corrupt.
+        if (isMissingOrCorrupt && !isTransientLock) {
+          await writeQueue.enqueue(workspacePath, JSON.stringify(recovered, null, 2));
+          console.warn('[WorkspaceService] Restored corrupt workspace metadata from last-good recovery.');
+        }
         return recovered;
       } catch (recoveryError) {
         const primaryMessage = primaryError instanceof Error ? primaryError.message : String(primaryError);
@@ -746,17 +844,15 @@ export class WorkspaceService {
 
   async writeWorkspaceJson(workspaceDir: string, data: any, priority: 'foreground' | 'background' = 'foreground') {
     const filePath = this.getWorkspaceJsonPath(workspaceDir);
-    const serialized = JSON.stringify(this.parseWorkspaceJson(JSON.stringify(data)), null, 2);
+    const normalized = this.normalizeWorkspaceObject(data);
+    const serialized = JSON.stringify(normalized, null, 2);
     await writeQueue.enqueue(filePath, serialized, priority);
-    // This is a last-known-good recovery mirror, not a second source of truth.
-    // It is written only after the canonical metadata write succeeds.
-    try {
-      await writeQueue.enqueue(this.getWorkspaceRecoveryPath(workspaceDir), serialized, priority);
-    } catch (error) {
-      // Canonical metadata is already durable. A mirror failure must not turn a
-      // successful save into a false failure, but it remains diagnosable.
+    this.updatePageIndexCache(workspaceDir, normalized);
+    // Refresh the recovery mirror at background priority so it never doubles
+    // foreground fsync latency while keeping last-good recovery durable.
+    void writeQueue.enqueue(this.getWorkspaceRecoveryPath(workspaceDir), serialized, 'background').catch((error) => {
       console.warn('[WorkspaceService] Could not refresh last-good recovery.', error instanceof Error ? error.name : 'UnknownError');
-    }
+    });
   }
 
   async ensureBaseDir() {
@@ -806,6 +902,7 @@ export class WorkspaceService {
     await this.writeGlobalSettings({ ...settings, workspaceLocations: {} });
     this.workspaceRegistry.clear();
     this.persistedWorkspaceLocations.clear();
+    this.pageIndexCache.clear();
     this.workspaceDiscoveryComplete = false;
     this.ensuredBaseDirPath = null;
     this.remoteApplyTails.clear();
@@ -924,17 +1021,17 @@ export class WorkspaceService {
       const pagesDir = path.join(stagingDir, 'Notebooks', page.notebookId, 'pages');
       await fsPromises.mkdir(pagesDir, { recursive: true });
       const payload = restored.pagePayloads[page.id];
-      if (payload.content !== null && payload.content !== undefined) await writeQueue.enqueue(path.join(pagesDir, `${page.id}.content.json`), JSON.stringify(payload.content, null, 2));
-      if (payload.drawing !== null && payload.drawing !== undefined) await writeQueue.enqueue(path.join(pagesDir, `${page.id}.drawing.json`), JSON.stringify(payload.drawing, null, 2));
+      if (payload.content !== null && payload.content !== undefined) await writeQueue.enqueue(path.join(pagesDir, `${page.id}.content.json`), JSON.stringify(payload.content, null, 2), 'background');
+      if (payload.drawing !== null && payload.drawing !== undefined) await writeQueue.enqueue(path.join(pagesDir, `${page.id}.drawing.json`), JSON.stringify(payload.drawing, null, 2), 'background');
     }
     for (const canvas of restored.canvases) {
-      await writeQueue.enqueue(path.join(stagingDir, 'Canvas', `${canvas.id}.json`), JSON.stringify(restored.canvasPayloads[canvas.id], null, 2));
+      await writeQueue.enqueue(path.join(stagingDir, 'Canvas', `${canvas.id}.json`), JSON.stringify(restored.canvasPayloads[canvas.id], null, 2), 'background');
     }
     for (const [id, annotation] of Object.entries(restored.annotationPayloads ?? {})) {
       const owner = restored.pages.find(page => page.id === annotation.ownerPageId)!;
       const pagesDir = path.join(stagingDir, 'Notebooks', owner.notebookId, 'pages');
-      if (annotation.drawing !== null) await writeQueue.enqueue(path.join(pagesDir, `${id}.drawing.json`), JSON.stringify(annotation.drawing));
-      if (annotation.content !== null) await writeQueue.enqueue(path.join(pagesDir, `${id}.content.json`), JSON.stringify(annotation.content));
+      if (annotation.drawing !== null) await writeQueue.enqueue(path.join(pagesDir, `${id}.drawing.json`), JSON.stringify(annotation.drawing), 'background');
+      if (annotation.content !== null) await writeQueue.enqueue(path.join(pagesDir, `${id}.content.json`), JSON.stringify(annotation.content), 'background');
     }
     for (const asset of Object.values(restored.assets ?? {})) {
       const directory = path.join(baseRoot, 'Assets', `${asset.kind}-store`);
@@ -943,9 +1040,9 @@ export class WorkspaceService {
       const meta = requireOwnedPath(path.join(directory, `${asset.id}.meta.json`));
       // Reserve with wx: rollback may remove only files created by this restore.
       for (const target of [binary, meta]) { const handle = await fsPromises.open(target, 'wx'); createdFiles.push(target); await handle.close(); }
-      await writeQueue.enqueue(binary, bytesByHash.get(asset.sha256)!);
+      await writeQueue.enqueue(binary, bytesByHash.get(asset.sha256)!, 'background');
       if (await sha256Bytes(await fsPromises.readFile(binary)) !== asset.sha256) throw new Error('Restored asset failed its on-disk integrity check.');
-      await writeQueue.enqueue(meta, JSON.stringify({ id: asset.id, ownerId: asset.ownerId, fileName: asset.fileName, mimeType: asset.mimeType, createdAt: asset.createdAt }));
+      await writeQueue.enqueue(meta, JSON.stringify({ id: asset.id, ownerId: asset.ownerId, fileName: asset.fileName, mimeType: asset.mimeType, createdAt: asset.createdAt }), 'background');
     }
     if (path.resolve(this.baseDir) !== baseRoot) throw new Error('Storage root changed during restore. Retry the import.');
     await fsPromises.mkdir(workspaceDir); ownsWorkspace = true;
@@ -1086,35 +1183,24 @@ export class WorkspaceService {
     finally { if (this.remoteApplyTails.get(workspaceId) === current) this.remoteApplyTails.delete(workspaceId); }
   }
 
-  private async snapshotWorkspaceFiles(workspaceDir: string): Promise<Map<string, Buffer>> {
-    const snapshot = new Map<string, Buffer>();
-    const visit = async (dir: string): Promise<void> => {
-      const entries = await fsPromises.readdir(dir, { withFileTypes: true });
-      for (const entry of entries) {
-        const filePath = path.join(dir, entry.name);
-        if (entry.isDirectory()) await visit(filePath);
-        else if (entry.isFile()) snapshot.set(path.relative(workspaceDir, filePath), await fsPromises.readFile(filePath));
-      }
-    };
-    await visit(workspaceDir);
-    return snapshot;
+  private async createDiskRollbackSnapshot(workspaceDir: string): Promise<string> {
+    const backupDir = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'panvas-sync-rb-'));
+    await fsPromises.cp(workspaceDir, backupDir, { recursive: true });
+    return backupDir;
   }
 
-  private async restoreWorkspaceFiles(workspaceDir: string, snapshot: Map<string, Buffer>): Promise<void> {
+  private async restoreDiskRollbackSnapshot(workspaceDir: string, backupDir: string): Promise<void> {
     await fsPromises.rm(workspaceDir, { recursive: true, force: true });
     await fsPromises.mkdir(workspaceDir, { recursive: true });
-    for (const [relative, bytes] of snapshot) {
-      const filePath = path.join(workspaceDir, relative);
-      await fsPromises.mkdir(path.dirname(filePath), { recursive: true });
-      await fsPromises.writeFile(filePath, bytes);
-    }
+    await fsPromises.cp(backupDir, workspaceDir, { recursive: true });
+    this.invalidateWorkspaceCache(workspaceDir);
   }
 
   private async applyRemoteRecordsUnlocked(workspaceId: string, records: NativeRemoteRecord[]): Promise<void> {
     let workspaceDir = await this.findWorkspaceDirByCanonicalId(workspaceId) ?? undefined;
     const ordered = prepareRemoteWorkspaceRecords(workspaceId, records, Boolean(workspaceDir));
     const existed = Boolean(workspaceDir && await fsPromises.stat(workspaceDir).then(stat => stat.isDirectory()).catch(() => false));
-    const snapshot = existed ? await this.snapshotWorkspaceFiles(workspaceDir!) : null;
+    const rollbackDir = existed ? await this.createDiskRollbackSnapshot(workspaceDir!) : null;
     // Batch structural metadata mutations in memory so pulling a 200-page
     // workspace writes workspace.json ONCE instead of 200 atomic rewrites.
     const batchState: { workspaceDir?: string; metadata?: any; dirty: boolean } = { workspaceDir, dirty: false };
@@ -1135,13 +1221,18 @@ export class WorkspaceService {
       await flushBatchMetadata();
     } catch (error) {
       const currentDir = batchState.workspaceDir ?? workspaceDir ?? this.workspaceRegistry.get(workspaceId);
-      if (snapshot && currentDir) await this.restoreWorkspaceFiles(currentDir, snapshot);
+      if (rollbackDir && currentDir) await this.restoreDiskRollbackSnapshot(currentDir, rollbackDir);
       else if (!existed && currentDir) {
         await fsPromises.rm(currentDir, { recursive: true, force: true });
+        this.invalidateWorkspaceCache(currentDir);
         this.workspaceRegistry.delete(workspaceId);
         this.persistedWorkspaceLocations.delete(workspaceId);
       }
       throw error;
+    } finally {
+      if (rollbackDir) {
+        await fsPromises.rm(rollbackDir, { recursive: true, force: true }).catch(() => undefined);
+      }
     }
   }
 

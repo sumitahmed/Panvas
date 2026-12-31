@@ -440,11 +440,11 @@ export function TopBar() {
 
   return (
     <header
-      className="panvas-topbar panvas-layer-toolbar flex-shrink-0 relative flex w-full max-w-full overflow-hidden items-center justify-between px-3 bg-panvas-bg-primary text-panvas-text-primary border-b border-panvas-border-subtle select-none h-11"
+      className="panvas-topbar panvas-layer-toolbar flex-shrink-0 relative grid grid-cols-[minmax(0,1fr)_auto_minmax(max-content,1fr)] w-full max-w-full overflow-hidden items-center gap-2 px-2.5 sm:px-3 bg-panvas-bg-primary text-panvas-text-primary border-b border-panvas-border-subtle select-none h-11"
       style={{ WebkitAppRegion: 'drag' } as React.CSSProperties}
     >
       {/* LEFT ZONE: Sidebar toggle, Logo, Breadcrumbs. Container stays draggable; only leaf controls are no-drag. */}
-      <div className="flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden">
+      <div className="flex min-w-0 items-center gap-2 overflow-hidden">
         <IconButton
           label={isSidebarOpen ? 'Hide library' : 'Show library'}
           onClick={toggleSidebar}
@@ -469,28 +469,28 @@ export function TopBar() {
         <TopBarBreadcrumbs navigate={navigate} />
       </div>
 
-      {/* CENTER ZONE: Search Panvas. Shrinks responsively across phone, tablet, laptop, and ultrawide. */}
-      <div className="flex items-center justify-center flex-shrink min-w-0 px-2 sm:px-3 w-[clamp(148px,26vw,380px)] max-[599px]:w-auto max-[599px]:px-0">
+      {/* CENTER ZONE: Search Panvas. Shrinks responsively without colliding with right controls. */}
+      <div className="flex min-w-0 items-center justify-center w-[clamp(112px,22vw,360px)] max-[599px]:w-auto">
         <button
           onClick={openCommandPalette}
           aria-label="Search Panvas"
           title="Search Panvas (Ctrl K)"
-          className="flex h-8 sm:h-9 w-full items-center gap-2 rounded-lg border border-panvas-border-default bg-panvas-bg-secondary px-3 text-xs text-panvas-text-tertiary shadow-sm transition-[background-color,border-color,transform] duration-150 ease-out hover:bg-panvas-bg-hover hover:border-panvas-border-strong active:scale-[0.98] focus-ring max-[599px]:h-8 max-[599px]:w-9 max-[599px]:justify-center max-[599px]:px-0"
+          className="flex h-8 sm:h-9 w-full min-w-0 items-center gap-2 rounded-lg border border-panvas-border-default bg-panvas-bg-secondary px-2.5 sm:px-3 text-xs text-panvas-text-tertiary shadow-sm transition-[background-color,border-color,transform] duration-150 ease-out hover:bg-panvas-bg-hover hover:border-panvas-border-strong active:scale-[0.98] focus-ring max-[599px]:h-8 max-[599px]:w-9 max-[599px]:justify-center max-[599px]:px-0"
           style={noDragStyle}
         >
           <Search size={14} className="flex-shrink-0" />
           <span className="flex-1 text-left truncate max-[599px]:hidden">Search Panvas</span>
-          <kbd className="hidden sm:inline-block rounded border border-panvas-border-subtle bg-panvas-bg-primary px-1.5 py-0.5 font-mono text-[10px] text-panvas-text-tertiary">Ctrl K</kbd>
+          <kbd className="hidden md:inline-block shrink-0 rounded border border-panvas-border-subtle bg-panvas-bg-primary px-1.5 py-0.5 font-mono text-[10px] text-panvas-text-tertiary">Ctrl K</kbd>
         </button>
       </div>
 
       {/* RIGHT ZONE: App controls + Native Caption Safe Spacer. Empty right-zone whitespace remains draggable. */}
-      <div className="flex min-w-0 flex-1 items-center justify-end gap-1.5">
+      <div className="flex items-center justify-end gap-1.5">
         <div className="flex flex-shrink-0 items-center" style={noDragStyle}>
           <FocusTimerControl />
         </div>
 
-        <div className="flex flex-shrink-0 items-center pl-1" style={noDragStyle}>
+        <div className="flex flex-shrink-0 items-center" style={noDragStyle}>
           <SyncIndicator onOpenCloudSync={openCloudSync} />
         </div>
 

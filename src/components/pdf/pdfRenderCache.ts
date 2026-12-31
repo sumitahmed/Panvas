@@ -35,6 +35,7 @@ export interface PdfRenderCacheEntry {
   scale: number;
   rotation: number;
   bytes: number;
+  darkFiltered?: boolean;
 }
 
 export function disposeCachedPdfSurface(surface: PdfCachedSurface | null | undefined): void {

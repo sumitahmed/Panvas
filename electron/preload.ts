@@ -6,6 +6,10 @@ contextBridge.exposeInMainWorld('panvas', {
     writeText: (text: string) => ipcRenderer.invoke('clipboard:writeText', text),
     writeImage: (pngBytes: Uint8Array | ArrayBuffer) => ipcRenderer.invoke('clipboard:writeImage', pngBytes),
     readImage: () => ipcRenderer.invoke('clipboard:readImage'),
+    getFingerprint: () => ipcRenderer.invoke('clipboard:getFingerprint'),
+  },
+  diag: {
+    recordStall: (payload: unknown) => ipcRenderer.send('diag:recordStall', payload),
   },
   workspace: {
     create: (name: string) => ipcRenderer.invoke('workspace:create', name),
@@ -163,7 +167,11 @@ contextBridge.exposeInMainWorld('panvas', {
       getMetadataBatch: (hashes: readonly string[]) => ipcRenderer.invoke('cloudsync:driveV2:getMetadataBatch', hashes),
     },
     worker: {
-      scanWorkspace: (workspaceId: string, extraAssetRefs?: import('./ipc/cloudsync-worker-host').WorkerAssetReference[]) => ipcRenderer.invoke('cloudsync:worker:scanWorkspace', workspaceId, extraAssetRefs),
+      scanWorkspace: (
+        workspaceId: string,
+        extraAssetRefs?: import('./ipc/cloudsync-worker-host').WorkerAssetReference[],
+        candidateExtraAssetRefs?: import('./ipc/cloudsync-worker-host').WorkerAssetReference[],
+      ) => ipcRenderer.invoke('cloudsync:worker:scanWorkspace', workspaceId, extraAssetRefs, candidateExtraAssetRefs),
     },
     applyRemoteRecord: (workspaceId: string, record: { kind: import('../src/services/cloudsync/types').SyncEntityKind; id: string; parentId?: string | null; payload: unknown; tombstone: boolean }) => ipcRenderer.invoke('cloudsync:applyRemoteRecord', workspaceId, record),
     applyRemoteRecords: (workspaceId: string, records: Array<{ kind: import('../src/services/cloudsync/types').SyncEntityKind; id: string; parentId?: string | null; payload: unknown; tombstone: boolean }>) => ipcRenderer.invoke('cloudsync:applyRemoteRecords', workspaceId, records) as Promise<
@@ -236,5 +244,12 @@ contextBridge.exposeInMainWorld('panvas', {
     },
     consumePending: () => ipcRenderer.invoke('fileOpen:consumePending'),
     readApprovedFile: (filePath: string) => ipcRenderer.invoke('fileOpen:readApprovedFile', filePath),
+  },
+  rollbackSnapshot: {
+    capture: (workspaceId: string, reason: string, deviceMode: string) =>
+      ipcRenderer.invoke('rollbackSnapshot:capture', workspaceId, reason, deviceMode),
+    list: () => ipcRenderer.invoke('rollbackSnapshot:list'),
+    delete: (snapshotId: string) => ipcRenderer.invoke('rollbackSnapshot:delete', snapshotId),
+    restore: (snapshotId: string) => ipcRenderer.invoke('rollbackSnapshot:restore', snapshotId),
   },
 });

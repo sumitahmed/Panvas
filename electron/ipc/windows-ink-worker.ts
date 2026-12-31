@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import type {
   RecognitionOptions,
   RecognitionResult,
@@ -315,15 +315,22 @@ export function runWindowsInkWorker(
       clearTimeout(timeout);
       resolve(result);
     };
+    const terminateWorker = () => {
+      if (process.platform === 'win32' && worker.pid) {
+        execFile('taskkill', ['/PID', String(worker.pid), '/T', '/F'], { windowsHide: true }, () => undefined);
+      } else {
+        try { worker.kill(); } catch { /* ignore */ }
+      }
+    };
     const timeout = setTimeout(() => {
-      worker.kill();
+      terminateWorker();
       settle(failedRecognitionResult('Windows handwriting recognition worker timed out.'));
     }, WINDOWS_INK_WORKER_TIMEOUT_MS);
 
     worker.stdout.on('data', (chunk: Buffer) => {
       output += chunk.toString('utf8');
       if (Buffer.byteLength(output, 'utf8') > MAX_WORKER_OUTPUT_BYTES) {
-        worker.kill();
+        terminateWorker();
         settle(failedRecognitionResult('Windows handwriting recognition returned too much data.'));
       }
     });

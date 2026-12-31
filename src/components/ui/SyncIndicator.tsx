@@ -70,7 +70,7 @@ export function SyncIndicator({ onOpenCloudSync }: { onOpenCloudSync?: () => voi
     color = gdStatus === 'account-migration-required' || gdStatus === 'synced-review' ? 'text-panvas-accent-amber' : 'text-panvas-accent-rose';
   }
 
-  const className = `flex items-center gap-1.5 rounded px-2 py-1 transition-colors duration-150 ease-out active:scale-[0.97] focus-ring ${color} ${onOpenCloudSync || showResumeSync ? 'hover:bg-panvas-bg-hover hover:text-panvas-text-primary' : ''}`;
+  const className = `flex items-center gap-1.5 rounded-md px-2 py-1 max-[899px]:h-8 max-[899px]:w-8 max-[899px]:justify-center max-[899px]:px-0 transition-colors duration-150 ease-out active:scale-[0.97] focus-ring ${color} ${onOpenCloudSync || showResumeSync ? 'hover:bg-panvas-bg-hover hover:text-panvas-text-primary' : ''}`;
   const handleClick = () => {
     if (showResumeSync) {
       // Preserve synchronous user gesture for GIS token re-authorization.
@@ -89,9 +89,9 @@ export function SyncIndicator({ onOpenCloudSync }: { onOpenCloudSync?: () => voi
       aria-label={showResumeSync ? 'Resume Sync' : onOpenCloudSync ? 'Open Cloud Sync' : label}
     >
       {icon}
-      <span className="text-[10px] font-medium tracking-wide max-[599px]:sr-only">{label}</span>
+      <span className="text-[10px] font-medium tracking-wide whitespace-nowrap max-[899px]:sr-only">{label}</span>
       {modeSuffix && !showResumeSync && gdStatus !== 'disconnected' && (
-        <span className="rounded bg-panvas-bg-secondary px-1 py-0.5 text-[9px] font-medium text-panvas-text-tertiary max-[799px]:hidden">
+        <span className="rounded bg-panvas-bg-secondary px-1 py-0.5 text-[9px] font-medium whitespace-nowrap text-panvas-text-tertiary max-[1119px]:hidden">
           {modeSuffix}
         </span>
       )}

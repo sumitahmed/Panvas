@@ -81,79 +81,145 @@ export function FloatingInkSelectionToolbar({ engine }: { engine: NotebookEngine
   }, [engine]);
 
   useEffect(() => {
-    let frame = 0;
-    const update = () => {
+    let rafId = 0;
+    const syncContextMenu = () => {
       const menuVisible = Boolean(document.querySelector('[data-notebook-context-menu="true"]'));
       setContextMenuOpen(prev => (prev === menuVisible ? prev : menuVisible));
+    };
+
+    const computePosition = () => {
+      rafId = 0;
       const canvas = engine.drawing.getCanvasElement();
       const box = engine.selection.getSelectedStrokeBoundingBox();
-      if (canvas && box) {
-        const rect = canvas.getBoundingClientRect();
-        if (rect.width > 0 && rect.height > 0 && canvas.clientWidth > 0 && canvas.clientHeight > 0) {
-          const toScreen = (x: number, y: number) => {
-            const p = engine.viewport.pageToCanvas(x, y);
-            return {
-              x: rect.left + (p.x * rect.width) / canvas.clientWidth,
-              y: rect.top + (p.y * rect.height) / canvas.clientHeight,
-            };
-          };
-          const tl = toScreen(box.x, box.y);
-          const br = toScreen(box.x + box.width, box.y + box.height);
-          const boundTop = Math.min(tl.y, br.y);
-          const boundBottom = Math.max(tl.y, br.y);
-          const centerX = (tl.x + br.x) / 2;
-
-          const viewportWidth = window.innerWidth;
-          const viewportHeight = window.innerHeight;
-          const margin = 8;
-          const minTop = 76;
-          const maxWidth = Math.max(200, viewportWidth - margin * 2);
-          const measuredWidth = Math.min(maxWidth, barRef.current?.offsetWidth || (viewportWidth < 600 ? maxWidth : 460));
-          const measuredHeight = barRef.current?.offsetHeight || 44;
-
-          const placement = resolveImageToolbarPlacement({
-            boundTop,
-            boundBottom,
-            centerX,
-            controlWidth: measuredWidth,
-            viewportWidth,
-            viewportHeight,
-            minTop,
-            toolbarHeight: measuredHeight,
-            gap: 12,
-            current: placementRef.current,
-          });
-          placementRef.current = placement;
-
-          const rawTop = placement === 'below'
-            ? boundBottom + 12
-            : placement === 'above'
-              ? boundTop - measuredHeight - 12
-              : boundBottom + 12;
-          const clampedTop = Math.max(
-            minTop,
-            Math.min(viewportHeight - measuredHeight - margin, rawTop),
-          );
-          const desiredLeft = centerX - measuredWidth / 2;
-          const clampedLeft = Math.max(
-            margin,
-            Math.min(viewportWidth - measuredWidth - margin, desiredLeft),
-          );
-
-          setPosition(prev =>
-            prev
-            && Math.abs(prev.left - clampedLeft) < 0.5
-            && Math.abs(prev.top - clampedTop) < 0.5
-            && Math.abs(prev.maxWidth - maxWidth) < 0.5
-              ? prev
-              : { left: clampedLeft, top: clampedTop, maxWidth },
-          );
-        }
+      if (!canvas || !box) {
+        setPosition(prev => (prev === null ? prev : null));
+        return;
       }
-      frame = requestAnimationFrame(update);
+      const rect = canvas.getBoundingClientRect();
+      if (!(rect.width > 0 && rect.height > 0 && canvas.clientWidth > 0 && canvas.clientHeight > 0)) {
+        return;
+      }
+      const toScreen = (x: number, y: number) => {
+        const p = engine.viewport.pageToCanvas(x, y);
+        return {
+          x: rect.left + (p.x * rect.width) / canvas.clientWidth,
+          y: rect.top + (p.y * rect.height) / canvas.clientHeight,
+        };
+      };
+      const tl = toScreen(box.x, box.y);
+      const br = toScreen(box.x + box.width, box.y + box.height);
+      const boundTop = Math.min(tl.y, br.y);
+      const boundBottom = Math.max(tl.y, br.y);
+      const centerX = (tl.x + br.x) / 2;
+
+      const viewportWidth = window.innerWidth;
+      const viewportHeight = window.innerHeight;
+      const margin = 8;
+      const minTop = 76;
+      const maxWidth = Math.max(200, viewportWidth - margin * 2);
+      const measuredWidth = Math.min(maxWidth, barRef.current?.offsetWidth || (viewportWidth < 600 ? maxWidth : 460));
+      const measuredHeight = barRef.current?.offsetHeight || 44;
+
+      const placement = resolveImageToolbarPlacement({
+        boundTop,
+        boundBottom,
+        centerX,
+        controlWidth: measuredWidth,
+        viewportWidth,
+        viewportHeight,
+        minTop,
+        toolbarHeight: measuredHeight,
+        gap: 12,
+        current: placementRef.current,
+      });
+      placementRef.current = placement;
+
+      const rawTop = placement === 'below'
+        ? boundBottom + 12
+        : placement === 'above'
+          ? boundTop - measuredHeight - 12
+          : boundBottom + 12;
+      const clampedTop = Math.max(
+        minTop,
+        Math.min(viewportHeight - measuredHeight - margin, rawTop),
+      );
+      const desiredLeft = centerX - measuredWidth / 2;
+      const clampedLeft = Math.max(
+        margin,
+        Math.min(viewportWidth - measuredWidth - margin, desiredLeft),
+      );
+
+      setPosition(prev =>
+        prev
+        && Math.abs(prev.left - clampedLeft) < 0.5
+        && Math.abs(prev.top - clampedTop) < 0.5
+        && Math.abs(prev.maxWidth - maxWidth) < 0.5
+          ? prev
+          : { left: clampedLeft, top: clampedTop, maxWidth },
+      );
     };
-    frame = requestAnimationFrame(update);
-    return () => cancelAnimationFrame(frame);
+
+    const scheduleUpdate = () => {
+      if (rafId) return;
+      rafId = requestAnimationFrame(computePosition);
+    };
+
+    syncContextMenu();
+    scheduleUpdate();
+
+    let attachedScroller: HTMLElement | null = null;
+    const attachScroller = () => {
+      const canvas = engine.drawing.getCanvasElement();
+      const next = canvas?.closest<HTMLElement>('.notebook-viewport, [data-panvas-scroll-viewport]') ?? null;
+      if (next === attachedScroller) return;
+      if (attachedScroller) attachedScroller.removeEventListener('scroll', scheduleUpdate);
+      attachedScroller = next;
+      if (attachedScroller) attachedScroller.addEventListener('scroll', scheduleUpdate, { passive: true });
+    };
+    attachScroller();
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (e.buttons > 0 && engine.selection.getSelectedStrokeBoundingBox()) {
+        scheduleUpdate();
+      }
+    };
+    const onPointerUp = () => {
+      if (engine.selection.getSelectedStrokeBoundingBox()) {
+        scheduleUpdate();
+      }
+    };
+
+    const unsubSelection = engine.selection.subscribe(() => {
+      attachScroller();
+      scheduleUpdate();
+    });
+    const unsubViewport = engine.viewport.subscribe(scheduleUpdate);
+    const unsubHistory = engine.history.subscribe(scheduleUpdate);
+    window.addEventListener('resize', scheduleUpdate, { passive: true });
+    window.addEventListener('scroll', scheduleUpdate, { passive: true });
+    window.addEventListener('pointermove', onPointerMove, { passive: true });
+    window.addEventListener('pointerup', onPointerUp, { passive: true });
+
+    let menuObserver: MutationObserver | null = null;
+    if (typeof MutationObserver !== 'undefined' && document.body) {
+      menuObserver = new MutationObserver(() => {
+        syncContextMenu();
+      });
+      menuObserver.observe(document.body, { childList: true, subtree: true });
+    }
+
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      unsubSelection();
+      unsubViewport();
+      unsubHistory();
+      if (attachedScroller) attachedScroller.removeEventListener('scroll', scheduleUpdate);
+      window.removeEventListener('resize', scheduleUpdate);
+      window.removeEventListener('scroll', scheduleUpdate);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      menuObserver?.disconnect();
+    };
   }, [engine]);
 
   if (summary.count === 0 || !position || contextMenuOpen) return null;

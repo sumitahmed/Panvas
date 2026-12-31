@@ -16,6 +16,8 @@ import type {
 
 export const ROLLBACK_SNAPSHOT_DB_NAME = 'panvas-sync-v2-snapshots';
 export const ROLLBACK_SNAPSHOT_STORE = 'snapshots';
+export const ROLLBACK_SNAPSHOT_SUMMARY_STORE = 'snapshot_summaries';
+const ROLLBACK_SNAPSHOT_DB_VERSION = 2;
 export const MAX_ROLLBACK_SNAPSHOTS = 5;
 
 export interface CloudSyncRollbackSnapshotRecord {
@@ -44,6 +46,32 @@ export interface SaveRollbackSnapshotInput {
 
 const memorySnapshots = new Map<string, CloudSyncRollbackSnapshot>();
 let dbPromise: Promise<IDBDatabase> | null = null;
+let legacyElectronIdbPurged = false;
+
+/** On Desktop Electron, rollback snapshots live on disk in Main process (zero Renderer RAM).
+ * Purge any legacy v1 IndexedDB snapshot database so older profiles never retain GBs in IDB. */
+function purgeLegacyElectronIdbOnce(): void {
+  if (legacyElectronIdbPurged) return;
+  legacyElectronIdbPurged = true;
+  if (typeof indexedDB === 'undefined') return;
+  try {
+    if (dbPromise) {
+      void dbPromise.then(database => { try { database.close(); } catch { /* ignore */ } }).catch(() => {});
+      dbPromise = null;
+    }
+    const req = indexedDB.deleteDatabase(ROLLBACK_SNAPSHOT_DB_NAME);
+    req.onerror = () => undefined;
+    req.onblocked = () => undefined;
+  } catch {
+    // Ignore IDB purge errors in restricted contexts.
+  }
+}
+
+function getNativeRollbackBridge() {
+  if (typeof window === 'undefined') return null;
+  const bridge = window.panvas?.rollbackSnapshot;
+  return bridge && typeof bridge.capture === 'function' && typeof bridge.list === 'function' ? bridge : null;
+}
 
 function openSnapshotDB(): Promise<IDBDatabase> {
   if (dbPromise) return dbPromise;
@@ -52,10 +80,19 @@ function openSnapshotDB(): Promise<IDBDatabase> {
       reject(new Error('IndexedDB unavailable.'));
       return;
     }
-    const request = indexedDB.open(ROLLBACK_SNAPSHOT_DB_NAME, 1);
-    request.onupgradeneeded = () => {
-      if (!request.result.objectStoreNames.contains(ROLLBACK_SNAPSHOT_STORE)) {
-        request.result.createObjectStore(ROLLBACK_SNAPSHOT_STORE, { keyPath: 'id' });
+    const request = indexedDB.open(ROLLBACK_SNAPSHOT_DB_NAME, ROLLBACK_SNAPSHOT_DB_VERSION);
+    request.onupgradeneeded = (event) => {
+      const database = request.result;
+      // Upgrading from legacy v1 (which had no separate summary store and caused multi-GB
+      // getAll() freezes): drop bloated v1 store cleanly and create dual summary+payload stores.
+      if (event.oldVersion > 0 && event.oldVersion < 2 && database.objectStoreNames.contains(ROLLBACK_SNAPSHOT_STORE)) {
+        database.deleteObjectStore(ROLLBACK_SNAPSHOT_STORE);
+      }
+      if (!database.objectStoreNames.contains(ROLLBACK_SNAPSHOT_STORE)) {
+        database.createObjectStore(ROLLBACK_SNAPSHOT_STORE, { keyPath: 'id' });
+      }
+      if (!database.objectStoreNames.contains(ROLLBACK_SNAPSHOT_SUMMARY_STORE)) {
+        database.createObjectStore(ROLLBACK_SNAPSHOT_SUMMARY_STORE, { keyPath: 'id' });
       }
     };
     request.onsuccess = () => resolve(request.result);
@@ -117,32 +154,35 @@ function cloneRecord(record: CloudSyncRollbackSnapshotRecord): CloudSyncRollback
   }
 }
 
-async function readAllFromBackend(): Promise<CloudSyncRollbackSnapshot[]> {
+/** Reads ONLY lightweight summary metadata — NEVER calls getAll() on full snapshot payloads. */
+async function readAllSummariesFromBackend(): Promise<CloudSyncRollbackSnapshotSummary[]> {
   if (typeof indexedDB !== 'undefined') {
     try {
       const database = await openSnapshotDB();
-      return await new Promise<CloudSyncRollbackSnapshot[]>((resolve, reject) => {
+      return await new Promise<CloudSyncRollbackSnapshotSummary[]>((resolve, reject) => {
         const request = database
-          .transaction(ROLLBACK_SNAPSHOT_STORE, 'readonly')
-          .objectStore(ROLLBACK_SNAPSHOT_STORE)
+          .transaction(ROLLBACK_SNAPSHOT_SUMMARY_STORE, 'readonly')
+          .objectStore(ROLLBACK_SNAPSHOT_SUMMARY_STORE)
           .getAll();
         request.onsuccess = () => resolve(Array.isArray(request.result) ? request.result : []);
-        request.onerror = () => reject(request.error ?? new Error('Snapshot read failed.'));
+        request.onerror = () => reject(request.error ?? new Error('Snapshot summary read failed.'));
       });
     } catch {
       // Fall back to in-memory store in restricted environments.
     }
   }
-  return [...memorySnapshots.values()];
+  return [...memorySnapshots.values()].map(toSummary);
 }
 
 async function putToBackend(snapshot: CloudSyncRollbackSnapshot): Promise<void> {
+  const summary = toSummary(snapshot);
   if (typeof indexedDB !== 'undefined') {
     try {
       const database = await openSnapshotDB();
       await new Promise<void>((resolve, reject) => {
-        const tx = database.transaction(ROLLBACK_SNAPSHOT_STORE, 'readwrite');
+        const tx = database.transaction([ROLLBACK_SNAPSHOT_STORE, ROLLBACK_SNAPSHOT_SUMMARY_STORE], 'readwrite');
         tx.objectStore(ROLLBACK_SNAPSHOT_STORE).put(snapshot);
+        tx.objectStore(ROLLBACK_SNAPSHOT_SUMMARY_STORE).put(summary);
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error ?? new Error('Snapshot write failed.'));
         tx.onabort = () => reject(tx.error ?? new Error('Snapshot write aborted.'));
@@ -160,8 +200,9 @@ async function deleteFromBackend(snapshotId: string): Promise<void> {
     try {
       const database = await openSnapshotDB();
       await new Promise<void>((resolve, reject) => {
-        const tx = database.transaction(ROLLBACK_SNAPSHOT_STORE, 'readwrite');
+        const tx = database.transaction([ROLLBACK_SNAPSHOT_STORE, ROLLBACK_SNAPSHOT_SUMMARY_STORE], 'readwrite');
         tx.objectStore(ROLLBACK_SNAPSHOT_STORE).delete(snapshotId);
+        tx.objectStore(ROLLBACK_SNAPSHOT_SUMMARY_STORE).delete(snapshotId);
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error ?? new Error('Snapshot delete failed.'));
         tx.onabort = () => reject(tx.error ?? new Error('Snapshot delete aborted.'));
@@ -212,7 +253,7 @@ export async function saveRollbackSnapshot(
 
   await putToBackend(snapshot);
 
-  const all = (await readAllFromBackend()).sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id));
+  const all = (await readAllSummariesFromBackend()).sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id));
   if (all.length > MAX_ROLLBACK_SNAPSHOTS) {
     for (const stale of all.slice(MAX_ROLLBACK_SNAPSHOTS)) {
       await deleteFromBackend(stale.id);
@@ -221,11 +262,39 @@ export async function saveRollbackSnapshot(
   return toSummary(snapshot);
 }
 
+/**
+ * Captures and persists a workspace rollback snapshot. On Desktop Electron,
+ * runs 100% off-Renderer on disk via Main IPC (0 MB Renderer heap, 0 ms freeze).
+ */
+export async function captureAndSaveRollbackSnapshot(options: {
+  workspaceId: string;
+  reason: CloudSyncRollbackSnapshotReason;
+  deviceMode: DeviceSyncMode;
+}): Promise<CloudSyncRollbackSnapshotSummary | null> {
+  const native = getNativeRollbackBridge();
+  if (native) {
+    purgeLegacyElectronIdbOnce();
+    return native.capture(options.workspaceId, options.reason, options.deviceMode);
+  }
+  const captured = await captureLocalWorkspaceRecords(options.workspaceId);
+  if (captured.records.length === 0) return null;
+  return saveRollbackSnapshot({
+    reason: options.reason,
+    deviceMode: options.deviceMode,
+    workspaceIds: [options.workspaceId],
+    workspaceNames: [captured.workspaceName],
+    records: captured.records,
+  });
+}
+
 export async function listRollbackSnapshots(): Promise<CloudSyncRollbackSnapshotSummary[]> {
-  const all = await readAllFromBackend();
-  return all
-    .sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id))
-    .map(toSummary);
+  const native = getNativeRollbackBridge();
+  if (native) {
+    purgeLegacyElectronIdbOnce();
+    return native.list();
+  }
+  const all = await readAllSummariesFromBackend();
+  return all.sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id));
 }
 
 export async function getRollbackSnapshot(snapshotId: string): Promise<CloudSyncRollbackSnapshot | null> {
@@ -250,6 +319,11 @@ export async function getRollbackSnapshot(snapshotId: string): Promise<CloudSync
 }
 
 export async function deleteRollbackSnapshot(snapshotId: string): Promise<void> {
+  const native = getNativeRollbackBridge();
+  if (native) {
+    await native.delete(snapshotId);
+    return;
+  }
   await deleteFromBackend(snapshotId);
 }
 
@@ -259,8 +333,9 @@ export async function clearRollbackSnapshots(): Promise<void> {
     try {
       const database = await openSnapshotDB();
       await new Promise<void>((resolve, reject) => {
-        const tx = database.transaction(ROLLBACK_SNAPSHOT_STORE, 'readwrite');
+        const tx = database.transaction([ROLLBACK_SNAPSHOT_STORE, ROLLBACK_SNAPSHOT_SUMMARY_STORE], 'readwrite');
         tx.objectStore(ROLLBACK_SNAPSHOT_STORE).clear();
+        tx.objectStore(ROLLBACK_SNAPSHOT_SUMMARY_STORE).clear();
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error ?? new Error('Snapshot clear failed.'));
         tx.onabort = () => reject(tx.error ?? new Error('Snapshot clear aborted.'));
@@ -320,6 +395,13 @@ export async function captureLocalWorkspaceRecords(
     for (const section of sections) {
       records.push({ workspaceId, kind: 'notebookSection', id: section.id, parentId: section.notebookId, tombstone: Boolean(section.deletedAt), payload: section });
     }
+    const loadDrawingSafe = async (notebookId: string, id: string) => {
+      if (api.notebook.loadDrawingJson) {
+        const raw = await api.notebook.loadDrawingJson(workspaceId, notebookId, id).catch(() => null);
+        return raw != null ? JSON.parse(raw) : null;
+      }
+      return api.notebook.loadDrawing(workspaceId, notebookId, id).catch(() => null);
+    };
     let pageIndex = 0;
     for (const page of pages) {
       await maybeYield(pageIndex);
@@ -328,7 +410,7 @@ export async function captureLocalWorkspaceRecords(
       if (page.deletedAt) continue;
       const [content, drawing] = await Promise.all([
         api.notebook.loadPage(workspaceId, page.notebookId, page.id).catch(() => null),
-        api.notebook.loadDrawing(workspaceId, page.notebookId, page.id).catch(() => null),
+        loadDrawingSafe(page.notebookId, page.id),
       ]);
       if (content != null) {
         records.push({
@@ -357,7 +439,7 @@ export async function captureLocalWorkspaceRecords(
       if (entry.id === entry.ownerPageId) continue;
       await maybeYield(drawingRecordIndex);
       drawingRecordIndex += 1;
-      const drawing = await api.notebook.loadDrawing(workspaceId, entry.notebookId, entry.id).catch(() => null);
+      const drawing = await loadDrawingSafe(entry.notebookId, entry.id);
       if (drawing != null) {
         records.push({
           workspaceId,

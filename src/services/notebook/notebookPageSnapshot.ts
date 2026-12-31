@@ -1,7 +1,9 @@
+import type { PDFPageProxy } from 'pdfjs-dist';
 import type { BoundingBox, ImageObject, PageProperties, Shape, Stroke, TextObject } from '../../components/notebook/engine/drawingTypes.ts';
 import { DEFAULT_PAGE_LAYER_ID } from '../../components/notebook/engine/drawingTypes.ts';
 import { imageAssetCache } from '../../components/notebook/engine/ImageAssetCache.ts';
 import type { NotebookEngine } from '../../components/notebook/engine/NotebookEngine.ts';
+import { pdfRotationMatrix, sourceRectToVisual, type pdfSurroundingGeometry } from '../../components/notebook/engine/pdfCoordinates.ts';
 import { compareZOrder } from '../../components/notebook/engine/zOrder.ts';
 import { isDocumentBody } from '../../components/notebook/documentFlowGeometry.ts';
 import {
@@ -13,10 +15,18 @@ import {
   isStickyNote,
 } from '../../components/notebook/stickyNotes.ts';
 import { resolvePageTemplateRenderModel } from '../../lib/pageProperties.ts';
-import { fullDarkSurfaceColor } from '../../lib/fullDarkView.ts';
+import { FULL_DARK_PDF_FILTER, fullDarkSurfaceColor, isBrightDocumentCanvas } from '../../lib/fullDarkView.ts';
+import type { PdfPageRotation } from '../../types/notebook.ts';
 
 export const MAX_SNAPSHOT_CANVAS_PIXELS = 16_777_216;
 export const SELECTION_SNAPSHOT_PADDING = 16;
+
+export interface PdfSnapshotContext {
+  pdfPage?: PDFPageProxy | null;
+  geometry: ReturnType<typeof pdfSurroundingGeometry>;
+  rotation: PdfPageRotation;
+  includePdfRaster?: boolean;
+}
 
 export interface PageSnapshotOptions {
   pageElement: HTMLElement | null;
@@ -24,6 +34,7 @@ export interface PageSnapshotOptions {
   properties: PageProperties;
   mode: 'page' | 'selection';
   maxScale?: number;
+  pdf?: PdfSnapshotContext;
 }
 
 let lastSig = '';
@@ -332,7 +343,162 @@ function renderTextObjectOnCanvas(ctx: CanvasRenderingContext2D, obj: TextObject
 
 export async function renderNotebookVisualPngBlob(opts: PageSnapshotOptions): Promise<Blob | null> {
   if (typeof document === 'undefined') return null;
-  const { pageElement: el, engine, properties, mode, maxScale = 2 } = opts;
+  const { pageElement: el, engine, properties, mode, maxScale = 2, pdf } = opts;
+
+  if (pdf) {
+    const geom = pdf.geometry;
+    const rawSelBounds = mode === 'selection'
+      ? computeSelectionSnapshotBounds(engine, SELECTION_SNAPSHOT_PADDING, el, 0, 0)
+      : null;
+    if (mode === 'selection' && !rawSelBounds) return null;
+    const visualBounds: BoundingBox = mode === 'page'
+      ? { x: 0, y: 0, width: geom.visual.width, height: geom.visual.height }
+      : sourceRectToVisual(
+          {
+            x: rawSelBounds!.x + geom.offset.x,
+            y: rawSelBounds!.y + geom.offset.y,
+            width: rawSelBounds!.width,
+            height: rawSelBounds!.height,
+          },
+          geom.sheet,
+          pdf.rotation,
+        );
+    if (visualBounds.width <= 0 || visualBounds.height <= 0) return null;
+
+    const { width: pw, height: ph, scale } = resolveSnapshotScaleAndSize(visualBounds.width, visualBounds.height, maxScale);
+    const canvas = document.createElement('canvas');
+    canvas.width = pw;
+    canvas.height = ph;
+    let tempPdfCanvas: HTMLCanvasElement | null = null;
+    try {
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      const isDarkView = Boolean(
+        document.documentElement?.classList?.contains('dark')
+        && (el?.closest?.('.panvas-full-dark-view') || document.documentElement.classList.contains('full-dark-view')),
+      );
+
+      if (mode === 'page') {
+        ctx.fillStyle = isDarkView ? fullDarkSurfaceColor('#ffffff') : '#ffffff';
+        ctx.fillRect(0, 0, pw, ph);
+      }
+
+      const sel = engine.selection.getSelectedElements();
+      const selIds = new Set(sel.map(e => e.id));
+      const layers = engine.layers.getLayers();
+      const visibleLayerIds = new Set(layers.filter(l => l.visible).map(l => l.id));
+
+      const targetImages = engine.images.getImages().filter(im =>
+        visibleLayerIds.has(im.layerId ?? DEFAULT_PAGE_LAYER_ID) && (mode === 'page' || selIds.has(im.id)),
+      );
+      if (targetImages.length > 0) {
+        await Promise.all(
+          targetImages.map(im => imageAssetCache.ensureOriginalLoaded(im.fileId).catch(() => null)),
+        );
+      }
+
+      if (mode === 'page' && pdf.includePdfRaster !== false) {
+        let drewPdf = false;
+        if (pdf.pdfPage) {
+          try {
+            const effRot = (((pdf.pdfPage.rotate ?? 0) + pdf.rotation) % 360 + 360) % 360;
+            const vp = pdf.pdfPage.getViewport({ scale, rotation: effRot });
+            tempPdfCanvas = document.createElement('canvas');
+            tempPdfCanvas.width = Math.max(1, Math.floor(vp.width));
+            tempPdfCanvas.height = Math.max(1, Math.floor(vp.height));
+            const pdfCtx = tempPdfCanvas.getContext('2d');
+            if (pdfCtx) {
+              pdfCtx.fillStyle = '#ffffff';
+              pdfCtx.fillRect(0, 0, tempPdfCanvas.width, tempPdfCanvas.height);
+              await pdf.pdfPage.render({ canvasContext: pdfCtx, viewport: vp }).promise;
+              const applyDark = isDarkView && isBrightDocumentCanvas(tempPdfCanvas);
+              ctx.save();
+              if (applyDark && 'filter' in ctx) ctx.filter = FULL_DARK_PDF_FILTER;
+              ctx.drawImage(
+                tempPdfCanvas,
+                geom.pdf.x * scale,
+                geom.pdf.y * scale,
+                geom.pdf.width * scale,
+                geom.pdf.height * scale,
+              );
+              ctx.restore();
+              drewPdf = true;
+            }
+          } catch {
+            // Fall back to mounted DOM PDF raster canvas below
+          }
+        }
+        if (!drewPdf && el) {
+          const domPdf = el.querySelector<HTMLCanvasElement>('canvas[data-pdf-raster]');
+          if (domPdf && domPdf.width > 0 && domPdf.height > 0) {
+            const alreadyDarkBaked = domPdf.dataset.darkBaked === 'true';
+            const applyDark = isDarkView && !alreadyDarkBaked && domPdf.dataset.brightDocument === 'true';
+            ctx.save();
+            if (applyDark && 'filter' in ctx) ctx.filter = FULL_DARK_PDF_FILTER;
+            ctx.drawImage(
+              domPdf,
+              geom.pdf.x * scale,
+              geom.pdf.y * scale,
+              geom.pdf.width * scale,
+              geom.pdf.height * scale,
+            );
+            ctx.restore();
+          }
+        }
+      }
+
+      ctx.save();
+      ctx.setTransform(scale, 0, 0, scale, -visualBounds.x * scale, -visualBounds.y * scale);
+      const matrix = pdfRotationMatrix(pdf.rotation, geom.sheet);
+      ctx.transform(matrix[0], matrix[1], matrix[2], matrix[3], matrix[4], matrix[5]);
+      ctx.translate(geom.offset.x, geom.offset.y);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+
+      const include = (obj: { id: string; layerId?: string }, lid: string) =>
+        (obj.layerId ?? DEFAULT_PAGE_LAYER_ID) === lid && (mode === 'page' || selIds.has(obj.id));
+
+      type DrawEntry = { obj: ImageObject | Stroke | Shape | TextObject; idx: number };
+      const allImages = engine.images.getImages();
+      const allStrokes = engine.drawing.getStrokes();
+      const allShapes = engine.shapes.getShapes();
+      const allTexts = engine.texts.getTexts().filter(t => !isDocumentBody(t));
+
+      for (const l of layers) {
+        if (!l.visible) continue;
+        const entries: DrawEntry[] = [];
+        let idx = 0;
+        for (const im of allImages) if (include(im, l.id)) entries.push({ obj: im, idx: idx++ });
+        for (const s of allStrokes) if (include(s, l.id)) entries.push({ obj: s, idx: idx++ });
+        for (const sh of allShapes) if (include(sh, l.id)) entries.push({ obj: sh, idx: idx++ });
+        for (const t of allTexts) if (include(t, l.id)) entries.push({ obj: t, idx: idx++ });
+        entries.sort((a, bItem) => compareZOrder(a.obj, bItem.obj, a.idx, bItem.idx));
+
+        for (const { obj } of entries) {
+          if (obj.type === 'image') engine.images.renderImage(ctx, obj);
+          else if (obj.type === 'stroke') engine.drawing.renderStroke(ctx, obj);
+          else if (obj.type === 'shape') engine.shapes.renderShape(ctx, obj);
+          else renderTextObjectOnCanvas(ctx, obj, isDarkView);
+        }
+      }
+      ctx.restore();
+
+      return await new Promise<Blob | null>(res => {
+        try {
+          if (typeof canvas.toBlob === 'function') canvas.toBlob(x => res(x), 'image/png');
+          else res(null);
+        } catch {
+          res(null);
+        }
+      });
+    } catch {
+      return null;
+    } finally {
+      canvas.width = canvas.height = 0;
+      if (tempPdfCanvas) tempPdfCanvas.width = tempPdfCanvas.height = 0;
+    }
+  }
+
   const m = resolvePageTemplateRenderModel(properties);
   const b = mode === 'page'
     ? { x: 0, y: 0, width: m.width, height: m.height }
@@ -344,7 +510,6 @@ export async function renderNotebookVisualPngBlob(opts: PageSnapshotOptions): Pr
   canvas.width = pw;
   canvas.height = ph;
   const urls: string[] = [];
-
   try {
     const ctx = canvas.getContext('2d');
     if (!ctx) return null;
@@ -493,10 +658,17 @@ export async function renderNotebookVisualPngBlob(opts: PageSnapshotOptions): Pr
 export function copyNotebookVisualAsPng(opts: PageSnapshotOptions): Promise<boolean> {
   if (typeof document === 'undefined') return Promise.resolve(false);
 
-  const m = resolvePageTemplateRenderModel(opts.properties);
-  const bounds = opts.mode === 'page'
-    ? { x: 0, y: 0, width: m.width, height: m.height }
-    : computeSelectionSnapshotBounds(opts.engine, SELECTION_SNAPSHOT_PADDING, opts.pageElement, m.source.left, m.source.top);
+  let bounds: BoundingBox | null;
+  if (opts.pdf) {
+    bounds = opts.mode === 'page'
+      ? { x: 0, y: 0, width: opts.pdf.geometry.visual.width, height: opts.pdf.geometry.visual.height }
+      : computeSelectionSnapshotBounds(opts.engine, SELECTION_SNAPSHOT_PADDING, opts.pageElement, 0, 0);
+  } else {
+    const m = resolvePageTemplateRenderModel(opts.properties);
+    bounds = opts.mode === 'page'
+      ? { x: 0, y: 0, width: m.width, height: m.height }
+      : computeSelectionSnapshotBounds(opts.engine, SELECTION_SNAPSHOT_PADDING, opts.pageElement, m.source.left, m.source.top);
+  }
   if (!bounds || bounds.width <= 0 || bounds.height <= 0) return Promise.resolve(false);
 
   const trackSig = opts.mode === 'selection' || opts.engine.selection.getSelectedElements().length > 0;

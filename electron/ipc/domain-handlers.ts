@@ -1,7 +1,15 @@
 import { ipcMain, app, dialog, clipboard, nativeImage, BrowserWindow, type IpcMainInvokeEvent } from 'electron';
+import { createHash } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import path from 'path';
-import fs from 'fs';
 import { promises as fsPromises } from 'fs';
+import { freezeFlightRecorder } from '../services/freezeFlightRecorder.js';
+import {
+  captureDiskRollbackSnapshot,
+  deleteDiskRollbackSnapshot,
+  listDiskRollbackSnapshots,
+  restoreDiskRollbackSnapshot,
+} from '../services/diskRollbackSnapshotStore.js';
 import { generateId } from '../../src/lib/utils/id.js';
 import { writeQueue } from './write-queue.js';
 import { workspaceService } from './WorkspaceService.js';
@@ -143,10 +151,22 @@ async function validateArguments(channel: string, args: unknown[]): Promise<void
     'backup:export': [0],
     'trash:permanentlyDelete': [0, 1],
     'cloudsync:listPageDrawingRecords': [0], 'cloudsync:getWorkspaceEntityStats': [0], 'cloudsync:applyRemoteRecords': [0],
+    'rollbackSnapshot:capture': [0],
     'workspace:getRecoveryWorkspaceRoot': [0],
   };
   for (const index of idArguments[channel] ?? []) requireId(args[index], 'identifier');
 
+  if (channel === 'rollbackSnapshot:capture') {
+    const validReasons = ['download-only-overwrite', 'upload-only-push', 'conflict-resolve', 'sync-merge'];
+    const validModes = ['two-way', 'upload-only', 'download-only'];
+    if (!validReasons.includes(String(args[1]))) throw new Error('Invalid rollback snapshot reason.');
+    if (!validModes.includes(String(args[2]))) throw new Error('Invalid rollback device mode.');
+  }
+  if (channel === 'rollbackSnapshot:delete' || channel === 'rollbackSnapshot:restore') {
+    if (typeof args[0] !== 'string' || !/^snap-[a-z0-9_-]{4,80}$/i.test(args[0])) {
+      throw new Error('Invalid rollback snapshot identifier.');
+    }
+  }
   if (channel === 'workspace:create') requireName(args[0], 'workspace name');
   if (channel === 'clipboard:writeImage') extractPngBuffer(args[0]);
   if (channel === 'window:setFullScreen' && typeof args[0] !== 'boolean') throw new Error('Invalid fullscreen state.');
@@ -292,12 +312,32 @@ async function validateArguments(channel: string, args: unknown[]): Promise<void
   }
 }
 
+function bufferToArrayBuffer(bytes: Buffer): ArrayBuffer {
+  if (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength) {
+    return bytes.buffer as ArrayBuffer;
+  }
+  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+}
+
 function registerHandler(channel: string, handler: (event: IpcMainInvokeEvent, ...args: any[]) => unknown): void {
   ipcMain.handle(channel, async (event, ...args) => {
     requireTrustedSender(event);
-    await validateArguments(channel, args);
-    return handler(event, ...args);
+    const startedAt = performance.now();
+    try {
+      await validateArguments(channel, args);
+      const result = await handler(event, ...args);
+      freezeFlightRecorder.recordIpcTiming(channel, performance.now() - startedAt, true);
+      return result;
+    } catch (err) {
+      freezeFlightRecorder.recordIpcTiming(channel, performance.now() - startedAt, false);
+      throw err;
+    }
   });
+}
+
+async function assertWorkspacePageExists(workspaceDir: string, notebookId: string, pageFileId: string): Promise<void> {
+  const ok = await workspaceService.hasWorkspacePage(workspaceDir, notebookId, pageFileId);
+  if (!ok) throw new Error('Notebook page does not belong to the requested notebook.');
 }
 
 function requireWorkspacePage(ws: any, notebookId: string, pageFileId: string): any {
@@ -496,6 +536,37 @@ export function registerDomainHandlers() {
     clipboard.writeImage(img);
     return true;
   });
+  registerHandler('clipboard:getFingerprint', () => {
+    // Hash raw uncompressed BGRA bitmap + size instead of toPNG() so Electron's
+    // PNG re-encoding can never cause false mismatches on Windows.
+    const text = clipboard.readText();
+    const html = clipboard.readHTML();
+    const img = clipboard.readImage();
+    let imageSha256: string | null = null;
+    let imageByteLength = 0;
+    if (img && !img.isEmpty()) {
+      const size = img.getSize();
+      const bitmap = img.toBitmap();
+      imageByteLength = bitmap.byteLength;
+      imageSha256 = createHash('sha256')
+        .update(`${size.width}x${size.height}:`)
+        .update(bitmap)
+        .digest('hex');
+    }
+    const textSha256 = typeof text === 'string' && text.length > 0
+      ? createHash('sha256').update(text, 'utf8').digest('hex')
+      : null;
+    const htmlSha256 = typeof html === 'string' && html.length > 0
+      ? createHash('sha256').update(html, 'utf8').digest('hex')
+      : null;
+    return {
+      imageSha256,
+      imageByteLength,
+      textSha256,
+      htmlSha256,
+      sequenceNumber: null,
+    };
+  });
   registerHandler('print:pdf', async (event, payload: ArrayBuffer) => {
     const parent = BrowserWindow.fromWebContents(event.sender) ?? undefined;
     const tempRoot = path.resolve(app.getPath('temp'));
@@ -563,9 +634,9 @@ export function registerDomainHandlers() {
       notebookPages: []
     };
 
-    await fsPromises.writeFile(path.join(panvasDir, 'system.json'), JSON.stringify({ version: 1, migration_complete: true }, null, 2));
-    await fsPromises.writeFile(path.join(panvasDir, 'workspace.json'), JSON.stringify(workspaceObj, null, 2));
-    await fsPromises.writeFile(path.join(panvasDir, 'settings.json'), JSON.stringify({ version: 1 }, null, 2));
+    await writeQueue.enqueue(path.join(panvasDir, 'system.json'), JSON.stringify({ version: 1, migration_complete: true }, null, 2));
+    await writeQueue.enqueue(path.join(panvasDir, 'workspace.json'), JSON.stringify(workspaceObj, null, 2));
+    await writeQueue.enqueue(path.join(panvasDir, 'settings.json'), JSON.stringify({ version: 1 }, null, 2));
 
     await fsPromises.mkdir(path.join(panvasDir, 'journal'), { recursive: true });
     await fsPromises.mkdir(path.join(panvasDir, 'recovery'), { recursive: true });
@@ -601,7 +672,8 @@ export function registerDomainHandlers() {
     const panvasDir = path.join(workspaceDir, '.panvas');
 
     // Check if it's already a workspace
-    if (fs.existsSync(panvasDir)) {
+    const panvasExists = await fsPromises.stat(panvasDir).then(st => st.isDirectory()).catch(() => false);
+    if (panvasExists) {
       try {
         const ws = await workspaceService.readWorkspaceJson(workspaceDir);
         workspaceService.registerWorkspace(ws.id, workspaceDir);
@@ -636,9 +708,9 @@ export function registerDomainHandlers() {
         notebookPages: []
       };
 
-      await fsPromises.writeFile(path.join(panvasDir, 'system.json'), JSON.stringify({ version: 1, migration_complete: true }, null, 2));
-      await fsPromises.writeFile(path.join(panvasDir, 'workspace.json'), JSON.stringify(workspaceObj, null, 2));
-      await fsPromises.writeFile(path.join(panvasDir, 'settings.json'), JSON.stringify({ version: 1 }, null, 2));
+      await writeQueue.enqueue(path.join(panvasDir, 'system.json'), JSON.stringify({ version: 1, migration_complete: true }, null, 2));
+      await writeQueue.enqueue(path.join(panvasDir, 'workspace.json'), JSON.stringify(workspaceObj, null, 2));
+      await writeQueue.enqueue(path.join(panvasDir, 'settings.json'), JSON.stringify({ version: 1 }, null, 2));
 
       await fsPromises.mkdir(path.join(panvasDir, 'journal'), { recursive: true });
       await fsPromises.mkdir(path.join(panvasDir, 'recovery'), { recursive: true });
@@ -868,11 +940,13 @@ export function registerDomainHandlers() {
   registerHandler('canvas:load', async (event, workspaceId: string, canvasId: string) => {
     const dir = workspaceService.getWorkspaceDirById(workspaceId);
     const contentPath = path.join(dir, 'Canvas', `${canvasId}.json`);
-    if (fs.existsSync(contentPath)) {
+    try {
       const content = await fsPromises.readFile(contentPath, 'utf8');
       return JSON.parse(content);
+    } catch (error: any) {
+      if (error?.code === 'ENOENT') return null;
+      throw error;
     }
-    return null;
   });
 
   // ---- EXCALIDRAW LIBRARIES ----
@@ -1205,7 +1279,7 @@ export function registerDomainHandlers() {
 
   registerHandler('notebook:savePage', async (event, workspaceId: string, notebookId: string, pageId: string, data: any) => {
     const dir = workspaceService.getWorkspaceDirById(workspaceId);
-    requireWorkspacePage(await workspaceService.readWorkspaceJson(dir), notebookId, pageId);
+    await assertWorkspacePageExists(dir, notebookId, pageId);
     const pagesDir = path.join(dir, 'Notebooks', notebookId, 'pages');
     await fsPromises.mkdir(pagesDir, { recursive: true });
 
@@ -1215,27 +1289,27 @@ export function registerDomainHandlers() {
 
   registerHandler('notebook:loadPage', async (event, workspaceId: string, notebookId: string, pageId: string) => {
     const dir = workspaceService.getWorkspaceDirById(workspaceId);
-    requireWorkspacePage(await workspaceService.readWorkspaceJson(dir), notebookId, pageId);
+    await assertWorkspacePageExists(dir, notebookId, pageId);
     const contentPath = path.join(dir, 'Notebooks', notebookId, 'pages', `${pageId}.content.json`);
-    if (fs.existsSync(contentPath)) {
+    try {
       const content = await fsPromises.readFile(contentPath, 'utf8');
       return JSON.parse(content);
+    } catch (error: any) {
+      if (error?.code === 'ENOENT') return null;
+      throw error;
     }
-    return null;
   });
 
   registerHandler('notebook:saveDrawing', async (event, workspaceId: string, notebookId: string, pageId: string, drawingData: any) => {
-    // validateArguments already enforces requireDrawingPayload(args[3]) before this handler runs.
-    let serialized: string;
+    const serialized = requireDrawingPayload(drawingData);
     if (typeof drawingData === 'string') {
-      requireDrawingPayload(drawingData);
-      JSON.parse(drawingData);
-      serialized = drawingData;
-    } else {
-      serialized = JSON.stringify(drawingData);
+      const trimmed = drawingData.trim();
+      if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) {
+        throw new Error('Invalid drawing payload.');
+      }
     }
     const dir = workspaceService.getWorkspaceDirById(workspaceId);
-    requireWorkspacePage(await workspaceService.readWorkspaceJson(dir), notebookId, pageId);
+    await assertWorkspacePageExists(dir, notebookId, pageId);
     const pagesDir = path.join(dir, 'Notebooks', notebookId, 'pages');
     await fsPromises.mkdir(pagesDir, { recursive: true });
 
@@ -1246,13 +1320,15 @@ export function registerDomainHandlers() {
   registerHandler('notebook:loadDrawing', async (event, workspaceId: string, notebookId: string, pageId: string, asJson = false) => {
     if (typeof asJson !== 'boolean') throw new Error('Invalid drawing transport.');
     const dir = workspaceService.getWorkspaceDirById(workspaceId);
-    requireWorkspacePage(await workspaceService.readWorkspaceJson(dir), notebookId, pageId);
+    await assertWorkspacePageExists(dir, notebookId, pageId);
     const drawingPath = path.join(dir, 'Notebooks', notebookId, 'pages', `${pageId}.drawing.json`);
-    if (fs.existsSync(drawingPath)) {
+    try {
       const content = await fsPromises.readFile(drawingPath, 'utf8');
       return asJson ? content : JSON.parse(content);
+    } catch (error: any) {
+      if (error?.code === 'ENOENT') return null;
+      throw error;
     }
-    return null;
   });
 
   // ---- BACKUP / RESTORE ----
@@ -1298,18 +1374,17 @@ export function registerDomainHandlers() {
 
   // ---- SETTINGS ----
   registerHandler('settings:get', async (event, workspaceId: string | null, key: string) => {
-    // For now, settings are workspace-specific since there's no global config file in this app's current fs architecture.
-    // However, if workspaceId is null, we might need a fallback or global settings.
-    // In Joplin, settings are global. Let's create a global settings file in the panvasDataDir.
     const settingsPath = workspaceId
       ? path.join(workspaceService.getWorkspaceDirById(workspaceId), '.panvas', 'settings.json')
       : path.join(app.getPath('userData'), 'panvas', 'settings.json');
-    if (fs.existsSync(settingsPath)) {
+    try {
       const content = await fsPromises.readFile(settingsPath, 'utf8');
       const settings = JSON.parse(content);
       return settings[key] !== undefined ? settings[key] : null;
+    } catch (error: any) {
+      if (error?.code === 'ENOENT') return null;
+      throw error;
     }
-    return null;
   });
 
   registerHandler('settings:set', async (event, workspaceId: string | null, key: string, value: any) => {
@@ -1317,11 +1392,15 @@ export function registerDomainHandlers() {
       ? path.join(workspaceService.getWorkspaceDirById(workspaceId), '.panvas', 'settings.json')
       : path.join(app.getPath('userData'), 'panvas', 'settings.json');
     let settings: any = {};
-    if (fs.existsSync(settingsPath)) {
+    try {
       const content = await fsPromises.readFile(settingsPath, 'utf8');
       settings = JSON.parse(content);
-    } else {
-      await fsPromises.mkdir(path.dirname(settingsPath), { recursive: true });
+    } catch (error: any) {
+      if (error?.code === 'ENOENT') {
+        await fsPromises.mkdir(path.dirname(settingsPath), { recursive: true });
+      } else {
+        throw error;
+      }
     }
     settings[key] = value;
     await writeQueue.enqueue(settingsPath, JSON.stringify(settings, null, 2));
@@ -1389,10 +1468,7 @@ export function registerDomainHandlers() {
     try {
       const meta = await workspaceService.readBinaryAsset('pdf', id);
       if (!meta) return null;
-      const bytes = meta.data;
-      const data = new ArrayBuffer(bytes.byteLength);
-      new Uint8Array(data).set(bytes);
-      return { id, fileName: String(meta.fileName ?? 'document.pdf'), createdAt: Number.isFinite(meta.createdAt) ? Number(meta.createdAt) : 0, data };
+      return { id, fileName: String(meta.fileName ?? 'document.pdf'), createdAt: Number.isFinite(meta.createdAt) ? Number(meta.createdAt) : 0, data: bufferToArrayBuffer(meta.data) };
     } catch {
       return null; // caller falls back to its local IndexedDB copy
     }
@@ -1413,10 +1489,7 @@ export function registerDomainHandlers() {
     try {
       const meta = await workspaceService.readBinaryAsset('image', id);
       if (!meta) return null;
-      const bytes = meta.data;
-      const data = new ArrayBuffer(bytes.byteLength);
-      new Uint8Array(data).set(bytes);
-      return { id, fileName: String(meta.fileName ?? 'image'), mimeType: String(meta.mimeType ?? 'image/png'), createdAt: Number.isFinite(meta.createdAt) ? Number(meta.createdAt) : 0, data };
+      return { id, fileName: String(meta.fileName ?? 'image'), mimeType: String(meta.mimeType ?? 'image/png'), createdAt: Number.isFinite(meta.createdAt) ? Number(meta.createdAt) : 0, data: bufferToArrayBuffer(meta.data) };
     } catch {
       return null;
     }
@@ -1442,10 +1515,7 @@ export function registerDomainHandlers() {
     try {
       const meta = await workspaceService.readBinaryAsset('audio', id);
       if (!meta) return null;
-      const bytes = meta.data;
-      const data = new ArrayBuffer(bytes.byteLength);
-      new Uint8Array(data).set(bytes);
-      return { id, fileName: String(meta.fileName ?? 'voice-note.webm'), mimeType: String(meta.mimeType ?? 'audio/webm'), createdAt: Number.isFinite(meta.createdAt) ? Number(meta.createdAt) : 0, data };
+      return { id, fileName: String(meta.fileName ?? 'voice-note.webm'), mimeType: String(meta.mimeType ?? 'audio/webm'), createdAt: Number.isFinite(meta.createdAt) ? Number(meta.createdAt) : 0, data: bufferToArrayBuffer(meta.data) };
     } catch {
       return null;
     }
@@ -1510,4 +1580,25 @@ export function registerDomainHandlers() {
   registerHandler('cloudsync:listPageDrawingRecords', async (_event, workspaceId: string) => workspaceService.listPageDrawingRecords(workspaceId));
   registerHandler('cloudsync:getWorkspaceEntityStats', async (_event, workspaceId: string) => workspaceService.getWorkspaceEntityStats(workspaceId));
   registerHandler('cloudsync:statBinaryAssets', async (_event, refs: Array<{ kind: 'pdf' | 'image' | 'audio'; id: string }>) => workspaceService.statBinaryAssets(refs));
+
+  // ---- DISK-BACKED ROLLBACK SNAPSHOTS (ZERO RENDERER RAM) ----
+  registerHandler('rollbackSnapshot:capture', async (
+    _event,
+    workspaceId: string,
+    reason: import('../../src/services/cloudsync/types.js').CloudSyncRollbackSnapshotReason,
+    deviceMode: import('../../src/services/cloudsync/types.js').DeviceSyncMode,
+  ) => {
+    const workspaceDir = workspaceService.getWorkspaceDirById(workspaceId);
+    return captureDiskRollbackSnapshot({ workspaceId, workspaceDir, reason, deviceMode, baseDir: app.getPath('userData') });
+  });
+  registerHandler('rollbackSnapshot:list', async () => listDiskRollbackSnapshots(app.getPath('userData')));
+  registerHandler('rollbackSnapshot:delete', async (_event, snapshotId: string) => {
+    await deleteDiskRollbackSnapshot(snapshotId, app.getPath('userData'));
+    return true;
+  });
+  registerHandler('rollbackSnapshot:restore', async (_event, snapshotId: string) => {
+    return restoreDiskRollbackSnapshot(snapshotId, async (wsId, records) => {
+      await workspaceService.applyRemoteRecords(wsId, records);
+    }, app.getPath('userData'));
+  });
 }

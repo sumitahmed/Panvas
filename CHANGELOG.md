@@ -2,6 +2,22 @@
 
 All notable Panvas changes are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.17.3] - 2026-12-31
+
+### Added
+
+- **Cross-Page & Cross-Document Clipboard for PDFs and Notebooks**: Added a shared element clipboard (`src/services/clipboard/sharedElementClipboard.ts`) with native Electron OS clipboard BGRA fingerprinting (`clipboard:getFingerprint`), allowing `Ctrl+C`, `Ctrl+X`, and `Ctrl+V` of strokes, pasted images, shapes, text boxes, and sticky notes across PDF pages and between PDF documents and Notebook pages without stale OS clipboard text shadowing internal copies.
+- **Full Notes-Page Utilities Parity on PDFs**: Added `NotebookContextMenu` (Cut, Copy, Copy Selection as Image, Copy Page as Image, Paste, Duplicate, Delete, Select All, z-order controls), `HandwritingConversionBar` / `HandwritingConversionDialog`, `/sticky` note creation, persisted PDF `Ctrl+Z` / `Ctrl+Y` Undo/Redo, and `Ctrl+D` / `Ctrl+A` shortcuts directly on PDF pages.
+- **Off-Renderer Disk Rollback Snapshots & Freeze Flight Recorder**: Added streaming disk-based rollback snapshots in Electron Main (`electron/services/diskRollbackSnapshotStore.ts`) via sender-checked `rollbackSnapshot:*` IPC and an IndexedDB v2 summary-separated web store (`rollbackSnapshotStore.ts`), plus redacted JSONL freeze diagnostics (`electron/services/freezeFlightRecorder.ts`, `src/services/diagnostics/freezeObserver.ts`).
+
+### Fixed
+
+- **Periodic Multi-Second Freezes & Multi-GB RAM Explosion**: Eliminated every-2-minute 20-second freezes and 4+ GB RAM spikes caused by `snapshots.getAll()` / `structuredClone` over full IndexedDB workspace blobs in Renderer; added a 30-minute per-workspace Upload-Only snapshot cooldown and 4-way concurrent Drive metadata batching; isolated foreground vs background lanes in `WriteQueue` with `UV_THREADPOOL_SIZE=12`, O(1) `pageIndexCache`, OneDrive lock-safe JSON reads, bounded streaming worker LRU (`16,000` cap, 30 min TTL), off-Main download SHA-256 hashing, and async `0o600` secure-store writes.
+- **Dark-Mode PDF GPU Stalls & Canvas Memory**: Switched PDF brightness inspection to async 12x12 `createImageBitmap` downsampling, baked dark-mode PDF rendering off CSS filters in steady state, bounded `DrawingEngine.resize()` multi-band pixel budgets, added `WetInkSurface` 5-second idle release, moved cover rendering to fast tiled CPU `toBlob`, made ink/line floating toolbars event-driven, and fixed an unbound `ToolManager` shortcut crash on PDFs.
+- **PDF & Notebook Image Crop UI/UX Overhaul**: Scroll-locked the crop overlay cleanly to the target image, hid the duplicate underlying image during crop, clamped controls inside the viewport, and added aspect presets (`Free`, `1:1`, `4:3`, `16:9`), live pixel dimensions readout, `Enter` apply, and single-step `Ctrl+Z` undo.
+- **Stylus Scroll Buttons & Desktop 404 Recovery**: Added workspace wheel fallback (`src/lib/workspaceWheelFallback.ts`) plus `PageUp`/`PageDown` scrolling on PDFs so stylus barrel scroll buttons continue scrolling when the pointer rests over non-scrollable toolbars/chrome; redirected unmatched Desktop routes to `/app/library` and fixed web 404 dark-mode button styling and logo resolution.
+- **Narrow / Half-Screen Responsive Layout & PDF Resize Crash**: Switched `TopBar` to a non-overlapping 3-track CSS Grid with compact narrow-width `SyncIndicator` and `FocusTimerControl` pills; fixed sub-`xl` CSS Grid placement that collapsed the Notebook `Page & view` drawer to `0 px` wide beneath its scrim; fixed an unconditional React hook crash (`#311`) in `PdfPageRenderer.tsx` when resizing across `1023 px`; and positioned the narrow PDF overlay thumbnail sidebar out of flex flow so top-right `Page & view` controls stay reachable.
+
 ## [0.17.2] - 2026-12-25
 
 ### Added

@@ -24,8 +24,23 @@ import { hitTestPolygonShape, isPolygonShapeType } from './shapePolygonGeometry.
 // without Vite's `@` alias resolver.
 import { createHandwritingConversionCommand } from '../../../services/recognition/conversion.ts';
 import { getEligibleSelectedHandwritingStrokes } from '../../../services/recognition/bulkConversion.ts';
-import { validateElementSnapshot } from '../../../services/elements/LocalElementRepository.ts';
 import { tidyHandwritingStrokes } from './handwritingTidy.ts';
+import {
+  captureOsClipboardFingerprint,
+  computePayloadBounds,
+  computeSharedPastePlacement,
+  emptyOsFingerprint,
+  ensureClipboardImagesRestored,
+  getSharedElementClipboardEntry,
+  hasSharedElementClipboard,
+  pinClipboardImages,
+  setSharedElementClipboardEntry,
+  shouldPreferInternalClipboard,
+  updateSharedElementClipboardOsState,
+  validateClipboardSnapshot,
+  type ClipboardImageStorageBridge,
+  type ClipboardSheetBounds,
+} from '../../../services/clipboard/sharedElementClipboard.ts';
 
 type ResizeHandle = 'tl' | 'tc' | 'tr' | 'ml' | 'mr' | 'bl' | 'bc' | 'br' | 'rotate' | null;
 
@@ -1012,9 +1027,16 @@ export class SelectionEngine {
     if (!image || !this.layerManager.isEditable(image.layerId) ||
       ![crop.x, crop.y, crop.width, crop.height].every(Number.isFinite) ||
       crop.x < 0 || crop.y < 0 || crop.width <= 0 || crop.height <= 0 ||
-      crop.x + crop.width > 1 + 1e-8 || crop.y + crop.height > 1 + 1e-8) return false;
+      crop.x + crop.width > 1 + 1e-6 || crop.y + crop.height > 1 + 1e-6) return false;
+    const clampedCrop: BoundingBox = {
+      x: Math.max(0, Math.min(1, crop.x)),
+      y: Math.max(0, Math.min(1, crop.y)),
+      width: Math.max(1e-6, Math.min(1 - Math.max(0, crop.x), crop.width)),
+      height: Math.max(1e-6, Math.min(1 - Math.max(0, crop.y), crop.height)),
+    };
     const before = { crop: image.crop, x: image.x, y: image.y, width: image.width, height: image.height };
-    const after = { crop: { ...crop }, ...recropImageGeometry(image, crop) };
+    const after = { crop: clampedCrop, ...recropImageGeometry(image, clampedCrop) };
+    if (after.width < 1 || after.height < 1) return false;
     const apply = (value: typeof before) => {
       const current = this.imageManager.getImages().find(item => item.id === id);
       if (!current) return;
@@ -1345,18 +1367,40 @@ export class SelectionEngine {
     return null;
   }
 
-  private internalClipboard = '';
   private lastPastePayload = '';
   private pasteCount = 0;
   private pageScope = 0;
   private pngCopyHandler?: (mode: 'page' | 'selection') => Promise<boolean>;
+  private clipboardContextProvider?: () => {
+    sourceKind: 'notebook' | 'pdf';
+    sourcePageId: string | null;
+    sheetBounds: ClipboardSheetBounds | null;
+    userId: string | null;
+    workspaceId?: string;
+    imageStorage?: ClipboardImageStorageBridge;
+    onClipboardError?: (message: string) => void;
+  };
 
   setPngCopyHandler(handler?: (mode: 'page' | 'selection') => Promise<boolean>): void {
     this.pngCopyHandler = handler;
   }
 
+  setClipboardContextProvider(
+    provider?: () => {
+      sourceKind: 'notebook' | 'pdf';
+      sourcePageId: string | null;
+      sheetBounds: ClipboardSheetBounds | null;
+      userId: string | null;
+      workspaceId?: string;
+      imageStorage?: ClipboardImageStorageBridge;
+      onClipboardError?: (message: string) => void;
+    },
+  ): void {
+    this.clipboardContextProvider = provider;
+  }
+
   hasInternalClipboard(): boolean {
-    return Boolean(this.internalClipboard);
+    return hasSharedElementClipboard();
   }
 
   areAllEditableElementsSelected(): boolean {
@@ -1376,9 +1420,48 @@ export class SelectionEngine {
     this.pasteCount = 0;
   }
 
-  pasteInternalClipboard(): boolean {
-    if (!this.internalClipboard) return false;
-    return this.pasteElements(JSON.parse(this.internalClipboard));
+  pasteInternalClipboard(onChange?: () => void): boolean {
+    const entry = getSharedElementClipboardEntry();
+    if (!entry) return false;
+    const ctx = this.clipboardContextProvider?.();
+    const nextPasteCount = JSON.stringify(entry.payload) === this.lastPastePayload ? this.pasteCount + 1 : 1;
+    const placement = computeSharedPastePlacement({
+      entry,
+      targetPageId: ctx?.sourcePageId ?? null,
+      targetSheetBounds: ctx?.sheetBounds ?? null,
+      samePagePasteCount: nextPasteCount,
+      getInsertionPoint: (w, h) => typeof this.drawingEngine.getInsertionPoint === 'function'
+        ? this.drawingEngine.getInsertionPoint(w, h)
+        : { x: 40, y: 40 },
+    });
+    return this.pasteElements(entry.payload, placement, onChange);
+  }
+
+  async pasteSharedClipboard(onChange?: () => void): Promise<boolean> {
+    const entry = getSharedElementClipboardEntry();
+    if (!entry) return false;
+    const scope = this.pageScope;
+    const ctx = this.clipboardContextProvider?.();
+    let payload = entry.payload;
+    if (payload.images.length > 0 && ctx?.imageStorage && ctx.sourcePageId) {
+      payload = await ensureClipboardImagesRestored(
+        payload,
+        { userId: ctx.userId, ownerId: ctx.sourcePageId, workspaceId: ctx.workspaceId },
+        ctx.imageStorage,
+      );
+      if (scope !== this.pageScope) return false;
+    }
+    const nextPasteCount = JSON.stringify(entry.payload) === this.lastPastePayload ? this.pasteCount + 1 : 1;
+    const placement = computeSharedPastePlacement({
+      entry,
+      targetPageId: ctx?.sourcePageId ?? null,
+      targetSheetBounds: ctx?.sheetBounds ?? null,
+      samePagePasteCount: nextPasteCount,
+      getInsertionPoint: (w, h) => typeof this.drawingEngine.getInsertionPoint === 'function'
+        ? this.drawingEngine.getInsertionPoint(w, h)
+        : { x: 40, y: 40 },
+    });
+    return this.pasteElements(payload, placement, onChange);
   }
 
   // ---- Copy / Paste ----
@@ -1388,19 +1471,50 @@ export class SelectionEngine {
 
     const clipboardData = this.getSelectedElementData();
     if (!clipboardData) return Promise.resolve();
-    const jsonStr = JSON.stringify(clipboardData);
-    this.internalClipboard = jsonStr; // Always store internally for editable in-app paste
+    const validated = validateClipboardSnapshot(clipboardData);
+    const ctx = this.clipboardContextProvider?.();
+    if (!validated.snapshot) {
+      if (validated.error === 'too_many_objects' || validated.error === 'too_large') {
+        ctx?.onClipboardError?.('Selection is too large to copy. Select fewer items and try again.');
+      }
+      return Promise.resolve();
+    }
+
+    const bounds = computePayloadBounds(validated.snapshot) ?? { x: 0, y: 0, width: 1, height: 1 };
+    const nonce = generateId('clip');
+    setSharedElementClipboardEntry({
+      nonce,
+      copiedAt: Date.now(),
+      sourceKind: ctx?.sourceKind ?? 'notebook',
+      sourcePageId: ctx?.sourcePageId ?? null,
+      sourceBounds: bounds,
+      sourceSheetBounds: ctx?.sheetBounds ?? null,
+      payload: validated.snapshot,
+      osFingerprintAtCopy: emptyOsFingerprint(true),
+      wroteOsPng: false,
+      pinnedImageIds: validated.snapshot.images.map(img => img.fileId).filter(Boolean),
+    });
     this.lastPastePayload = '';
     this.pasteCount = 0;
 
+    // Pin copied image bytes before any cut/delete so source permanent deletion
+    // cannot orphan an unpasted clipboard image.
+    const pinPromise = validated.snapshot.images.length > 0
+      ? pinClipboardImages(validated.snapshot.images, ctx?.imageStorage)
+      : Promise.resolve();
+
+    let pngPromise: Promise<boolean> = Promise.resolve(false);
     if (this.pngCopyHandler) {
       // Invoke synchronously inside the user gesture before any await so browser user activation never expires.
       // Never write raw `{"type":"panvas/elements"...}` JSON into OS `text/plain`.
       const mode = this.areAllEditableElementsSelected() ? 'page' : 'selection';
-      return Promise.resolve(this.pngCopyHandler(mode)).then(() => undefined, () => undefined);
+      pngPromise = Promise.resolve(this.pngCopyHandler(mode)).catch(() => false);
     }
 
-    return Promise.resolve();
+    return Promise.all([pinPromise, pngPromise]).then(async ([, wroteOsPng]) => {
+      const fp = await captureOsClipboardFingerprint().catch(() => emptyOsFingerprint(true));
+      updateSharedElementClipboardOsState(nonce, fp, Boolean(wroteOsPng));
+    }).catch(() => undefined);
   }
 
   getSelectedElementData(): { type: 'panvas/elements'; strokes: Stroke[]; shapes: any[]; texts: any[]; images: any[] } | null {
@@ -1570,15 +1684,24 @@ export class SelectionEngine {
   }
 
   pasteElements(data: any, placement?: { x: number; y: number }, onChange?: () => void): boolean {
-    const snapshot = validateElementSnapshot(data);
-    if (!snapshot || !this.layerManager.isEditable(this.layerManager.getActiveLayerId())) return false;
+    const validated = validateClipboardSnapshot(data);
+    if (!validated.snapshot) {
+      if (validated.error === 'too_many_objects' || validated.error === 'too_large') {
+        this.clipboardContextProvider?.().onClipboardError?.('Selection is too large to paste or duplicate.');
+      }
+      return false;
+    }
+    if (!this.layerManager.isEditable(this.layerManager.getActiveLayerId())) return false;
+    const snapshot = validated.snapshot;
     data = snapshot;
     const payload = JSON.stringify(snapshot);
     this.pasteCount = payload === this.lastPastePayload ? this.pasteCount + 1 : 1;
     this.lastPastePayload = payload;
-    const points = [...snapshot.strokes.flatMap(stroke => stroke.points), ...snapshot.shapes, ...snapshot.texts, ...snapshot.images];
-    const dx = placement ? placement.x - Math.min(...points.map(point => point.x)) : 20 * this.pasteCount;
-    const dy = placement ? placement.y - Math.min(...points.map(point => point.y)) : 20 * this.pasteCount;
+    const bounds = computePayloadBounds(snapshot);
+    const minX = bounds ? bounds.x : 0;
+    const minY = bounds ? bounds.y : 0;
+    const dx = placement ? placement.x - minX : 20 * this.pasteCount;
+    const dy = placement ? placement.y - minY : 20 * this.pasteCount;
 
     const newStrokes: Stroke[] = [];
     const newShapes: any[] = [];
@@ -1675,27 +1798,39 @@ export class SelectionEngine {
     return true;
   }
 
-  async pasteSelection(): Promise<void> {
+  async pasteSelection(onChange?: () => void): Promise<void> {
     const scope = this.pageScope;
     try {
+      if (hasSharedElementClipboard()) {
+        const liveFp = await captureOsClipboardFingerprint().catch(() => emptyOsFingerprint(true));
+        if (scope !== this.pageScope) return;
+        if (shouldPreferInternalClipboard(liveFp)) {
+          await this.pasteSharedClipboard(onChange);
+          return;
+        }
+      }
+
       let text = '';
-      if (navigator.clipboard) {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
         text = await navigator.clipboard.readText();
       }
       if (scope !== this.pageScope) return;
 
-      if (!text) { this.pasteInternalClipboard(); return; }
+      if (!text) {
+        await this.pasteSharedClipboard(onChange);
+        return;
+      }
 
       try {
         const data = JSON.parse(text);
         if (data?.type === 'panvas/elements') {
-          this.pasteElements(data);
+          this.pasteElements(data, undefined, onChange);
         }
       } catch {
         // Not JSON / not panvas elements
       }
     } catch (e) {
-      if (scope === this.pageScope) this.pasteInternalClipboard();
+      if (scope === this.pageScope) await this.pasteSharedClipboard(onChange);
       console.error('Failed to paste from clipboard', e);
     }
   }

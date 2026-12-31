@@ -40,6 +40,7 @@ export interface SyncWorkerWorkspaceContext {
     audio: string[];
   };
   extraAssetRefs?: WorkerAssetReference[];
+  candidateExtraAssetRefs?: WorkerAssetReference[];
 }
 
 export interface WorkerScannedEntity {
@@ -61,12 +62,14 @@ export interface WorkerLoadedPayload {
   byteLength: number;
 }
 
-const WORKER_IDLE_TIMEOUT_MS = 3 * 60 * 1000;
+const WORKER_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 let worker: UtilityProcess | null = null;
 let idleTimer: ReturnType<typeof setTimeout> | null = null;
+let resolvedWorkerPath: string | null = null;
 let requestCounter = 0;
+let workerCallTail: Promise<unknown> = Promise.resolve();
 const pending = new Map<number, { resolve: (value: any) => void; reject: (err: Error) => void }>();
 
 function resetIdleTimer(): void {
@@ -84,12 +87,14 @@ function ensureWorker(): UtilityProcess {
     resetIdleTimer();
     return worker;
   }
-  const rawPath = path.join(__dirname, 'cloudSyncWorker.mjs');
-  const unpackedPath = rawPath.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
-  const workerPath = unpackedPath !== rawPath && existsSync(unpackedPath) ? unpackedPath : rawPath;
-  const child = utilityProcess.fork(workerPath, [], {
+  if (!resolvedWorkerPath) {
+    const rawPath = path.join(__dirname, 'cloudSyncWorker.mjs');
+    const unpackedPath = rawPath.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
+    resolvedWorkerPath = unpackedPath !== rawPath && existsSync(unpackedPath) ? unpackedPath : rawPath;
+  }
+  const child = utilityProcess.fork(resolvedWorkerPath, [], {
     serviceName: 'panvas-cloud-sync',
-    execArgv: ['--max-old-space-size=256'],
+    execArgv: ['--max-old-space-size=512'],
   });
   worker = child;
 
@@ -122,12 +127,18 @@ function ensureWorker(): UtilityProcess {
 }
 
 function callWorker<T>(action: string, payload: unknown): Promise<T> {
-  const child = ensureWorker();
-  const requestId = ++requestCounter;
-  return new Promise<T>((resolve, reject) => {
-    pending.set(requestId, { resolve, reject });
-    child.postMessage({ requestId, action, payload });
+  // Serialize worker requests in FIFO order so concurrent heavy scans and
+  // envelope decodes never stack inside the worker V8 heap.
+  const run = workerCallTail.catch(() => undefined).then(() => {
+    const child = ensureWorker();
+    const requestId = ++requestCounter;
+    return new Promise<T>((resolve, reject) => {
+      pending.set(requestId, { resolve, reject });
+      child.postMessage({ requestId, action, payload });
+    });
   });
+  workerCallTail = run;
+  return run;
 }
 
 export function scanWorkspaceInWorker(ctx: SyncWorkerWorkspaceContext): Promise<WorkerScannedEntity[]> {
@@ -143,8 +154,12 @@ export function loadCanonicalPayloadFromWorker(
 
 export function decodeAssetEnvelopeInWorker(
   bytes: Uint8Array,
+  expectedHash?: string,
 ): Promise<{ metadata: AssetEnvelopeMetadata; bytes: Uint8Array } | null> {
-  return callWorker<{ metadata: AssetEnvelopeMetadata; bytes: Uint8Array } | null>('decodeAssetEnvelope', { bytes });
+  return callWorker<{ metadata: AssetEnvelopeMetadata; bytes: Uint8Array } | null>('decodeAssetEnvelope', {
+    bytes,
+    ...(expectedHash ? { expectedHash } : {}),
+  });
 }
 
 export function shutdownCloudSyncWorker(): void {

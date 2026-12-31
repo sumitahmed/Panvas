@@ -27,6 +27,25 @@ export interface PanvasDomainAPI {
     writeText: (text: string) => Promise<void>;
     writeImage?: (pngBytes: Uint8Array | ArrayBuffer) => Promise<boolean>;
     readImage?: () => Promise<{ mimeType: string; data: ArrayBuffer } | null>;
+    getFingerprint?: () => Promise<{
+      imageSha256: string | null;
+      imageByteLength: number;
+      textSha256: string | null;
+      htmlSha256: string | null;
+      sequenceNumber: number | null;
+    }>;
+  };
+  diag?: {
+    recordStall: (payload: {
+      durMs: number;
+      surface: string;
+      syncActive?: boolean;
+      syncStage?: string;
+      drawingActive?: boolean;
+      recentPhases?: string[];
+      canvasMB?: number;
+      jsHeapMB?: number;
+    }) => void;
   };
   bootstrap: {
     getSnapshot: () => Promise<PanvasBootstrapSnapshot>;
@@ -172,6 +191,7 @@ export interface PanvasDomainAPI {
       scanWorkspace: (
         workspaceId: string,
         extraAssetRefs?: Array<{ id: string; ownerId: string; kind: 'pdf' | 'image' | 'audio'; fileName?: string; mimeType?: string; createdAt?: number; userId?: string | null }>,
+        candidateExtraAssetRefs?: Array<{ id: string; ownerId: string; kind: 'pdf' | 'image' | 'audio'; fileName?: string; mimeType?: string; createdAt?: number; userId?: string | null }>,
       ) => Promise<Array<{
         entityType: import('@/services/cloudsync/types').SyncEntityKind;
         entityId: string;
@@ -261,6 +281,16 @@ export interface PanvasDomainAPI {
       size: number;
       bytes: Uint8Array;
     }>;
+  };
+  rollbackSnapshot?: {
+    capture: (
+      workspaceId: string,
+      reason: import('@/services/cloudsync/types').CloudSyncRollbackSnapshotReason,
+      deviceMode: import('@/services/cloudsync/types').DeviceSyncMode,
+    ) => Promise<import('@/services/cloudsync/types').CloudSyncRollbackSnapshotSummary | null>;
+    list: () => Promise<import('@/services/cloudsync/types').CloudSyncRollbackSnapshotSummary[]>;
+    delete: (snapshotId: string) => Promise<boolean>;
+    restore: (snapshotId: string) => Promise<{ workspaceIds: string[]; recordCount: number }>;
   };
   windowControls?: {
     setFullScreen: (enabled: boolean) => Promise<boolean>;

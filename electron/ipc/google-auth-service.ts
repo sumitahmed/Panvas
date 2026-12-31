@@ -566,9 +566,17 @@ export class GoogleAuthService {
     }
     await fs.mkdir(path.dirname(filePath), { recursive: true });
     await fs.writeFile(filePath, payload);
+    this.cachedTokens = { ...tokens };
+    this.cachedTokenGeneration = this.tokenGeneration;
   }
 
+  private cachedTokens: StoredTokens | null | undefined = undefined;
+  private cachedTokenGeneration = -1;
+
   private async readStoredTokens(): Promise<StoredTokens | null> {
+    if (this.cachedTokens !== undefined && this.cachedTokenGeneration === this.tokenGeneration) {
+      return this.cachedTokens ? { ...this.cachedTokens } : null;
+    }
     const filePath = await this.resolveTokenFilePath();
     if (!filePath) return null;
     try {
@@ -577,13 +585,20 @@ export class GoogleAuthService {
       const electron = await getElectronModule();
       if (!electron?.safeStorage?.isEncryptionAvailable?.()) return null;
       try { json = electron.safeStorage.decryptString(data); } catch { return null; }
-      return JSON.parse(json);
+      const parsed = JSON.parse(json) as StoredTokens;
+      this.cachedTokens = { ...parsed };
+      this.cachedTokenGeneration = this.tokenGeneration;
+      return parsed;
     } catch {
+      this.cachedTokens = null;
+      this.cachedTokenGeneration = this.tokenGeneration;
       return null;
     }
   }
 
   private async deleteTokens(): Promise<void> {
+    this.cachedTokens = null;
+    this.cachedTokenGeneration = this.tokenGeneration;
     const filePath = await this.resolveTokenFilePath();
     if (!filePath) return;
     try {

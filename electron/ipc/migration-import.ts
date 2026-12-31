@@ -140,7 +140,7 @@ async function writeJsonUnlessNewer(queue: WriteQueue, filePath: string, value: 
   } catch (error: any) {
     if (error?.code !== 'ENOENT') throw error;
   }
-  await queue.enqueue(filePath, JSON.stringify(value, null, 2));
+  await queue.enqueue(filePath, JSON.stringify(value, null, 2), 'background');
 }
 
 async function ensureBinary(
@@ -160,8 +160,8 @@ async function ensureBinary(
     if (!existingBytes.equals(source)) throw new Error(`Migration asset conflict for ${asset.id}; the existing valid destination was preserved.`);
     return;
   }
-  await queue.enqueue(binPath, new Uint8Array(asset.data));
-  await queue.enqueue(metaPath, JSON.stringify(metadata, null, 2));
+  await queue.enqueue(binPath, new Uint8Array(asset.data), 'background');
+  await queue.enqueue(metaPath, JSON.stringify(metadata, null, 2), 'background');
 }
 
 async function validateDestination(bundle: WorkspaceMigrationBundle, destination: MigrationDestination): Promise<void> {
@@ -227,7 +227,7 @@ export async function importDexieWorkspace(bundle: WorkspaceMigrationBundle, des
     fsPromises.mkdir(path.join(workspaceDir, 'PDF'), { recursive: true }), fsPromises.mkdir(destination.pdfStoreDir, { recursive: true }),
     fsPromises.mkdir(destination.imageStoreDir, { recursive: true }), fsPromises.mkdir(destination.audioStoreDir, { recursive: true }),
   ]);
-  await writeQueue.enqueue(path.join(panvasDir, 'system.json'), JSON.stringify({ version: 1, workspaceId: bundle.workspace.id, migration_complete: false }, null, 2));
+  await writeQueue.enqueue(path.join(panvasDir, 'system.json'), JSON.stringify({ version: 1, workspaceId: bundle.workspace.id, migration_complete: false }, null, 2), 'background');
 
   const existing = await readJson(path.join(panvasDir, 'workspace.json'));
   const merged = mergeWorkspace(existing, bundle.workspace);
@@ -240,10 +240,10 @@ export async function importDexieWorkspace(bundle: WorkspaceMigrationBundle, des
     const store = /^audio\//i.test(asset.mimeType) ? destination.audioStoreDir : destination.imageStoreDir;
     await ensureBinary(writeQueue, store, asset, { id: asset.id, fileName: asset.fileName, mimeType: asset.mimeType, createdAt: asset.createdAt, ownerId: asset.canvasFileId });
   }
-  await writeQueue.enqueue(path.join(panvasDir, 'settings.json'), JSON.stringify({ version: 1 }, null, 2));
-  await writeQueue.enqueue(path.join(panvasDir, 'workspace.json'), JSON.stringify(merged, null, 2));
+  await writeQueue.enqueue(path.join(panvasDir, 'settings.json'), JSON.stringify({ version: 1 }, null, 2), 'background');
+  await writeQueue.enqueue(path.join(panvasDir, 'workspace.json'), JSON.stringify(merged, null, 2), 'background');
   await validateDestination(bundle, destination);
-  await writeQueue.enqueue(path.join(panvasDir, 'system.json'), JSON.stringify({ version: 1, workspaceId: bundle.workspace.id, migration_complete: true, completedAt: Date.now() }, null, 2));
+  await writeQueue.enqueue(path.join(panvasDir, 'system.json'), JSON.stringify({ version: 1, workspaceId: bundle.workspace.id, migration_complete: true, completedAt: Date.now() }, null, 2), 'background');
   destination.registerWorkspace(bundle.workspace.id, workspaceDir);
   return true;
 }

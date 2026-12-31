@@ -1,7 +1,7 @@
-import React, { useEffect, useMemo, useSyncExternalStore } from 'react';
+import React, { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { NotebookCover } from '@/types/notebook';
 import { loadPanvasAiExtension } from '@/ai/loader';
-import { renderCoverArtworkDataUrl } from '@/lib/coverCanvasRenderer';
+import { getCachedCoverArtworkUrl, renderCoverArtworkAsync } from '@/lib/coverCanvasRenderer';
 import {
   getCoverRegistryRevision,
   getNotebookCoverIdentity,
@@ -27,7 +27,28 @@ export function NotebookCoverThumbnail({ title, cover, variant = 'shelf' }: {
 
   const resolved = useMemo(() => resolveNotebookCover(cover), [cover, rev]);
   const tpl = resolved.kind === 'template' ? resolved.template : null;
-  const artUrl = useMemo(() => (tpl ? renderCoverArtworkDataUrl(tpl) : null), [tpl, rev]);
+  const tplRev = tpl?.isPro ? rev : 0;
+  const cachedArtUrl = tpl ? getCachedCoverArtworkUrl(tpl) : null;
+  const [asyncArtUrl, setAsyncArtUrl] = useState<string | null>(cachedArtUrl);
+
+  useEffect(() => {
+    if (!tpl) {
+      setAsyncArtUrl(null);
+      return;
+    }
+    const hit = getCachedCoverArtworkUrl(tpl);
+    if (hit) {
+      setAsyncArtUrl(hit);
+      return;
+    }
+    let cancelled = false;
+    void renderCoverArtworkAsync(tpl).then((url) => {
+      if (!cancelled) setAsyncArtUrl(url);
+    });
+    return () => { cancelled = true; };
+  }, [tpl, tplRev]);
+
+  const artUrl = cachedArtUrl ?? asyncArtUrl;
   const spineStyle = useMemo(
     () => getNotebookSpineStyle(cover),
     [cover, rev, cover?.kind === 'image' ? cover.spineColor : undefined],

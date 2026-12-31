@@ -461,6 +461,9 @@ export class InputManager {
         // Pen <-> Select switches can never stay stuck in the previous gesture.
         this.cancelTransientInteraction();
       }
+      if (modeChanged && state.mode !== 'draw') {
+        this.drawingEngine.releaseSpareWetInk?.();
+      }
       if (state.mode === 'select' && previousToolMode !== 'select') this.scheduleSelectionBackingWarm();
       else if (state.mode !== 'select' && previousToolMode === 'select') {
         this.cancelSelectionBackingWarm();

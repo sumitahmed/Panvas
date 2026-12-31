@@ -168,6 +168,24 @@ export function consumePendingOpenedFiles(): string[] {
  * Read bytes for a path previously approved by an OS file-open event.
  * Rejects any unapproved path, directory, unsupported extension, or >250 MiB file.
  */
+async function validateReadableOpenFilePathAsync(filePath: string): Promise<string | null> {
+  const normalized = normalizeCandidateOpenFilePath(filePath);
+  if (!normalized) return null;
+  try {
+    const stat = await fsPromises.stat(normalized);
+    if (!stat.isFile()) return null;
+    if (stat.size < 0 || stat.size > MAX_OPEN_FILE_BYTES) return null;
+    try {
+      const real = await fsPromises.realpath(normalized);
+      return isSupportedOpenExtension(real) ? real : normalized;
+    } catch {
+      return normalized;
+    }
+  } catch {
+    return null;
+  }
+}
+
 export async function readApprovedOpenedFile(rawPath: unknown): Promise<ApprovedOpenedFilePayload> {
   const candidate = normalizeCandidateOpenFilePath(rawPath);
   if (!candidate) {
@@ -179,7 +197,7 @@ export async function readApprovedOpenedFile(rawPath: unknown): Promise<Approved
     throw new Error('File path is not approved for opening.');
   }
 
-  const resolvedPath = validateReadableOpenFilePath(candidate);
+  const resolvedPath = await validateReadableOpenFilePathAsync(candidate);
   if (!resolvedPath) {
     approvedFilePaths.delete(candidate);
     canonicalApprovedKeys.delete(key);
@@ -205,7 +223,7 @@ export async function readApprovedOpenedFile(rawPath: unknown): Promise<Approved
     extension,
     mimeType: MIME_BY_EXTENSION[extension] ?? 'application/octet-stream',
     size: stat.size,
-    bytes: new Uint8Array(data),
+    bytes: new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
   };
 }
 

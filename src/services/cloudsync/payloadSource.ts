@@ -543,33 +543,20 @@ export class LocalSyncPayloadSource implements SyncPayloadSource {
     // drawings, canvases, and binary assets sequentially in an isolated process
     // with zero large binary/JSON buffers crossing IPC into the Renderer heap.
     if (api.cloudsync?.worker?.scanWorkspace) {
-      let extraAssetRefs: Array<{ id: string; ownerId: string; kind: 'pdf' | 'image' | 'audio'; fileName?: string; mimeType?: string; createdAt?: number; userId?: string | null }> | undefined;
-      const workerEntities = await api.cloudsync.worker.scanWorkspace(workspaceId, extraAssetRefs);
-      if (typeof indexedDB !== 'undefined' && workerEntities.length > 0) {
-        const ownerIds = new Set(
-          workerEntities
-            .filter(item => !item.tombstone && (item.entityType === 'notebookPage' || item.entityType === 'canvasFile' || item.entityType === 'pageDrawing'))
-            .map(item => item.entityId),
-        );
-        const existingAssetIds = new Set(workerEntities.filter(item => item.entityType === 'asset').map(item => item.entityId));
+      let candidateExtraAssetRefs: Array<{ id: string; ownerId: string; kind: 'pdf' | 'image' | 'audio'; fileName?: string; mimeType?: string; createdAt?: number; userId?: string | null }> | undefined;
+      if (typeof indexedDB !== 'undefined') {
         const { pdfs, media } = await this.getElectronIdbAssets(slicer);
-        const missingExtras: NonNullable<typeof extraAssetRefs> = [];
-        for (const item of pdfs) {
-          if (ownerIds.has(item.canvasFileId) && !existingAssetIds.has(item.id)) {
-            missingExtras.push({ id: item.id, ownerId: item.canvasFileId, kind: 'pdf', fileName: item.fileName, createdAt: item.createdAt, userId: null });
+        if (pdfs.length > 0 || media.length > 0) {
+          candidateExtraAssetRefs = [];
+          for (const item of pdfs) {
+            candidateExtraAssetRefs.push({ id: item.id, ownerId: item.canvasFileId, kind: 'pdf', fileName: item.fileName, createdAt: item.createdAt, userId: null });
           }
-        }
-        for (const item of media) {
-          if (ownerIds.has(item.canvasFileId) && !existingAssetIds.has(item.id)) {
-            missingExtras.push({ id: item.id, ownerId: item.canvasFileId, kind: /^audio\//i.test(item.mimeType) ? 'audio' : 'image', fileName: item.fileName, mimeType: item.mimeType, createdAt: item.createdAt, userId: null });
+          for (const item of media) {
+            candidateExtraAssetRefs.push({ id: item.id, ownerId: item.canvasFileId, kind: /^audio\//i.test(item.mimeType) ? 'audio' : 'image', fileName: item.fileName, mimeType: item.mimeType, createdAt: item.createdAt, userId: null });
           }
-        }
-        if (missingExtras.length > 0) {
-          const rescanned = await api.cloudsync.worker.scanWorkspace(workspaceId, missingExtras);
-          workerEntities.length = 0;
-          workerEntities.push(...rescanned);
         }
       }
+      const workerEntities = await api.cloudsync.worker.scanWorkspace(workspaceId, undefined, candidateExtraAssetRefs);
       const makeFallbackLoader = (item: typeof workerEntities[number]): (() => Promise<Uint8Array | null>) | undefined => {
         if (item.tombstone || !item.directUploadSpec) return undefined;
         const spec = item.directUploadSpec;
@@ -599,7 +586,10 @@ export class LocalSyncPayloadSource implements SyncPayloadSource {
             return c != null ? encodeSyncValueAsync({ pageId: spec.entityId, workspaceId, notebookId: spec.notebookId, data: c, version: 1 }) : null;
           }
           if (spec.kind === 'pageDrawing' && spec.notebookId) {
-            const d = await api.notebook.loadDrawing(workspaceId, spec.notebookId, spec.entityId);
+            const rawJson = api.notebook.loadDrawingJson
+              ? await api.notebook.loadDrawingJson(workspaceId, spec.notebookId, spec.entityId)
+              : null;
+            const d = rawJson != null ? JSON.parse(rawJson) : await api.notebook.loadDrawing(workspaceId, spec.notebookId, spec.entityId);
             return d != null ? encodeSyncValueAsync({ pageId: spec.entityId, workspaceId, notebookId: spec.notebookId, data: d, version: 1 }) : null;
           }
           if (spec.kind === 'canvasScene') {
@@ -726,14 +716,21 @@ export class LocalSyncPayloadSource implements SyncPayloadSource {
         }
       }
 
-      const loadDrawing = async () => { const d = await api.notebook.loadDrawing(workspaceId, page.notebookId, page.id); return d != null ? encodeDrawingDoc(page.id, page.notebookId, d) : null; };
+      const loadDrawingRaw = async (nbId: string, pId: string) => {
+        if (api.notebook.loadDrawingJson) {
+          const raw = await api.notebook.loadDrawingJson(workspaceId, nbId, pId);
+          return raw != null ? JSON.parse(raw) : null;
+        }
+        return api.notebook.loadDrawing(workspaceId, nbId, pId);
+      };
+      const loadDrawing = async () => { const d = await loadDrawingRaw(page.notebookId, page.id); return d != null ? encodeDrawingDoc(page.id, page.notebookId, d) : null; };
       const dKey = `${workspaceId}:pageDrawing:${page.id}`, dStat = entityStats[`pageDrawing:${page.id}`], dHit = dStat ? this.electronEntityCache.get(dKey) : undefined;
       if (dHit && dHit.mtimeMs === dStat.mtimeMs && dHit.size === dStat.size) {
         entities.push(...hydrate(dHit.entries, () => loadDrawing));
         for (const ref of dHit.assetRefs) rememberAsset(referencedAssets, ref);
       } else {
         if (slicer) await slicer.checkpoint();
-        const drawing = await api.notebook.loadDrawing(workspaceId, page.notebookId, page.id);
+        const drawing = await loadDrawingRaw(page.notebookId, page.id);
         if (slicer) await slicer.checkpoint();
         if (drawing != null) {
           const e = await this.entityAsync('pageDrawing', page.id, workspaceId, page.id, { pageId: page.id, workspaceId, notebookId: page.notebookId, data: drawing, version: 1 }, undefined, false, slicer);
@@ -750,14 +747,21 @@ export class LocalSyncPayloadSource implements SyncPayloadSource {
     result.push(...pagePayloads.flat());
     const drawingRecords = await api.cloudsync?.listPageDrawingRecords?.(workspaceId) ?? [];
     const annotationPayloads = await mapBounded(drawingRecords.filter(record => record.id !== record.ownerPageId), async record => {
-      const loadAnn = async () => { const d = await api.notebook.loadDrawing(workspaceId, record.notebookId, record.id); return d != null ? encodeDrawingDoc(record.id, record.notebookId, d) : null; };
+      const loadAnnRaw = async () => {
+        if (api.notebook.loadDrawingJson) {
+          const raw = await api.notebook.loadDrawingJson(workspaceId, record.notebookId, record.id);
+          return raw != null ? JSON.parse(raw) : null;
+        }
+        return api.notebook.loadDrawing(workspaceId, record.notebookId, record.id);
+      };
+      const loadAnn = async () => { const d = await loadAnnRaw(); return d != null ? encodeDrawingDoc(record.id, record.notebookId, d) : null; };
       const aKey = `${workspaceId}:pageDrawing:${record.id}`, aStat = entityStats[`pageDrawing:${record.id}`], aHit = aStat ? this.electronEntityCache.get(aKey) : undefined;
       if (aHit && aHit.mtimeMs === aStat.mtimeMs && aHit.size === aStat.size) {
         for (const ref of aHit.assetRefs) rememberAsset(referencedAssets, ref);
         return hydrate(aHit.entries, () => loadAnn)[0] ?? null;
       }
       if (slicer) await slicer.checkpoint();
-      const drawing = await api.notebook.loadDrawing(workspaceId, record.notebookId, record.id);
+      const drawing = await loadAnnRaw();
       if (drawing == null) return null;
       const localRefs = new Map<string, AssetReference>();
       rememberDrawingAssets(localRefs, drawing, record.ownerPageId);

@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 
@@ -11,11 +12,20 @@ const ASSET_MAGIC = new TextEncoder().encode('PANVAS-ASSET-1\n');
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
-const MAX_JSON_CACHE = 2000;
-const MAX_ASSET_CACHE = 2000;
+const MAX_JSON_CACHE = 16_000;
+const MAX_ASSET_CACHE = 16_000;
 
 const jsonFileCache = new Map();
 const assetFileCache = new Map();
+
+function getBoundedCache(cache, key) {
+  if (!cache.has(key)) return undefined;
+  const value = cache.get(key);
+  // Promote hit to MRU so caches > 2,000 files never thrash in FIFO order.
+  cache.delete(key);
+  cache.set(key, value);
+  return value;
+}
 
 function setBoundedCache(cache, maxSize, key, value) {
   if (cache.has(key)) cache.delete(key);
@@ -342,6 +352,48 @@ async function resolveAssetFiles(assetReadDirs, kind, id) {
   return null;
 }
 
+async function hashAssetEnvelopeStreaming(assetReadDirs, ref) {
+  const located = await resolveAssetFiles(assetReadDirs, ref.kind, ref.id);
+  if (!located) return null;
+  const metaRaw = await fs.readFile(located.metaPath, 'utf8');
+  const meta = JSON.parse(metaRaw);
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta) || (meta.id !== undefined && meta.id !== ref.id)) {
+    return null;
+  }
+  const mimeType = ref.kind === 'pdf'
+    ? 'application/pdf'
+    : (typeof meta.mimeType === 'string' && meta.mimeType ? meta.mimeType : (ref.mimeType ?? 'application/octet-stream'));
+  const fileName = (typeof meta.fileName === 'string' && meta.fileName) ? meta.fileName : (ref.fileName || ref.id);
+  const createdAt = ref.createdAt ?? (Number.isFinite(meta.createdAt) ? Number(meta.createdAt) : 0);
+  const headerBytes = textEncoder.encode(JSON.stringify({
+    id: ref.id,
+    ownerId: ref.ownerId,
+    fileName,
+    mimeType,
+    assetKind: ref.kind,
+    createdAt,
+    userId: null,
+  }));
+  const lenPrefix = new Uint8Array(4);
+  new DataView(lenPrefix.buffer).setUint32(0, headerBytes.length, false);
+  const hasher = createHash('sha256');
+  hasher.update(ASSET_MAGIC);
+  hasher.update(lenPrefix);
+  hasher.update(headerBytes);
+  let binBytesTotal = 0;
+  await new Promise((resolve, reject) => {
+    const stream = createReadStream(located.binPath, { highWaterMark: 256 * 1024 });
+    stream.on('data', (chunk) => {
+      binBytesTotal += chunk.length;
+      hasher.update(chunk);
+    });
+    stream.on('end', resolve);
+    stream.on('error', reject);
+  });
+  const byteLength = ASSET_MAGIC.length + 4 + headerBytes.length + binBytesTotal;
+  return { hash: hasher.digest('hex'), byteLength, located, fileName, mimeType, createdAt };
+}
+
 async function buildAssetEnvelopeFromDisk(assetReadDirs, ref) {
   const located = await resolveAssetFiles(assetReadDirs, ref.kind, ref.id);
   if (!located) return null;
@@ -370,7 +422,7 @@ async function buildAssetEnvelopeFromDisk(assetReadDirs, ref) {
 }
 
 export async function scanWorkspaceOnDisk(ctx) {
-  const { workspaceId, workspaceDir, isDeletedWorkspace, workspaceSnapshotForDeleted, assetReadDirs, extraAssetRefs } = ctx;
+  const { workspaceId, workspaceDir, isDeletedWorkspace, workspaceSnapshotForDeleted, assetReadDirs, extraAssetRefs, candidateExtraAssetRefs } = ctx;
   if (isDeletedWorkspace) {
     if (!workspaceSnapshotForDeleted) return [];
     return [makeInlineScannedEntity('workspace', workspaceSnapshotForDeleted.id, workspaceId, null, workspaceSnapshotForDeleted, workspaceSnapshotForDeleted.deletedAt)];
@@ -413,7 +465,7 @@ export async function scanWorkspaceOnDisk(ctx) {
     const contentStat = await statOptionalFile(contentPath);
     if (contentStat) {
       const cacheKey = `${workspaceId}:pageContent:${page.id}:${contentPath}`;
-      const hit = jsonFileCache.get(cacheKey);
+      const hit = getBoundedCache(jsonFileCache, cacheKey);
       if (hit && hit.mtimeMs === contentStat.mtimeMs && hit.size === contentStat.size) {
         result.push({ ...hit.entity });
       } else {
@@ -439,7 +491,7 @@ export async function scanWorkspaceOnDisk(ctx) {
     const drawingStat = await statOptionalFile(drawingPath);
     if (drawingStat) {
       const cacheKey = `${workspaceId}:pageDrawing:${page.id}:${drawingPath}`;
-      const hit = jsonFileCache.get(cacheKey);
+      const hit = getBoundedCache(jsonFileCache, cacheKey);
       if (hit && hit.mtimeMs === drawingStat.mtimeMs && hit.size === drawingStat.size) {
         result.push({ ...hit.entity });
         for (const ref of hit.assetRefs) rememberAsset(referencedAssets, ref);
@@ -496,7 +548,7 @@ export async function scanWorkspaceOnDisk(ctx) {
     const annStat = await statOptionalFile(annPath);
     if (!annStat) continue;
     const cacheKey = `${workspaceId}:pageDrawing:${record.id}:${annPath}`;
-    const hit = jsonFileCache.get(cacheKey);
+    const hit = getBoundedCache(jsonFileCache, cacheKey);
     if (hit && hit.mtimeMs === annStat.mtimeMs && hit.size === annStat.size) {
       result.push({ ...hit.entity });
       for (const ref of hit.assetRefs) rememberAsset(referencedAssets, ref);
@@ -529,7 +581,7 @@ export async function scanWorkspaceOnDisk(ctx) {
     const sceneStat = await statOptionalFile(scenePath);
     if (!sceneStat) continue;
     const cacheKey = `${workspaceId}:canvasScene:${canvas.id}:${scenePath}`;
-    const hit = jsonFileCache.get(cacheKey);
+    const hit = getBoundedCache(jsonFileCache, cacheKey);
     if (hit && hit.mtimeMs === sceneStat.mtimeMs && hit.size === sceneStat.size && canvas.id !== SYSTEM_WELCOME_CANVAS_ID) {
       for (const e of hit.entities) result.push({ ...e });
       for (const ref of hit.assetRefs) rememberAsset(referencedAssets, ref);
@@ -559,24 +611,37 @@ export async function scanWorkspaceOnDisk(ctx) {
     result.push(...sceneEntities);
   }
 
+  if (Array.isArray(candidateExtraAssetRefs) && candidateExtraAssetRefs.length > 0) {
+    const ownerIds = new Set();
+    for (const item of result) {
+      if (!item.tombstone && (item.entityType === 'notebookPage' || item.entityType === 'canvasFile' || item.entityType === 'pageDrawing')) {
+        ownerIds.add(item.entityId);
+      }
+    }
+    for (const ref of candidateExtraAssetRefs) {
+      if (ref && ownerIds.has(ref.ownerId) && !referencedAssets.has(ref.id)) {
+        rememberAsset(referencedAssets, ref);
+      }
+    }
+  }
+
   if (Array.isArray(extraAssetRefs)) {
     for (const ref of extraAssetRefs) rememberAsset(referencedAssets, ref);
   }
 
-  // Binary assets — strictly sequential 1 file at a time, releasing buffers immediately
+  // Binary assets — strictly sequential 1 file at a time, streaming SHA-256 without loading whole .bin into RAM
   for (const ref of referencedAssets.values()) {
     const located = await resolveAssetFiles(assetReadDirs, ref.kind, ref.id);
     if (!located) continue;
     const cacheKey = `${workspaceId}:asset:${ref.id}:${ref.ownerId}:${located.binPath}`;
-    const hit = assetFileCache.get(cacheKey);
+    const hit = getBoundedCache(assetFileCache, cacheKey);
     if (hit && hit.mtimeMs === located.mtimeMs && hit.binSize === located.binSize) {
       result.push({ ...hit.entity });
       continue;
     }
-    const built = await buildAssetEnvelopeFromDisk(assetReadDirs, ref);
-    if (!built) continue;
-    const hash = sha256Bytes(built.envelope);
-    const byteLength = built.envelope.byteLength;
+    const streamed = await hashAssetEnvelopeStreaming(assetReadDirs, ref);
+    if (!streamed) continue;
+    const { hash, byteLength } = streamed;
     const entity = {
       entityType: 'asset',
       entityId: ref.id,
@@ -592,9 +657,9 @@ export async function scanWorkspaceOnDisk(ctx) {
         entityId: ref.id,
         assetKind: ref.kind,
         ownerId: ref.ownerId,
-        fileName: built.fileName,
-        mimeType: built.mimeType,
-        createdAt: built.createdAt,
+        fileName: streamed.fileName,
+        mimeType: streamed.mimeType,
+        createdAt: streamed.createdAt,
         hash,
         sizeBytes: byteLength,
       },
@@ -677,7 +742,14 @@ if (process.parentPort) {
       } else if (action === 'loadCanonicalPayload') {
         result = await loadCanonicalPayloadOnDisk(payload.ctx, payload.spec);
       } else if (action === 'decodeAssetEnvelope') {
-        result = decodeAssetEnvelope(payload.bytes instanceof Uint8Array ? payload.bytes : new Uint8Array(payload.bytes));
+        const envelopeBytes = payload.bytes instanceof Uint8Array ? payload.bytes : new Uint8Array(payload.bytes);
+        if (typeof payload.expectedHash === 'string' && payload.expectedHash.length === 64) {
+          const actualHash = sha256Bytes(envelopeBytes);
+          if (actualHash !== payload.expectedHash) {
+            throw new Error('Downloaded asset integrity check failed.');
+          }
+        }
+        result = decodeAssetEnvelope(envelopeBytes);
       } else {
         throw new Error(`Unknown Cloud Sync worker action: ${String(action)}`);
       }

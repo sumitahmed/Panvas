@@ -378,7 +378,7 @@ export function HandwritingConversionBar({
       role="dialog"
       aria-label={title}
       data-testid="handwriting-conversion-bar"
-      className="fixed bottom-9 left-1/2 -translate-x-1/2 z-[60] w-[min(760px,calc(100vw-24px))] max-h-[min(420px,calc(100vh-110px))] flex flex-col rounded-xl border border-panvas-border-default bg-panvas-bg-elevated/95 text-panvas-text-primary shadow-2xl backdrop-blur-md panvas-floating-surface"
+      className="fixed bottom-9 left-1/2 -translate-x-1/2 z-[60] w-[min(760px,calc(100vw-24px))] max-h-[min(420px,calc(100vh-110px))] flex flex-col rounded-xl border border-panvas-border-default bg-panvas-bg-elevated/98 text-panvas-text-primary shadow-2xl panvas-floating-surface"
       onPointerDown={event => event.stopPropagation()}
       onMouseDown={event => event.stopPropagation()}
       onWheel={event => event.stopPropagation()}

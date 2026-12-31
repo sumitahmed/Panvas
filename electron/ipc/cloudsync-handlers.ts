@@ -1,6 +1,7 @@
 import type { WebContents, ipcMain } from 'electron';
-import { createHash } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import { GoogleAuthDiagnosticError, googleAuthService } from './google-auth-service.js';
+import { freezeFlightRecorder } from '../services/freezeFlightRecorder.js';
 import { GoogleDriveSyncProvider, type DriveTransferActivity } from '../../src/services/cloudsync/googleDriveProvider.js';
 import { presentCloudError } from '../../src/services/cloudsync/errors.js';
 import { validateRemoteManifest } from '../../src/services/cloudsync/manifest.js';
@@ -142,7 +143,27 @@ export function registerCloudSyncHandlers(registrar: IpcHandleRegistrar) {
       if (event?.sender && typeof event.sender.send === 'function') {
         activeTransferSender = event.sender;
       }
-      return handler(...args);
+      const startedAt = performance.now();
+      try {
+        const out = handler(...args);
+        if (out && typeof (out as PromiseLike<unknown>).then === 'function') {
+          return (out as Promise<unknown>).then(
+            (res) => {
+              freezeFlightRecorder.recordIpcTiming(channel, performance.now() - startedAt, true);
+              return res;
+            },
+            (err) => {
+              freezeFlightRecorder.recordIpcTiming(channel, performance.now() - startedAt, false);
+              throw err;
+            },
+          );
+        }
+        freezeFlightRecorder.recordIpcTiming(channel, performance.now() - startedAt, true);
+        return out;
+      } catch (err) {
+        freezeFlightRecorder.recordIpcTiming(channel, performance.now() - startedAt, false);
+        throw err;
+      }
     });
   };
 
@@ -306,15 +327,20 @@ export function registerCloudSyncHandlers(registrar: IpcHandleRegistrar) {
     return driveV2Provider.getMetadataBatch(hashes);
   }));
 
-  registerPrivilegedHandler('cloudsync:worker:scanWorkspace', async (workspaceId: unknown, extraAssetRefs?: unknown) => {
+  registerPrivilegedHandler('cloudsync:worker:scanWorkspace', async (workspaceId: unknown, extraAssetRefs?: unknown, candidateExtraAssetRefs?: unknown) => {
     assertWorkspaceId(workspaceId);
     const validatedExtras = validateExtraAssetRefs(extraAssetRefs);
+    const validatedCandidates = validateExtraAssetRefs(candidateExtraAssetRefs);
     const [{ workspaceService }, { scanWorkspaceInWorker }] = await Promise.all([
       import('./WorkspaceService.js'),
       import('./cloudsync-worker-host.js'),
     ]);
     const ctx = await workspaceService.getSyncWorkerWorkspaceContext(workspaceId);
-    return scanWorkspaceInWorker({ ...ctx, ...(validatedExtras ? { extraAssetRefs: validatedExtras } : {}) });
+    return scanWorkspaceInWorker({
+      ...ctx,
+      ...(validatedExtras ? { extraAssetRefs: validatedExtras } : {}),
+      ...(validatedCandidates ? { candidateExtraAssetRefs: validatedCandidates } : {}),
+    });
   });
 
   registerPrivilegedHandler('cloudsync:driveV2:putLocalObjectIfAbsent', (workspaceId: unknown, specValue: unknown, optionsValue?: unknown) => safeDriveCall('v2-object-transfer', async () => {
@@ -344,11 +370,9 @@ export function registerCloudSyncHandlers(registrar: IpcHandleRegistrar) {
       import('./cloudsync-worker-host.js'),
     ]);
     const envelopeBytes = await driveV2Provider.getObject('v2', hash);
-    const actualHash = createHash('sha256').update(envelopeBytes).digest('hex');
-    if (actualHash !== hash) {
-      throw new Error('Downloaded asset integrity check failed.');
-    }
-    const decoded = await decodeAssetEnvelopeInWorker(envelopeBytes);
+    // Perform SHA-256 verification and envelope decoding inside the isolated
+    // utilityProcess worker so multi-MB hashing never stalls the Main thread.
+    const decoded = await decodeAssetEnvelopeInWorker(envelopeBytes, hash);
     if (!decoded || !ENTITY_ID.test(decoded.metadata.id)) {
       throw new Error('Downloaded asset envelope is invalid.');
     }

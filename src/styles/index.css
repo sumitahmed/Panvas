@@ -1545,8 +1545,13 @@
 .panvas-notebook-workspace:has(> .panvas-notebook-chrome .panvas-text-formatting-strip) > .notebook-viewport,
 .panvas-notebook-workspace:has(> .panvas-fullscreen-toolbar-host .panvas-text-formatting-strip) > .notebook-viewport,
 .panvas-notebook-workspace:has(> .panvas-notebook-chrome--two-tier) > .notebook-viewport { grid-column: 1; grid-row: 2; }
-.panvas-notebook-workspace:has(.panvas-text-formatting-strip) > .panvas-properties-panel,
-.panvas-notebook-workspace:has(> .panvas-notebook-chrome--two-tier) > .panvas-properties-panel { grid-column: 2; grid-row: 1 / span 2; }
+/* Below xl (1280px), .panvas-pp-aside is an absolute overlay sheet. Keeping it
+   off grid-column 2 prevents CSS Grid from constraining it to the empty 0px auto
+   track (which collapsed max-width: calc(100% - 1rem) to 0px and hid the panel). */
+@media (min-width: 1280px) {
+  .panvas-notebook-workspace:has(.panvas-text-formatting-strip) > .panvas-properties-panel,
+  .panvas-notebook-workspace:has(> .panvas-notebook-chrome--two-tier) > .panvas-properties-panel { grid-column: 2; grid-row: 1 / span 2; }
+}
 .panvas-notebook-chrome--two-tier { grid-column: 1; grid-row: 1; }
 .panvas-text-formatting-strip > button { width: 34px; height: 36px; min-height: 36px; border-radius: 8px; }
 .panvas-notebook-chrome:has(.panvas-text-formatting-strip) {
@@ -1892,7 +1897,7 @@ html[data-electron-win='true'] .panvas-app-shell[data-electron-fullscreen='true'
   .panvas-notebook-chrome > div:first-child:not(:last-child) { max-width: none; }
 }
 @media (max-width: 599px) {
-  .panvas-overlay[aria-label='Image controls'], .panvas-overlay[aria-label='Line style'] {
+  .panvas-overlay[aria-label='Image controls'], .panvas-overlay[aria-label='Line style'], .panvas-overlay[aria-label='Crop mode'] {
     inset: auto 8px calc(64px + var(--panvas-keyboard-inset, 0px)) !important;
     width: calc(100% - 16px); height: auto; min-height: 48px;
     max-width: calc(100% - 16px); flex-wrap: wrap; justify-content: center;

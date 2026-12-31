@@ -59,6 +59,7 @@ import { drawingSnapshotJson, rememberDrawingSnapshotJson } from '@/services/sto
 import { changeVoiceNote, type VoiceState } from '@/services/audio/voiceNoteCommands';
 import { formatPageIndicator } from './pageIndicator';
 import { doesContentFitHorizontally, lockScrollDelta } from '@/lib/scrollAxisLock';
+import { installWorkspaceWheelFallback } from '@/lib/workspaceWheelFallback';
 import {
   captureFreshPageOwnedDrawing,
   mayApplyPageLoadToEngine,
@@ -84,6 +85,14 @@ import { isEventOrSelectionInsideAi, registerActiveSurface } from '@/ai/activeSu
 import { truncateSurfaceText } from '@/ai/surfaceSnapshot';
 import { compositeContainerCanvasesToJpegAsync } from '@/lib/surfaceSnapshotAsync';
 import { copyNotebookVisualAsPng, matchesLastCopiedPng } from '@/services/notebook/notebookPageSnapshot';
+import {
+  captureClipboardEventFingerprint,
+  captureOsClipboardFingerprint,
+  emptyOsFingerprint,
+  hasSharedElementClipboard,
+  shouldPreferInternalClipboard,
+} from '@/services/clipboard/sharedElementClipboard';
+import { imageAssetCache } from './engine/ImageAssetCache';
 
 function extractTipTapJsonText(node: unknown): string {
   if (!node || typeof node !== 'object') return '';
@@ -851,10 +860,16 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
   // Quick-tap tracking on the document scroller, used to reveal the auto-hidden mobile dock.
   const dockTapRef = useRef<{ pointerId: number; x: number; y: number; time: number } | null>(null);
   const PROPERTIES_DRAWER_AUTOCLOSE_WIDTH = 680;
+  const prevPropertiesAutoCloseWidthRef = useRef(0);
   useEffect(() => {
+    const prevWidth = prevPropertiesAutoCloseWidthRef.current;
+    prevPropertiesAutoCloseWidthRef.current = containerSize.width;
     if (!isPropertiesPanelOpen) return;
     if (isMobileViewport) return;
     if (containerSize.width === 0 || containerSize.width >= PROPERTIES_DRAWER_AUTOCLOSE_WIDTH) return;
+    // Only auto-close when shrinking across the threshold from a wider layout;
+    // keep a drawer open when the user explicitly toggles it on a narrow window.
+    if (prevWidth > 0 && prevWidth < PROPERTIES_DRAWER_AUTOCLOSE_WIDTH) return;
     const { lastPropertiesPanelToggleAt, togglePropertiesPanel } = useUIStore.getState();
     if (Date.now() - lastPropertiesPanelToggleAt < 2500) return;
     togglePropertiesPanel();
@@ -2853,9 +2868,14 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
       (isHorizontalScroll ? container.clientWidth : container.clientHeight) / liveScale,
     );
     container.addEventListener('scroll', onScroll, { passive: true });
+    const removeWheelFallback = installWorkspaceWheelFallback(() => containerRef.current, {
+      isHorizontal: () => isHorizontalScroll,
+      onForwardedScroll: () => markNavigationActivity(),
+    });
     return () => {
       if (flushNavigationScrollRef.current === flushScroll) flushNavigationScrollRef.current = () => {};
       container.removeEventListener('scroll', onScroll);
+      removeWheelFallback();
       if (scrollRafId !== null) {
         cancelAnimationFrame(scrollRafId);
       }
@@ -3435,47 +3455,79 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
 
   const handlePasteFromClipboard = useCallback(async (e?: React.ClipboardEvent | ClipboardEvent) => {
     const isTextEditing = isEditingElement(e?.target);
-    const tryPasteMatchedPng = async (blob: Blob): Promise<boolean> => {
-      if (!notebookEngine.selection.hasInternalClipboard() || !(await matchesLastCopiedPng(blob))) return false;
-      if (!notebookEngine.selection.pasteInternalClipboard()) return false;
+    const nativeEvent = e ? ('nativeEvent' in e ? e.nativeEvent : e) : null;
+    if (nativeEvent && handledPasteEvents.current.has(nativeEvent)) return;
+
+    // Synchronously snapshot DataTransfer payloads BEFORE any await (Chromium
+    // clears event.clipboardData as soon as the event dispatch turn yields).
+    const dt = e && 'clipboardData' in e ? e.clipboardData : null;
+    let snapImageFile: File | null = null;
+    let snapHtml = '';
+    let snapText = '';
+    if (dt) {
+      const items = Array.from(dt.items || []);
+      const imageItem = items.find(item => item.type.startsWith('image/'));
+      if (imageItem) snapImageFile = imageItem.getAsFile();
+      if (!snapImageFile && dt.files && dt.files.length > 0) {
+        snapImageFile = Array.from(dt.files).find(f => f.type.startsWith('image/')) ?? null;
+      }
+      snapHtml = dt.getData('text/html') || '';
+      snapText = dt.getData('text/plain') || '';
+    }
+
+    // If inside a native input / TipTap text editor and no standalone image is
+    // being pasted, let the editor handle text paste natively.
+    if (isTextEditing && !snapImageFile) return;
+
+    if (nativeEvent) handledPasteEvents.current.add(nativeEvent);
+    if (e) e.preventDefault();
+
+    const tryPasteSharedInternal = async (): Promise<boolean> => {
+      const ok = await notebookEngine.selection.pasteSharedClipboard(() => {
+        setTextObjects([...notebookEngine.texts.getTexts()]);
+        setLayerRevision(v => v + 1);
+        notebookEngine.input.notifyChange();
+      });
+      if (!ok) return false;
       setTextObjects([...notebookEngine.texts.getTexts()]);
+      setLayerRevision(v => v + 1);
       notebookEngine.input.notifyChange();
       return true;
     };
+    const tryPasteMatchedPng = async (blob: Blob): Promise<boolean> => {
+      if (!notebookEngine.selection.hasInternalClipboard() || !(await matchesLastCopiedPng(blob))) return false;
+      return tryPasteSharedInternal();
+    };
 
-    // 0. A genuine image payload always becomes a standalone canvas image —
+    const pastePageId = focusedPageIdRef.current;
+    const stillOnPage = () => focusedPageIdRef.current === pastePageId;
+
+    // 0. If not editing text and internal shared clipboard still matches live
+    // OS clipboard fingerprint, paste editable Panvas elements (covers PDF->Notebook
+    // and Notebook->Notebook even when OS clipboard holds stale text/images or
+    // Electron re-encoded PNG bytes).
+    if (!isTextEditing && hasSharedElementClipboard()) {
+      const liveFp = dt
+        ? await captureClipboardEventFingerprint(dt)
+        : await captureOsClipboardFingerprint().catch(() => emptyOsFingerprint(true));
+      if (!stillOnPage()) return;
+      if (shouldPreferInternalClipboard(liveFp)) {
+        if (await tryPasteSharedInternal()) return;
+      }
+    }
+
+    // 1. A genuine image payload always becomes a standalone canvas image —
     // even when a text editor is focused. Deferring to native paste here made
     // editors consume image clipboards as base64 text (data URLs landing in
     // code blocks instead of an image object on the canvas).
-    if (e && 'clipboardData' in e && e.clipboardData) {
-      let imageFile: File | null = null;
-      const items = Array.from(e.clipboardData.items || []);
-      const imageItem = items.find(item => item.type.startsWith('image/'));
-      if (imageItem) imageFile = imageItem.getAsFile();
-      if (!imageFile && e.clipboardData.files && e.clipboardData.files.length > 0) {
-        imageFile = Array.from(e.clipboardData.files).find(f => f.type.startsWith('image/')) ?? null;
-      }
-      if (imageFile) {
-        const nativeEvent = 'nativeEvent' in e ? e.nativeEvent : e;
-        if (handledPasteEvents.current.has(nativeEvent)) return;
-        handledPasteEvents.current.add(nativeEvent);
-        e.preventDefault();
-        if (!isTextEditing && (await tryPasteMatchedPng(imageFile))) return;
-        await importImage(imageFile);
-        return;
-      }
+    if (snapImageFile) {
+      if (!isTextEditing && (await tryPasteMatchedPng(snapImageFile))) return;
+      await importImage(snapImageFile);
+      return;
     }
 
-    // 1. If inside a native input / TipTap text editor, let it paste natively
+    // 2. If inside a native input / TipTap text editor, nothing left to do.
     if (isTextEditing) return;
-
-    if (e) {
-      const nativeEvent = 'nativeEvent' in e ? e.nativeEvent : e;
-      if (handledPasteEvents.current.has(nativeEvent)) return;
-      handledPasteEvents.current.add(nativeEvent);
-    }
-    const pastePageId = focusedPageIdRef.current;
-    const stillOnPage = () => focusedPageIdRef.current === pastePageId;
 
     const pasteTextOrHtml = (htmlData: string, textData: string, original?: DataTransfer): boolean => {
       if (textData.trim().startsWith('{"type":"panvas/elements"')) {
@@ -3501,24 +3553,31 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
       return false;
     };
 
-    // 2. Check ClipboardEvent items if provided (e.g. from onPaste or window paste event)
-    if (e && 'clipboardData' in e && e.clipboardData) {
-      if (pasteTextOrHtml(e.clipboardData.getData('text/html'), e.clipboardData.getData('text/plain'), e.clipboardData)) {
-        e.preventDefault();
+    // 3. Check snapshotted ClipboardEvent items if provided (from onPaste or window paste event)
+    if (dt) {
+      if (pasteTextOrHtml(snapHtml, snapText, dt)) {
         return;
       }
-      if (notebookEngine.selection.pasteInternalClipboard()) {
-        e.preventDefault();
-        setTextObjects([...notebookEngine.texts.getTexts()]);
-        setLayerRevision(v => v + 1);
-        notebookEngine.input.notifyChange();
-      }
+      await tryPasteSharedInternal();
       return;
     }
 
-    // 3. Programmatic clipboard read (e.g. from context menu click)
+    // 4. Programmatic clipboard read (e.g. from context menu click)
     try {
-      if (navigator.clipboard?.read) {
+      const electronReadImage = window.panvas?.clipboard?.readImage;
+      if (typeof electronReadImage === 'function') {
+        const nativeImg = await electronReadImage();
+        if (!stillOnPage()) return;
+        if (nativeImg?.data?.byteLength) {
+          const blob = new Blob([nativeImg.data], { type: nativeImg.mimeType || 'image/png' });
+          if (await tryPasteMatchedPng(blob)) return;
+          await importImage(new File([blob], `pasted_image_${Date.now()}.png`, { type: nativeImg.mimeType || 'image/png' }));
+          return;
+        }
+        const nativeText = await window.panvas?.clipboard?.readText?.();
+        if (!stillOnPage()) return;
+        if (nativeText && nativeText.trim() && pasteTextOrHtml('', nativeText)) return;
+      } else if (navigator.clipboard?.read) {
         try {
           const clipboardItems = await navigator.clipboard.read();
           if (!stillOnPage()) return;
@@ -3542,11 +3601,7 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
       const text = navigator.clipboard?.readText ? await navigator.clipboard.readText().catch(() => '') : '';
       if (!stillOnPage()) return;
       if (text.trim() && pasteTextOrHtml('', text)) return;
-      if (notebookEngine.selection.pasteInternalClipboard()) {
-        setTextObjects([...notebookEngine.texts.getTexts()]);
-        setLayerRevision(v => v + 1);
-        notebookEngine.input.notifyChange();
-      }
+      await tryPasteSharedInternal();
     } catch (err) {
       console.error('Failed to paste from clipboard:', err);
     }
@@ -3765,11 +3820,32 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
 
   useEffect(() => {
     notebookEngine.selection.setPngCopyHandler(mode => copySnapshotForMode(mode));
+    notebookEngine.selection.setClipboardContextProvider(() => {
+      const targetPageId = focusedPageIdRef.current || activePageId || null;
+      const dims = resolvePageDimensions(notebookEngine.getProperties());
+      return {
+        sourceKind: 'notebook',
+        sourcePageId: targetPageId,
+        sheetBounds: { left: 0, top: 0, width: dims.width, height: dims.height },
+        userId: useAuthStore.getState().user?.id ?? null,
+        workspaceId: notebook?.workspaceId,
+        imageStorage: {
+          getImage: (fileId) => canvasRepository.getImage(fileId),
+          storeImage: (uid, owner, name, mime, buf, wsId) => canvasRepository.storeImage(uid, owner, name, mime, buf, wsId),
+          primeImage: (fileId) => { void imageAssetCache.ensureOriginalLoaded(fileId).catch(() => null); },
+        },
+        onClipboardError: (msg) => useUIStore.getState().showToast(msg, 'error'),
+      };
+    });
     const unsub = notebookEngine.selection.subscribe(() => {
       if (!notebookEngine.selection.getSelectedElements().length) selectAllPendingRef.current = false;
     });
-    return () => { notebookEngine.selection.setPngCopyHandler(undefined); unsub(); };
-  }, [copySnapshotForMode, notebookEngine]);
+    return () => {
+      notebookEngine.selection.setPngCopyHandler(undefined);
+      notebookEngine.selection.setClipboardContextProvider(undefined);
+      unsub();
+    };
+  }, [activePageId, copySnapshotForMode, notebook?.workspaceId, notebookEngine]);
 
   const getFocusedFloatingTextId = useCallback((): string | null => {
     const active = document.activeElement as HTMLElement | null;
@@ -4020,7 +4096,11 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
 
         if (e.key.toLowerCase() === 'v') {
           if (!isTextEditing) {
-            // Allow native paste event to fire so onWindowPaste receives the full ClipboardEvent with image File items
+            if (typeof window !== 'undefined' && Boolean(window.panvas?.clipboard)) {
+              e.preventDefault();
+              void executeCommand('paste');
+            }
+            // On Web, allow native paste event to fire so onWindowPaste receives ClipboardEvent without permission prompts.
           }
           return;
         }
@@ -4458,7 +4538,7 @@ export function NotebookRenderer({ spreadMode = false, onEngineReady }: { spread
       {!useCompactDocumentChrome && workspaceViewMode !== 'present' && notebookModeLevel !== 2 && (
         useTwoTierHeader ? (
           <div
-            className={`panvas-notebook-chrome panvas-notebook-chrome--two-tier panvas-layer-toolbar relative shrink-0 flex flex-col gap-2 px-4 pt-3 pb-2 pointer-events-none border-b border-panvas-border-subtle bg-panvas-bg-primary ${isPropertiesPanelOpen ? 'pr-72 xl:pr-4 max-[599px]:right-0' : ''}`}
+            className="panvas-notebook-chrome panvas-notebook-chrome--two-tier panvas-layer-toolbar relative shrink-0 flex flex-col gap-2 px-4 pt-3 pb-2 pointer-events-none border-b border-panvas-border-subtle bg-panvas-bg-primary"
           >
             <div className="flex items-center justify-between gap-3 min-w-0">
               <div className="pointer-events-auto flex flex-shrink items-center gap-1 min-w-0 overflow-hidden max-w-[65%]">

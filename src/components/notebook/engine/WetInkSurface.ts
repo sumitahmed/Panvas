@@ -117,6 +117,9 @@ export class WetInkSurface {
       this.canvas.style.mixBlendMode = '';
       this.lastBlendMode = '';
     }
+    if (this.canvas.style.willChange !== '') {
+      this.canvas.style.willChange = '';
+    }
     this.fullClearOnPause = false;
     this.hasEphemeralPrediction = false;
     this.predictedPointsScratch.length = 0;
@@ -167,6 +170,9 @@ export class WetInkSurface {
     if (this.lastBlendMode !== '') {
       this.canvas.style.mixBlendMode = '';
       this.lastBlendMode = '';
+    }
+    if (this.canvas.style.willChange !== '') {
+      this.canvas.style.willChange = '';
     }
     this.previewBounds = bounds ?? null;
     this.fullClearOnPause = !bounds;
@@ -277,6 +283,7 @@ export class WetInkSurface {
     if (s.top !== top) s.top = top;
     if (s.width !== width) s.width = width;
     if (s.height !== height) s.height = height;
+    if (s.willChange !== 'transform') s.willChange = 'transform';
     if (!this.canvas.isConnected) this.target.canvas.insertAdjacentElement('afterend', this.canvas);
   }
   matches(target: CanvasRenderingContext2D): boolean {
@@ -402,6 +409,9 @@ export class WetInkSurface {
     if (this.lastBlendMode !== '') {
       this.canvas.style.mixBlendMode = '';
       this.lastBlendMode = '';
+    }
+    if (this.canvas.style.willChange !== '') {
+      this.canvas.style.willChange = '';
     }
     return { primitives, dirtyPixels: Math.max(0, width) * Math.max(0, height), rebuilt };
   }

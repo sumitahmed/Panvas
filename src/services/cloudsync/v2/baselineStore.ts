@@ -70,6 +70,8 @@ function parse<T>(value: string | null): T | null {
 export class LocalStorageSyncV2BaselineStore implements SyncV2BaselineStore {
   private readonly storage: Pick<Storage, 'getItem' | 'setItem'>;
   private readonly durable: AsyncStringStorage | null;
+  private readonly rawCache = new Map<string, string>();
+  private readonly workspaceCache = new Map<string, SyncV2BaselineRecord[]>();
 
   constructor(
     storage: Pick<Storage, 'getItem' | 'setItem'> = localStorage,
@@ -80,21 +82,34 @@ export class LocalStorageSyncV2BaselineStore implements SyncV2BaselineStore {
   }
 
   private async read(key: string): Promise<string | null> {
+    if (this.rawCache.has(key)) {
+      return this.rawCache.get(key) ?? null;
+    }
     if (this.durable) {
       try {
         const value = await this.durable.getItem(key);
-        if (value !== null) return value;
+        if (value !== null) {
+          this.rawCache.set(key, value);
+          return value;
+        }
       } catch { /* Fall back to legacy localStorage when IndexedDB is unavailable. */ }
     }
-    return this.storage.getItem(key);
+    const fallback = this.storage.getItem(key);
+    if (fallback !== null) this.rawCache.set(key, fallback);
+    return fallback;
   }
 
   private async write(key: string, value: string): Promise<void> {
+    if (this.rawCache.get(key) === value) return;
     if (this.durable) {
-      try { await this.durable.setItem(key, value); return; }
-      catch { /* A real failure is still surfaced if the fallback also fails. */ }
+      try {
+        await this.durable.setItem(key, value);
+        this.rawCache.set(key, value);
+        return;
+      } catch { /* A real failure is still surfaced if the fallback also fails. */ }
     }
     this.storage.setItem(key, value);
+    this.rawCache.set(key, value);
   }
 
   async loadProfile(): Promise<SyncV2ProfileState | null> {
@@ -105,12 +120,18 @@ export class LocalStorageSyncV2BaselineStore implements SyncV2BaselineStore {
   async saveProfile(profile: SyncV2ProfileState): Promise<void> { await this.write(PROFILE_KEY, JSON.stringify(profile)); }
 
   async loadWorkspace(workspaceId: string): Promise<SyncV2BaselineRecord[]> {
+    const cached = this.workspaceCache.get(workspaceId);
+    if (cached) return cached.map(record => ({ ...record }));
     const value = parse<SyncV2BaselineRecord[]>(await this.read(`${BASELINE_PREFIX}${workspaceId}`));
-    return Array.isArray(value) ? value : [];
+    const normalized = Array.isArray(value) ? value : [];
+    this.workspaceCache.set(workspaceId, normalized);
+    return normalized.map(record => ({ ...record }));
   }
 
   async saveWorkspace(workspaceId: string, records: SyncV2BaselineRecord[]): Promise<void> {
-    await this.write(`${BASELINE_PREFIX}${workspaceId}`, JSON.stringify(records));
+    const snapshot = records.map(record => ({ ...record }));
+    await this.write(`${BASELINE_PREFIX}${workspaceId}`, JSON.stringify(snapshot));
+    this.workspaceCache.set(workspaceId, snapshot);
   }
 
   async loadCleanWorkspaceRevisions(accountIdentifier: string): Promise<Record<string, number>> {
@@ -130,6 +151,8 @@ export class LocalStorageSyncV2BaselineStore implements SyncV2BaselineStore {
   }
 
   async clear(): Promise<void> {
+    this.rawCache.clear();
+    this.workspaceCache.clear();
     if (this.durable?.clear) {
       try { await this.durable.clear(); }
       catch { /* Fall back to the localStorage copy below. */ }

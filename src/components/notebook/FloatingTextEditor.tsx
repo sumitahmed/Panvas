@@ -743,7 +743,7 @@ const FloatingTextEditorComponent: React.FC<FloatingTextEditorProps> = ({
         (isSelected || isInteractive) && (!stickyNote || selectedElements.length === 1)
           ? stickyNote
             ? 'ring-1 ring-panvas-accent-blue/70 rounded-md'
-            : `border border-panvas-accent-blue/65 rounded-md ${isInteractive && !hasExplicitBg ? 'bg-panvas-bg-elevated/88 backdrop-blur-[2px] shadow-xs' : ''}`
+            : `border border-panvas-accent-blue/65 rounded-md ${isInteractive && !hasExplicitBg ? 'bg-panvas-bg-elevated/96 shadow-xs' : ''}`
           : (!isHandTool && engine.texts.isEditable(object) && (toolMode === 'select' || toolMode === 'text'))
             ? 'hover:ring-1 hover:ring-panvas-accent-blue/35 hover:rounded-md'
             : ''

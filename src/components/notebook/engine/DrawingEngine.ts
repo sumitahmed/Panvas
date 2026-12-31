@@ -24,7 +24,7 @@ import {
  */
 const MAX_PREVIEW_STROKES_PER_SLICE = 160;
 const MAX_PREVIEW_SLICE_BUDGET_MS = 6;
-import { MAX_ACTIVE_CANVAS_PIXELS, ViewportManager } from './ViewportManager.ts';
+import { MAX_ACTIVE_CANVAS_PIXELS, resolveDeviceCanvasPixelBudget, ViewportManager } from './ViewportManager.ts';
 import { ShapeManager } from './ShapeManager.ts';
 import type { ImageManager } from './ImageManager.ts';
 import { SelectionEngine } from './SelectionEngine.ts';
@@ -821,7 +821,7 @@ export class DrawingEngine {
     layerCount?: number,
   ): void {
     const count = Math.max(1, layerCount ?? this.layerManager.getLayers().length);
-    const maxPixels = Math.floor(MAX_ACTIVE_CANVAS_PIXELS / count);
+    const maxPixels = Math.floor(resolveDeviceCanvasPixelBudget(MAX_ACTIVE_CANVAS_PIXELS) / count);
     if (this.layerCanvases.has(id) && this.viewport.isCanvasBackingUnchanged(canvas, width, height, scale, maxPixels)) {
       return;
     }
@@ -990,11 +990,12 @@ export class DrawingEngine {
   resize(cssWidth: number, cssHeight: number): void {
     if (!this.canvas) return;
     const origin = this.viewport.getRenderWindowOrigin();
-    const layerCount = Math.max(1, this.layerManager.getLayers().length);
-    const layerBudget = Math.floor(MAX_ACTIVE_CANVAS_PIXELS / layerCount);
+    const deviceBudget = resolveDeviceCanvasPixelBudget(MAX_ACTIVE_CANVAS_PIXELS);
+    const layerCount = Math.max(1, this.layerCanvases.size || this.layerManager.getLayers().length);
+    const layerBudget = Math.floor(deviceBudget / layerCount);
     const baseUnchanged = this.useLayerPresentationOnly
       ? (this.canvasCssWidth === cssWidth && this.canvasCssHeight === cssHeight && this.canvas.width === 1 && this.canvas.height === 1)
-      : this.viewport.isCanvasBackingUnchanged(this.canvas, cssWidth, cssHeight, this._scaleMultiplier, MAX_ACTIVE_CANVAS_PIXELS);
+      : this.viewport.isCanvasBackingUnchanged(this.canvas, cssWidth, cssHeight, this._scaleMultiplier, deviceBudget);
     let anyLayerChanged = this.pendingLayerRedraw;
     for (const layerCtx of this.layerCanvases.values()) {
       if (!this.viewport.isCanvasBackingUnchanged(layerCtx.canvas, cssWidth, cssHeight, this._scaleMultiplier, layerBudget)) {
@@ -1841,8 +1842,11 @@ export class DrawingEngine {
   getInsertionPoint(width = 220, height = 180): { x: number; y: number } {
     if (!this.canvas) return { x: 40, y: 40 };
     const rect = this.canvas.getBoundingClientRect();
-    const x = (Math.max(0, rect.left) + Math.min(window.innerWidth, rect.right)) / 2 - rect.left;
-    const y = (Math.max(0, rect.top) + Math.min(window.innerHeight, rect.bottom)) / 2 - rect.top;
+    if (!(rect.width > 0 && rect.height > 0)) return { x: 40, y: 40 };
+    const vw = typeof window !== 'undefined' ? window.innerWidth : rect.right;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : rect.bottom;
+    const x = (Math.max(0, rect.left) + Math.min(vw, rect.right)) / 2 - rect.left;
+    const y = (Math.max(0, rect.top) + Math.min(vh, rect.bottom)) / 2 - rect.top;
     const point = this.viewport.canvasToPage(x * this.canvasCssWidth / rect.width, y * this.canvasCssHeight / rect.height);
     return { x: Math.max(20, point.x - width / 2), y: Math.max(20, point.y - height / 2) };
   }
@@ -2210,7 +2214,7 @@ export class DrawingEngine {
       canvas.height = anchor.height;
       canvas.setAttribute('aria-hidden', 'true');
       canvas.dataset.panvasLaserOverlay = '';
-      const anchorZ = Number.parseInt(getComputedStyle(anchor).zIndex, 10);
+      const anchorZ = Number.parseInt(anchor.style.zIndex || '100', 10);
       Object.assign(canvas.style, { position: 'absolute', left: anchor.style.left || '0px',
         top: anchor.style.top || '0px', width: anchor.style.width || '100%',
         height: anchor.style.height || '100%', pointerEvents: 'none',
@@ -2742,7 +2746,7 @@ export class DrawingEngine {
     }
   }
 
-  private releaseSpareWetInk(): void {
+  releaseSpareWetInk(): void {
     if (this.spareWetInkTimer !== null) clearTimeout(this.spareWetInkTimer);
     this.spareWetInkTimer = null;
     this.spareWetInk?.dispose();
@@ -2762,13 +2766,14 @@ export class DrawingEngine {
       if (this.wetInk.target.canvas.isConnected) {
         this.wetInk.pause();
         this.spareWetInk = this.wetInk;
-        this.spareWetInkTimer = setTimeout(() => this.releaseSpareWetInk(), 30_000);
+        this.spareWetInkTimer = setTimeout(() => this.releaseSpareWetInk(), 5_000);
       } else this.wetInk.dispose();
     }
     this.wetInk = null;
     this.liveTrace = null;
     this.isLiveDrawing = false;
     this.lastLegacyDirtyRect = null;
+    this.releasePencilSurface();
     if (this.liveSnapshotCanvas) {
       this.liveSnapshotCanvas.width = 0;
       this.liveSnapshotCanvas.height = 0;

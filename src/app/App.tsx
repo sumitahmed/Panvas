@@ -39,6 +39,7 @@ import { scheduleDeferredLocalModelPreparation } from '@/services/recognition/mo
 import { ViewportErrorBoundary } from '@/components/ui/ErrorBoundary';
 import { PdfImportHost } from '@/components/pdf/PdfImportHost';
 import { useProExtensionRegistry } from '@/lib/proExtensionRegistry';
+import { installFreezeObserver, setFreezeObserverSyncProvider } from '@/services/diagnostics/freezeObserver';
 
 function AppRouteMemory() {
   const [location] = useLocation();
@@ -175,6 +176,27 @@ export function App() {
     init();
 
   }, [loadWorkspaces, loadRecentFiles, loadTrash, initAuth]);
+
+  useEffect(() => {
+    if (!isReady) return;
+    setFreezeObserverSyncProvider(() => {
+      const state = useCloudSyncStore.getState();
+      const progressStage = state.progress?.stage;
+      const stage = progressStage
+        ? (progressStage.includes('scan') ? 'scanning'
+          : progressStage.includes('upload') ? 'uploading'
+            : progressStage.includes('download') ? 'downloading'
+              : progressStage.includes('apply') || progressStage.includes('commit') ? 'committing'
+                : 'preparing')
+        : (state.isSyncing ? 'preparing' : 'idle');
+      return { active: state.isSyncing, stage };
+    });
+    const dispose = installFreezeObserver();
+    return () => {
+      dispose();
+      setFreezeObserverSyncProvider(null);
+    };
+  }, [isReady]);
 
   useEffect(() => {
     if ((!CLOUD_SYNC_ENABLED && !CLOUD_SYNC_V2_ENABLED) || !isReady) return;

@@ -463,10 +463,10 @@ export function FocusTimerControl({ popoverPlacement = 'bottom-end' }: FocusTime
             } ${isRunning ? 'animate-pulse-subtle motion-reduce:animate-none' : 'opacity-65'}`}
             aria-hidden="true"
           />
-          <span className={`font-sans text-[11px] font-semibold ${isFocus ? 'text-panvas-accent-blue' : 'text-panvas-accent-emerald'}`}>
+          <span className={`max-[899px]:hidden font-sans text-[11px] font-semibold ${isFocus ? 'text-panvas-accent-blue' : 'text-panvas-accent-emerald'}`}>
             {phaseLabel}
           </span>
-          <span aria-hidden="true" className="text-panvas-text-tertiary">·</span>
+          <span aria-hidden="true" className="max-[899px]:hidden text-panvas-text-tertiary">·</span>
           <span className="font-mono">{clockLabel}</span>
         </button>
       )}

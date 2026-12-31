@@ -703,28 +703,41 @@ export class GoogleDriveSyncProvider implements CloudSyncProvider {
     await this.ensureAppRoot();
     const unique = [...new Set(hashes)];
     const found = new Map<string, DriveFile>();
+    const chunks: string[][] = [];
     for (let start = 0; start < unique.length; start += METADATA_BATCH_SIZE) {
-      const names = unique.slice(start, start + METADATA_BATCH_SIZE);
-      const accepted = new Set(names);
-      const query = `trashed = false and '${escapeQuery(this.objectsFolderId!)}' in parents and (${names.map(hash => `name = '${hash}'`).join(' or ')})`;
-      let pageToken: string | undefined;
-      do {
-        this.emitActivity({ op: 'metadata-batch', detail: `metadata-batch (${Math.min(unique.length, start + names.length)}/${unique.length})` });
-        const token = await this.getValidToken();
-        const params = new URLSearchParams({ q: query, spaces: this.storageSpace, pageSize: '1000', fields: 'nextPageToken,incompleteSearch,files(id,name,size,md5Checksum,version)' });
-        if (pageToken) params.set('pageToken', pageToken);
-        const response = await this.request('Manifest object metadata', `${this.apiBaseUrl}/files?${params}`, { headers: this.gzipHeaders(token) });
-        if (!response.ok) await this.handleHttpError(response, 'Manifest object metadata');
-        const page = await response.json() as { files?: DriveFile[]; nextPageToken?: string; incompleteSearch?: boolean };
-        if (page.incompleteSearch) throw new CloudOperationError('sync', { stage: 'manifest-validation', reason: 'object-search-incomplete', retryable: true });
-        for (const file of page.files ?? []) {
-          if (!accepted.has(file.name) || !Number.isSafeInteger(Number(file.size)) || Number(file.size) <= 0) continue;
-          const previous = found.get(file.name);
-          if (!previous || file.id < previous.id) found.set(file.name, file);
-        }
-        pageToken = page.nextPageToken;
-      } while (pageToken);
+      chunks.push(unique.slice(start, start + METADATA_BATCH_SIZE));
     }
+    const METADATA_BATCH_CONCURRENCY = 4;
+    let nextChunkIdx = 0;
+    let completedCount = 0;
+    const worker = async () => {
+      while (nextChunkIdx < chunks.length) {
+        const chunkIdx = nextChunkIdx++;
+        const names = chunks[chunkIdx];
+        const accepted = new Set(names);
+        const query = `trashed = false and '${escapeQuery(this.objectsFolderId!)}' in parents and (${names.map(hash => `name = '${hash}'`).join(' or ')})`;
+        let pageToken: string | undefined;
+        do {
+          this.emitActivity({ op: 'metadata-batch', detail: `metadata-batch (${Math.min(unique.length, completedCount + names.length)}/${unique.length})` });
+          const token = await this.getValidToken();
+          const params = new URLSearchParams({ q: query, spaces: this.storageSpace, pageSize: '1000', fields: 'nextPageToken,incompleteSearch,files(id,name,size,md5Checksum,version)' });
+          if (pageToken) params.set('pageToken', pageToken);
+          const response = await this.request('Manifest object metadata', `${this.apiBaseUrl}/files?${params}`, { headers: this.gzipHeaders(token) });
+          if (!response.ok) await this.handleHttpError(response, 'Manifest object metadata');
+          const page = await response.json() as { files?: DriveFile[]; nextPageToken?: string; incompleteSearch?: boolean };
+          if (page.incompleteSearch) throw new CloudOperationError('sync', { stage: 'manifest-validation', reason: 'object-search-incomplete', retryable: true });
+          for (const file of page.files ?? []) {
+            if (!accepted.has(file.name) || !Number.isSafeInteger(Number(file.size)) || Number(file.size) <= 0) continue;
+            const previous = found.get(file.name);
+            if (!previous || file.id < previous.id) found.set(file.name, file);
+          }
+          pageToken = page.nextPageToken;
+        } while (pageToken);
+        completedCount += names.length;
+      }
+    };
+    const workerCount = Math.min(METADATA_BATCH_CONCURRENCY, chunks.length);
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
     // Evict any queried hash that Drive did not return so a deleted remote
     // object can never survive in objectFiles across cycles.
     for (const hash of unique) {
