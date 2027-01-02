@@ -324,6 +324,9 @@ export default defineConfig(({ command, mode }) => {
       ignored: ['**/src/Background Images/**'],
     },
   },
+  preview: {
+    port: 3000,
+  },
   build: {
     target: 'esnext',
     sourcemap: false,

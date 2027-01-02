@@ -118,12 +118,12 @@ export async function getAllWorkspaces(userId: string | null): Promise<Workspace
 
 export async function getWorkspaceById(userId: string | null, id: string): Promise<Workspace | undefined> {
   const ws = await db.workspaces.get(id);
-  return ws?.userId === userId && !ws.deletedAt ? ws : undefined;
+  return ws && (ws.userId ?? null) === (userId ?? null) && !ws.deletedAt ? ws : undefined;
 }
 
 export async function getAnyWorkspaceById(userId: string | null, id: string): Promise<Workspace | undefined> {
   const ws = await db.workspaces.get(id);
-  return ws?.userId === userId ? ws : undefined;
+  return ws && (ws.userId ?? null) === (userId ?? null) ? ws : undefined;
 }
 
 export async function restoreWorkspace(id: string): Promise<void> {
@@ -176,7 +176,8 @@ export async function restoreWorkspace(id: string): Promise<void> {
 export async function createFolder(userId: string | null, workspaceId: string, parentId: string | null, name: string): Promise<Folder> {
   const now = Date.now();
   const siblings = await db.folders
-    .where({ workspaceId, parentId: parentId ?? '' })
+    .where('workspaceId').equals(workspaceId)
+    .filter(f => (f.parentId ?? null) === parentId && !f.deletedAt)
     .count();
 
   const folder: Folder = {
@@ -334,19 +335,19 @@ export async function toggleFolderExpanded(id: string): Promise<void> {
 export async function getFoldersByWorkspace(userId: string | null, workspaceId: string): Promise<Folder[]> {
   return db.folders
     .where('workspaceId').equals(workspaceId)
-    .filter(f => f.userId === userId && (f.deletedAt === null || f.deletedAt === undefined))
+    .filter(f => (f.userId ?? null) === (userId ?? null) && (f.deletedAt === null || f.deletedAt === undefined))
     .sortBy('order');
 }
 
 export async function getAllFolders(userId: string | null): Promise<Folder[]> {
   return db.folders
-    .filter(f => f.userId === userId && (f.deletedAt === null || f.deletedAt === undefined))
+    .filter(f => (f.userId ?? null) === (userId ?? null) && (f.deletedAt === null || f.deletedAt === undefined))
     .sortBy('order');
 }
 
 export async function getAnyFolderById(userId: string | null, id: string): Promise<Folder | undefined> {
   const f = await db.folders.get(id);
-  return f?.userId === userId ? f : undefined;
+  return f && (f.userId ?? null) === (userId ?? null) ? f : undefined;
 }
 
 export async function restoreFolder(id: string): Promise<void> {

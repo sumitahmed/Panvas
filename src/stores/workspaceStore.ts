@@ -9,7 +9,7 @@ import type { Notebook, NotebookPage, NotebookSection, NotebookCover, PageProper
 import { workspaceRepository } from '@/repositories/WorkspaceRepository';
 import { folderRepository } from '@/repositories/FolderRepository';
 import { canvasRepository } from '@/repositories/CanvasRepository';
-import { notebookRepository } from '@/repositories/NotebookRepository';
+import { backfillLegacyHierarchyLinksToDisk, notebookRepository } from '@/repositories/NotebookRepository';
 import { useAuthStore } from './authStore';
 import { useNotebookSettingsStore } from './notebookSettingsStore';
 import { createDefaultDrawingData } from '@/components/notebook/engine/drawingTypes';
@@ -364,6 +364,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       // The startup snapshot can serve startup reads only. A later workspace
       // refresh (including deferred legacy import) must not cache mutable
       // metadata across creations and edits.
+      void backfillLegacyHierarchyLinksToDisk(snapshot.notebooks, snapshot.notebookSections);
       const [hydratedNotebooks, hydratedSections] = await Promise.all([
         hydrateNotebookParents(snapshot.notebooks),
         hydrateSectionParents(snapshot.notebookSections),
@@ -938,10 +939,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   updateFolderAppearance: async (id: string, appearance: Pick<Folder, 'color' | 'icon'>) => {
-    const wsId = get().activeWorkspaceId;
+    const wsId = get().folders.find(item => item.id === id)?.workspaceId ?? get().activeWorkspaceId;
     if (!wsId) return;
     const userId = useAuthStore.getState().user?.id ?? null;
     await folderRepository.updateAppearance(userId, wsId, id, appearance);
+    journalChange({ entityType: 'folder', entityId: id, workspaceId: wsId, operation: 'update', payload: appearance });
     await get().loadWorkspaceContents(wsId);
   },
 
@@ -1024,6 +1026,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   moveFolder: async (id: string, newWorkspaceId: string, newParentId: string | null = null) => {
     const userId = useAuthStore.getState().user?.id ?? null;
     await folderRepository.move(userId, id, newWorkspaceId, newParentId);
+    journalChange({ entityType: 'folder', entityId: id, workspaceId: newWorkspaceId, operation: 'update', payload: { workspaceId: newWorkspaceId, parentId: newParentId } });
     const currentWsId = get().activeWorkspaceId;
     if (currentWsId) await get().loadWorkspaceContents(currentWsId);
   },
@@ -1041,10 +1044,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   renameCanvas: async (id: string, name: string) => {
-    const wsId = get().activeWorkspaceId;
+    const wsId = get().canvasFiles.find(item => item.id === id)?.workspaceId ?? get().activeWorkspaceId;
     if (!wsId) return;
     const userId = useAuthStore.getState().user?.id ?? null;
     await canvasRepository.rename(userId, wsId, id, name);
+    journalChange({ entityType: 'canvasFile', entityId: id, workspaceId: wsId, operation: 'update', payload: { name } });
     await get().loadWorkspaceContents(wsId);
   },
 
@@ -1083,6 +1087,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   moveCanvas: async (id: string, newWorkspaceId: string, newFolderId: string | null, newNotebookId: string | null, newSectionId: string | null) => {
     const userId = useAuthStore.getState().user?.id ?? null;
     await canvasRepository.move(userId, id, newWorkspaceId, newFolderId, newNotebookId, newSectionId);
+    journalChange({ entityType: 'canvasFile', entityId: id, workspaceId: newWorkspaceId, operation: 'update', payload: { workspaceId: newWorkspaceId, folderId: newFolderId, notebookId: newNotebookId, sectionId: newSectionId } });
     const wsId = get().activeWorkspaceId;
     if (wsId) await get().loadWorkspaceContents(wsId);
     await get().loadRecentFiles();
@@ -1363,9 +1368,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     await get().loadWorkspaceContents(wsId);
   },
   renameNotebookSection: async (id: string, name: string) => {
-    const wsId = get().activeWorkspaceId;
+    const section = get().notebookSections.find(item => item.id === id);
+    const wsId = (section ? get().notebooks.find(n => n.id === section.notebookId)?.workspaceId : undefined)
+      ?? get().activeWorkspaceId;
     if (!wsId) return;
     await notebookRepository.renameSection(wsId, id, name);
+    journalChange({ entityType: 'notebookSection', entityId: id, workspaceId: wsId, operation: 'update', payload: { name } });
     await get().loadWorkspaceContents(wsId);
   },
   renameNotebookPage: async (id: string, title: string) => {
@@ -1498,6 +1506,17 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       }
     }
     await notebookRepository.move(id, newWorkspaceId, newFolderId, newParentNotebookId);
+    journalChange({
+      entityType: 'notebook',
+      entityId: id,
+      workspaceId: newWorkspaceId,
+      operation: 'update',
+      payload: {
+        workspaceId: newWorkspaceId,
+        folderId: newFolderId,
+        ...(newParentNotebookId !== undefined ? { parentNotebookId: newParentNotebookId } : {}),
+      },
+    });
     const wsId = get().activeWorkspaceId;
     if (wsId) await get().loadWorkspaceContents(wsId);
   },
@@ -1514,11 +1533,22 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       }
     }
     await notebookRepository.moveSection(id, newWorkspaceId, newNotebookId, newParentSectionId);
+    journalChange({
+      entityType: 'notebookSection',
+      entityId: id,
+      workspaceId: newWorkspaceId,
+      operation: 'update',
+      payload: {
+        notebookId: newNotebookId,
+        ...(newParentSectionId !== undefined ? { parentSectionId: newParentSectionId } : {}),
+      },
+    });
     const wsId = get().activeWorkspaceId;
     if (wsId) await get().loadWorkspaceContents(wsId);
   },
   moveNotebookPage: async (id: string, newWorkspaceId: string, newSectionId: string) => {
     await notebookRepository.movePage(id, newWorkspaceId, newSectionId);
+    journalChange({ entityType: 'notebookPage', entityId: id, workspaceId: newWorkspaceId, operation: 'update', payload: { sectionId: newSectionId } });
     const wsId = get().activeWorkspaceId;
     if (wsId) await get().loadWorkspaceContents(wsId);
   },
@@ -1526,6 +1556,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const wsId = get().activeWorkspaceId;
     if (!wsId) return;
     await workspaceRepository.reorderItems(wsId, type, itemIds);
+    const entityType: SyncEntityKind = type === 'canvas' ? 'canvasFile' : type === 'section' ? 'notebookSection' : type === 'page' ? 'notebookPage' : type;
+    if (itemIds[0]) {
+      journalChange({ entityType, entityId: itemIds[0], workspaceId: wsId, operation: 'update', payload: { order: 0 } });
+    }
     await get().loadWorkspaceContents(wsId);
   },
 }));

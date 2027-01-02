@@ -17,6 +17,7 @@ import {
   type BreadcrumbSegment,
 } from '../src/lib/hierarchyTree.ts';
 import {
+  backfillLegacyHierarchyLinksToDisk,
   deleteHierarchyLinks,
   getAllHierarchyLinks,
   hydrateNotebookParents,
@@ -24,7 +25,12 @@ import {
   resetMemoryHierarchyLinks,
   setNotebookParentLink,
   setSectionParentLink,
+  type HierarchyBackfillChange,
 } from '../src/services/storage/hierarchyLinksStore.ts';
+import { readFile, mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { loadCanonicalPayloadOnDisk, scanWorkspaceOnDisk } from '../electron/services/cloudSyncWorker.mjs';
 import {
   getTrashRoots,
   markDeletedByAncestor,
@@ -375,4 +381,139 @@ test('hierarchyLinksStore persists, hydrates, deletes, and preserves existing pa
   const afterDelete = await getAllHierarchyLinks();
   assert.equal(afterDelete.notebookParents.has('nb-child'), false);
   assert.equal(afterDelete.sectionParents.has('sec-child'), false);
+});
+
+test('backfillLegacyHierarchyLinksToDisk persists legacy Desktop links once and notifies Cloud Sync', async () => {
+  resetMemoryHierarchyLinks();
+  await setNotebookParentLink('nb-sem', 'nb-embedded');
+  await setSectionParentLink('sec-mod1', 'sec-yt');
+  await setSectionParentLink('sec-mod2', 'sec-yt');
+
+  const nbUpdates: Array<{ wsId: string; id: string; updates: { parentNotebookId: string | null } }> = [];
+  const secUpdates: Array<{ wsId: string; id: string; updates: { parentSectionId: string | null } }> = [];
+  const syncChanges: HierarchyBackfillChange[] = [];
+
+  const api = {
+    notebook: {
+      update: async (wsId: string, id: string, updates: { parentNotebookId: string | null }) => {
+        nbUpdates.push({ wsId, id, updates });
+      },
+    },
+    notebookSection: {
+      update: async (wsId: string, id: string, updates: { parentSectionId: string | null }) => {
+        secUpdates.push({ wsId, id, updates });
+      },
+    },
+  };
+
+  const rawNotebooks: Notebook[] = [
+    { ...nb('nb-embedded', { workspaceId: 'ws-7th' }), parentNotebookId: undefined },
+    { ...nb('nb-sem', { workspaceId: 'ws-7th' }), parentNotebookId: undefined },
+    // Already persisted on disk -> must not be overwritten or dirtied
+    nb('nb-already-synced', { workspaceId: 'ws-7th', parentNotebookId: null }),
+  ];
+  const rawSections: NotebookSection[] = [
+    { ...sec('sec-yt', { notebookId: 'nb-sem' }), parentSectionId: undefined },
+    { ...sec('sec-mod1', { notebookId: 'nb-sem' }), parentSectionId: undefined },
+    { ...sec('sec-mod2', { notebookId: 'nb-sem' }), parentSectionId: undefined },
+  ];
+
+  const first = await backfillLegacyHierarchyLinksToDisk(rawNotebooks, rawSections, {
+    api,
+    onBackfilled: (change) => syncChanges.push(change),
+  });
+  assert.deepEqual(first, { notebooksBackfilled: 1, sectionsBackfilled: 2 });
+  assert.deepEqual(nbUpdates, [{ wsId: 'ws-7th', id: 'nb-sem', updates: { parentNotebookId: 'nb-embedded' } }]);
+  assert.deepEqual(secUpdates, [
+    { wsId: 'ws-7th', id: 'sec-mod1', updates: { parentSectionId: 'sec-yt' } },
+    { wsId: 'ws-7th', id: 'sec-mod2', updates: { parentSectionId: 'sec-yt' } },
+  ]);
+  assert.equal(syncChanges.length, 3);
+
+  // Idempotent on subsequent loads in the same session
+  const second = await backfillLegacyHierarchyLinksToDisk(rawNotebooks, rawSections, { api });
+  assert.deepEqual(second, { notebooksBackfilled: 0, sectionsBackfilled: 0 });
+  assert.equal(nbUpdates.length, 1);
+  assert.equal(secUpdates.length, 2);
+});
+
+test('Electron IPC allowlists and Cloud Sync disk scan preserve nested notebooks, sections, and folders for Web parity', async () => {
+  const domainHandlers = await readFile(path.resolve('electron/ipc/domain-handlers.ts'), 'utf8');
+  assert.match(domainHandlers, /'notebook:update': \[[^\]]*'parentNotebookId'/);
+  assert.match(domainHandlers, /'notebookSection:update': \[[^\]]*'parentSectionId'/);
+  assert.match(domainHandlers, /'parentNotebookId', 'sectionId', 'parentSectionId'/);
+
+  const workspaceDb = await readFile(path.resolve('src/database/workspaceDB.ts'), 'utf8');
+  assert.match(workspaceDb, /getAllFolders[\s\S]*?\(f\.userId \?\? null\) === \(userId \?\? null\)/);
+  assert.match(workspaceDb, /getFoldersByWorkspace[\s\S]*?\(f\.userId \?\? null\) === \(userId \?\? null\)/);
+
+  const workspaceTree = await readFile(path.resolve('src/components/workspace/WorkspaceTree.tsx'), 'utf8');
+  assert.match(workspaceTree, /workspaceFolderIds/);
+
+  // Verify cloudSyncWorker disk scan emits exact parentNotebookId / parentSectionId / folder.parentId
+  const tempRoot = await mkdtemp(path.join(tmpdir(), 'panvas-hierarchy-sync-'));
+  try {
+    const panvasDir = path.join(tempRoot, '.panvas');
+    await mkdir(panvasDir, { recursive: true });
+    const workspaceJson = {
+      id: 'ws-7th',
+      name: '7th Sem',
+      createdAt: 1,
+      updatedAt: 2,
+      deletedAt: null,
+      folders: [
+        { id: 'f-root', workspaceId: 'ws-7th', parentId: null, name: 'Courses', order: 0, createdAt: 1, updatedAt: 2, deletedAt: null },
+        { id: 'f-child', workspaceId: 'ws-7th', parentId: 'f-root', name: 'ECE', order: 1, createdAt: 1, updatedAt: 2, deletedAt: null },
+      ],
+      notebooks: [
+        { id: 'nb-embedded', workspaceId: 'ws-7th', folderId: 'f-child', parentNotebookId: null, name: 'Embedded System', order: 0, createdAt: 1, updatedAt: 2, deletedAt: null },
+        { id: 'nb-sem', workspaceId: 'ws-7th', folderId: 'f-child', parentNotebookId: 'nb-embedded', name: 'SEMESTER', order: 1, createdAt: 1, updatedAt: 2, deletedAt: null },
+      ],
+      notebookSections: [
+        { id: 'sec-exam', notebookId: 'nb-sem', parentSectionId: null, name: 'exam pdf', order: 0, createdAt: 1, updatedAt: 2, deletedAt: null },
+        { id: 'sec-yt', notebookId: 'nb-sem', parentSectionId: null, name: 'youtube videos', order: 1, createdAt: 1, updatedAt: 2, deletedAt: null },
+        { id: 'sec-mod1', notebookId: 'nb-sem', parentSectionId: 'sec-yt', name: 'mod1', order: 2, createdAt: 1, updatedAt: 2, deletedAt: null },
+        { id: 'sec-mod2', notebookId: 'nb-sem', parentSectionId: 'sec-yt', name: 'mod2', order: 3, createdAt: 1, updatedAt: 2, deletedAt: null },
+      ],
+      notebookPages: [],
+      canvasFiles: [],
+    };
+    await writeFile(path.join(panvasDir, 'workspace.json'), JSON.stringify(workspaceJson, null, 2), 'utf8');
+
+    const workerCtx = {
+      workspaceId: 'ws-7th',
+      workspaceDir: tempRoot,
+      isDeletedWorkspace: false,
+      assetReadDirs: [],
+    };
+    const scanned = await scanWorkspaceOnDisk(workerCtx);
+
+    const loadEntityJson = async (entity: any) => {
+      const loaded = await loadCanonicalPayloadOnDisk(workerCtx, entity.directUploadSpec);
+      assert.ok(loaded && loaded.bytes, `expected payload bytes for ${entity.entityType}:${entity.entityId}`);
+      assert.equal(loaded.hash, entity.precomputedHash);
+      return JSON.parse(new TextDecoder().decode(loaded.bytes));
+    };
+
+    const syncedNotebooks = await Promise.all(
+      scanned.filter((e: any) => e.entityType === 'notebook').map(loadEntityJson),
+    ) as Notebook[];
+    const syncedSections = await Promise.all(
+      scanned.filter((e: any) => e.entityType === 'notebookSection').map(loadEntityJson),
+    ) as NotebookSection[];
+    const syncedFolders = await Promise.all(
+      scanned.filter((e: any) => e.entityType === 'folder').map(loadEntityJson),
+    );
+
+    assert.equal(syncedFolders.find((f: any) => f.id === 'f-child')?.parentId, 'f-root');
+    const nbTree = buildNotebookTree(syncedNotebooks, { workspaceId: 'ws-7th' });
+    assert.deepEqual(nbTree.map(n => n.item.id), ['nb-embedded']);
+    assert.deepEqual(nbTree[0].children.map(n => n.item.id), ['nb-sem']);
+
+    const secTree = buildSectionTree(syncedSections, 'nb-sem');
+    assert.deepEqual(secTree.map(s => s.item.id), ['sec-exam', 'sec-yt']);
+    assert.deepEqual(secTree[1].children.map(s => s.item.id), ['sec-mod1', 'sec-mod2']);
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true });
+  }
 });

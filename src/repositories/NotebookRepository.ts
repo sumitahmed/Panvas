@@ -10,6 +10,7 @@ import { gate0Profiler } from '@/dev/gate0Profiler';
 import { saveLargeDrawingOffThread } from '@/services/storage/drawingSaveWorkerClient';
 import { drawingSnapshotJson } from '@/services/storage/drawingSnapshotJson';
 import {
+  backfillLegacyHierarchyLinksToDisk as backfillHierarchyLinksInStore,
   deleteHierarchyLinks,
   hydrateNotebookParents,
   hydrateSectionParents,
@@ -17,6 +18,30 @@ import {
   setSectionParentLink,
 } from '@/services/storage/hierarchyLinksStore';
 import { getDescendantNotebookIds, getDescendantSectionIds } from '@/lib/hierarchyTree';
+
+export async function backfillLegacyHierarchyLinksToDisk(
+  rawNotebooks: readonly Notebook[],
+  rawSections: readonly NotebookSection[],
+  options?: { sectionWorkspaceIds?: ReadonlyMap<string, string> },
+): Promise<{ notebooksBackfilled: number; sectionsBackfilled: number }> {
+  const api = typeof window !== 'undefined' ? window.panvas : undefined;
+  if (!api) return { notebooksBackfilled: 0, sectionsBackfilled: 0 };
+  return backfillHierarchyLinksInStore(rawNotebooks, rawSections, {
+    api,
+    sectionWorkspaceIds: options?.sectionWorkspaceIds,
+    onBackfilled: (change) => {
+      recordLocalChangeDetached({
+        entityType: change.entityType,
+        entityId: change.entityId,
+        workspaceId: change.workspaceId,
+        operation: 'update',
+        payload: change.entityType === 'notebook'
+          ? { parentNotebookId: change.parentId }
+          : { parentSectionId: change.parentId },
+      });
+    },
+  });
+}
 
 export class NotebookRepository {
   async getAll(userId: string | null): Promise<Notebook[]> {
@@ -27,6 +52,7 @@ export class NotebookRepository {
         const items = await window.panvas.notebook.getAll(ws.id);
         all = all.concat(items.filter((n: any) => !n.deletedAt));
       }
+      void backfillLegacyHierarchyLinksToDisk(all, []);
       return hydrateNotebookParents(all);
     }
     return notebookDB.getNotebooks(userId);
@@ -36,10 +62,14 @@ export class NotebookRepository {
     if (typeof window !== 'undefined' && window.panvas) {
       const workspaces = await window.panvas.workspace.getAll();
       let all: NotebookSection[] = [];
+      const sectionWorkspaceIds = new Map<string, string>();
       for (const ws of workspaces.filter((workspace: any) => !workspace.deletedAt)) {
         const items = await window.panvas.notebookSection.getAll(ws.id);
-        all = all.concat(items.filter((s: any) => !s.deletedAt));
+        const liveItems = items.filter((s: any) => !s.deletedAt);
+        for (const item of liveItems) sectionWorkspaceIds.set(item.id, ws.id);
+        all = all.concat(liveItems);
       }
+      void backfillLegacyHierarchyLinksToDisk([], all, { sectionWorkspaceIds });
       return hydrateSectionParents(all);
     }
     return notebookDB.getSections(userId);
@@ -66,7 +96,7 @@ export class NotebookRepository {
     parentNotebookId: string | null = null,
   ): Promise<Notebook> {
     if (typeof window !== 'undefined' && window.panvas) {
-      const created = await window.panvas.notebook.create(workspaceId, name, folderId);
+      const created = await window.panvas.notebook.create(workspaceId, name, folderId, undefined, parentNotebookId ?? null);
       if (parentNotebookId) {
         await setNotebookParentLink(created.id, parentNotebookId);
       }
@@ -82,7 +112,7 @@ export class NotebookRepository {
     parentSectionId: string | null = null,
   ): Promise<NotebookSection> {
     if (typeof window !== 'undefined' && window.panvas) {
-      const created = await window.panvas.notebookSection.create(workspaceId, notebookId, name);
+      const created = await window.panvas.notebookSection.create(workspaceId, notebookId, name, parentSectionId ?? null);
       if (parentSectionId) {
         await setSectionParentLink(created.id, parentSectionId);
       }
@@ -111,10 +141,15 @@ export class NotebookRepository {
         ]);
         const allNotebooks = await hydrateNotebookParents([...activeNbs, ...(trash.notebooks ?? [])]);
         const target = allNotebooks.find(n => n.id === id);
-        if (target?.parentNotebookId && !allNotebooks.some(n => n.id === target.parentNotebookId)) {
+        const clearOrphanParent = Boolean(target?.parentNotebookId && !allNotebooks.some(n => n.id === target.parentNotebookId));
+        if (clearOrphanParent) {
           await setNotebookParentLink(id, null);
         }
-        await window.panvas.notebook.update(workspaceId, id, { deletedAt: null });
+        await window.panvas.notebook.update(
+          workspaceId,
+          id,
+          clearOrphanParent ? { deletedAt: null, parentNotebookId: null } : { deletedAt: null },
+        );
         const descendantIds = getDescendantNotebookIds(id, allNotebooks);
         for (const descId of descendantIds) {
           const desc = allNotebooks.find(n => n.id === descId);
@@ -129,10 +164,15 @@ export class NotebookRepository {
         ]);
         const allSections = await hydrateSectionParents([...activeSecs, ...(trash.sections ?? [])]);
         const target = allSections.find(s => s.id === id);
-        if (target?.parentSectionId && !allSections.some(s => s.id === target.parentSectionId)) {
+        const clearOrphanParent = Boolean(target?.parentSectionId && !allSections.some(s => s.id === target.parentSectionId));
+        if (clearOrphanParent) {
           await setSectionParentLink(id, null);
         }
-        await window.panvas.notebookSection.update(workspaceId, id, { deletedAt: null });
+        await window.panvas.notebookSection.update(
+          workspaceId,
+          id,
+          clearOrphanParent ? { deletedAt: null, parentSectionId: null } : { deletedAt: null },
+        );
         const descendantIds = getDescendantSectionIds(id, allSections);
         for (const descId of descendantIds) {
           const desc = allSections.find(s => s.id === descId);
@@ -227,6 +267,7 @@ export class NotebookRepository {
         const survivingChildren = allNotebooks.filter(n => !n.deletedAt && n.parentNotebookId === id);
         for (const child of survivingChildren) {
           await setNotebookParentLink(child.id, null);
+          await window.panvas.notebook.update(workspaceId, child.id, { parentNotebookId: null });
         }
         for (const descId of [...deletedDescIds].reverse()) {
           try { await window.panvas.trash.permanentlyDelete(workspaceId, descId, 'notebook'); } catch { /* already purged */ }
@@ -247,6 +288,7 @@ export class NotebookRepository {
         const survivingChildren = allSections.filter(s => !s.deletedAt && s.parentSectionId === id);
         for (const child of survivingChildren) {
           await setSectionParentLink(child.id, null);
+          await window.panvas.notebookSection.update(workspaceId, child.id, { parentSectionId: null });
         }
         for (const descId of [...deletedDescIds].reverse()) {
           try { await window.panvas.trash.permanentlyDelete(workspaceId, descId, 'section'); } catch { /* already purged */ }
@@ -546,9 +588,22 @@ export class NotebookRepository {
   
   async move(id: string, workspaceId: string, folderId: string | null, parentNotebookId?: string | null): Promise<void> {
     if (typeof window !== 'undefined' && window.panvas) {
-      await window.panvas.notebook.update(workspaceId, id, { workspaceId, folderId });
-      if (parentNotebookId !== undefined) {
-        await setNotebookParentLink(id, parentNotebookId ?? null);
+      const notebooks = await hydrateNotebookParents(await window.panvas.notebook.getAll(workspaceId));
+      const target = notebooks.find(n => n.id === id);
+      const nextParentNotebookId = parentNotebookId !== undefined ? (parentNotebookId ?? null) : undefined;
+      await window.panvas.notebook.update(workspaceId, id, {
+        workspaceId,
+        folderId,
+        ...(nextParentNotebookId !== undefined ? { parentNotebookId: nextParentNotebookId } : {}),
+      });
+      if (nextParentNotebookId !== undefined) {
+        await setNotebookParentLink(id, nextParentNotebookId);
+      }
+      if (target && target.folderId !== folderId) {
+        const descendantIds = getDescendantNotebookIds(id, notebooks.filter(n => !n.deletedAt));
+        for (const descId of descendantIds) {
+          await window.panvas.notebook.update(workspaceId, descId, { workspaceId, folderId });
+        }
       }
       return;
     }
@@ -559,11 +614,15 @@ export class NotebookRepository {
     if (typeof window !== 'undefined' && window.panvas) {
       const sections = await hydrateSectionParents(await window.panvas.notebookSection.getAll(workspaceId));
       const target = sections.find(s => s.id === id);
-      await window.panvas.notebookSection.update(workspaceId, id, { notebookId });
-      if (parentSectionId !== undefined) {
-        await setSectionParentLink(id, parentSectionId ?? null);
-      } else if (target && target.notebookId !== notebookId) {
-        await setSectionParentLink(id, null);
+      const nextParentSectionId = parentSectionId !== undefined
+        ? (parentSectionId ?? null)
+        : (target && target.notebookId !== notebookId ? null : undefined);
+      await window.panvas.notebookSection.update(workspaceId, id, {
+        notebookId,
+        ...(nextParentSectionId !== undefined ? { parentSectionId: nextParentSectionId } : {}),
+      });
+      if (nextParentSectionId !== undefined) {
+        await setSectionParentLink(id, nextParentSectionId);
       }
       if (target && target.notebookId !== notebookId) {
         const descendantIds = getDescendantSectionIds(id, sections.filter(s => !s.deletedAt));

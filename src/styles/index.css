@@ -1780,7 +1780,7 @@ html[data-electron-win='true'] .panvas-app-shell[data-electron-fullscreen='true'
 @media (max-width: 599px) {
   .panvas-app-shell { height: var(--panvas-visual-height, 100dvh); max-width: 100%; }
   .panvas-topbar { height: 48px; padding-inline: 8px; }
-  .panvas-topbar button { min-height: 44px; min-width: 40px; }
+  .panvas-topbar button { min-height: 38px; min-width: 38px; }
   .panvas-document-tabs { display: none; }
   .panvas-utility-menu .panvas-icon-control { min-height: 44px; min-width: 44px; }
   .panvas-mobile-tool-dock .panvas-compact-toolbar.panvas-toolbar-surface {

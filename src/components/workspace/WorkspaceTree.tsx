@@ -78,9 +78,16 @@ export const WorkspaceTree = React.memo(function WorkspaceTree({ workspaceId }: 
     };
   }, [proFeatures, workspaceId]);
 
-  const rootFolders = React.useMemo(
-    () => folders.filter(folder => folder.workspaceId === workspaceId && folder.parentId === null),
+  const workspaceFolderIds = React.useMemo(
+    () => new Set(folders.filter(folder => folder.workspaceId === workspaceId && !folder.deletedAt).map(folder => folder.id)),
     [folders, workspaceId],
+  );
+  const rootFolders = React.useMemo(
+    () => folders.filter(
+      folder => folder.workspaceId === workspaceId
+        && (!folder.parentId || !workspaceFolderIds.has(folder.parentId)),
+    ),
+    [folders, workspaceId, workspaceFolderIds],
   );
   const workspaceNotebookIds = React.useMemo(
     () => new Set(notebooks.filter(n => n.workspaceId === workspaceId && !n.deletedAt).map(n => n.id)),
@@ -89,14 +96,19 @@ export const WorkspaceTree = React.memo(function WorkspaceTree({ workspaceId }: 
   const rootNotebooks = React.useMemo(
     () => notebooks.filter(
       notebook => notebook.workspaceId === workspaceId
-        && notebook.folderId === null
+        && (!notebook.folderId || !workspaceFolderIds.has(notebook.folderId))
         && (!notebook.parentNotebookId || !workspaceNotebookIds.has(notebook.parentNotebookId)),
     ),
-    [notebooks, workspaceId, workspaceNotebookIds],
+    [notebooks, workspaceId, workspaceFolderIds, workspaceNotebookIds],
   );
   const rootCanvases = React.useMemo(
-    () => canvasFiles.filter(canvas => canvas.workspaceId === workspaceId && canvas.folderId === null && !canvas.notebookId && !canvas.sectionId),
-    [canvasFiles, workspaceId],
+    () => canvasFiles.filter(
+      canvas => canvas.workspaceId === workspaceId
+        && (!canvas.folderId || !workspaceFolderIds.has(canvas.folderId))
+        && !canvas.notebookId
+        && !canvas.sectionId,
+    ),
+    [canvasFiles, workspaceId, workspaceFolderIds],
   );
 
   const handleRootDrop = async (event: React.DragEvent) => {

@@ -111,15 +111,15 @@ function requireUpdates(channel: string, updates: unknown): void {
     'workspace:update': ['name', 'deletedAt', 'isPinned'],
     'folder:update': ['name', 'workspaceId', 'parentId', 'deletedAt', 'isExpanded', 'color', 'icon'],
     'canvasFile:update': ['name', 'workspaceId', 'folderId', 'notebookId', 'sectionId', 'deletedAt', 'isPinned', 'lastOpenedAt'],
-    'notebook:update': ['name', 'workspaceId', 'folderId', 'isExpanded', 'isPinned', 'deletedAt', 'defaultPageProperties', 'cover', 'lastOpenedAt'],
-    'notebookSection:update': ['name', 'notebookId', 'isExpanded', 'deletedAt'],
+    'notebook:update': ['name', 'workspaceId', 'folderId', 'parentNotebookId', 'isExpanded', 'isPinned', 'deletedAt', 'defaultPageProperties', 'cover', 'lastOpenedAt'],
+    'notebookSection:update': ['name', 'notebookId', 'parentSectionId', 'isExpanded', 'deletedAt'],
     'notebookPage:update': ['title', 'titleProvenance', 'sectionId', 'type', 'pdfDataId', 'deletedAt', 'pagePropertyOverrides', 'pdfPageState', 'lastOpenedAt'],
   };
   if (Object.keys(updates).some((key) => !allowed[channel]?.includes(key))) throw new Error('Invalid update fields.');
   for (const [key, value] of Object.entries(updates)) {
     if (key === 'name' || key === 'title') requireName(value, key);
     if (key === 'titleProvenance' && value !== 'default' && value !== 'custom') throw new Error('Invalid titleProvenance.');
-    if (['workspaceId', 'parentId', 'folderId', 'notebookId', 'sectionId', 'pdfDataId'].includes(key)) requireOptionalId(value, key);
+    if (['workspaceId', 'parentId', 'folderId', 'notebookId', 'parentNotebookId', 'sectionId', 'parentSectionId', 'pdfDataId'].includes(key)) requireOptionalId(value, key);
     if (['isPinned', 'isExpanded'].includes(key) && typeof value !== 'boolean') throw new Error(`Invalid ${key}.`);
     if (key === 'color' && (typeof value !== 'string' || !/^#[0-9a-f]{6}$/i.test(value))) throw new Error('Invalid folder color.');
     if (key === 'icon' && (typeof value !== 'string' || !FOLDER_ICONS.has(value))) throw new Error('Invalid folder icon.');
@@ -174,11 +174,21 @@ async function validateArguments(channel: string, args: unknown[]): Promise<void
   if (channel === 'storage:setRoot' && (typeof args[0] !== 'string' || args[0].length > 4096)) throw new Error('Invalid storage folder.');
   if (channel === 'folder:create' || channel === 'canvasFile:create' || channel === 'notebook:create') {
     requireName(args[1], 'name'); requireOptionalId(args[2], 'parent identifier');
-    if (channel === 'notebook:create' && args[3] !== undefined && args[3] !== null) {
-      requireNotebookCover(args[3]);
+    if (channel === 'notebook:create') {
+      if (args[3] !== undefined && args[3] !== null) {
+        requireNotebookCover(args[3]);
+      }
+      if (args[4] !== undefined) {
+        requireOptionalId(args[4], 'parent notebook identifier');
+      }
     }
   }
-  if (channel === 'notebookSection:create') requireName(args[2], 'section name');
+  if (channel === 'notebookSection:create') {
+    requireName(args[2], 'section name');
+    if (args[3] !== undefined) {
+      requireOptionalId(args[3], 'parent section identifier');
+    }
+  }
   if (channel === 'notebookPage:create') {
     requireName(args[3], 'page title');
     const type = args[4] ?? 'default';
@@ -1005,7 +1015,7 @@ export function registerDomainHandlers() {
 
   // ---- NOTEBOOKS ----
 
-  registerHandler('notebook:create', async (event, workspaceId: string, name: string, folderId: string | null, cover?: unknown) => {
+  registerHandler('notebook:create', async (event, workspaceId: string, name: string, folderId: string | null, cover?: unknown, parentNotebookId: string | null = null) => {
     const dir = workspaceService.getWorkspaceDirById(workspaceId);
 
     // Create notebook dir
@@ -1013,6 +1023,7 @@ export function registerDomainHandlers() {
       id: generateId('nb'),
       workspaceId,
       folderId,
+      parentNotebookId: parentNotebookId ?? null,
       name,
       createdAt: Date.now(),
       updatedAt: Date.now(),
@@ -1129,11 +1140,12 @@ export function registerDomainHandlers() {
     return true;
   });
 
-  registerHandler('notebookSection:create', async (event, workspaceId: string, notebookId: string, name: string) => {
+  registerHandler('notebookSection:create', async (event, workspaceId: string, notebookId: string, name: string, parentSectionId: string | null = null) => {
     const dir = workspaceService.getWorkspaceDirById(workspaceId);
     const section = {
       id: generateId('sec'),
       notebookId,
+      parentSectionId: parentSectionId ?? null,
       name,
       createdAt: Date.now(),
       updatedAt: Date.now(),

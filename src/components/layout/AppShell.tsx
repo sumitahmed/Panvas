@@ -309,20 +309,21 @@ export function AppShell({ children }: AppShellProps) {
 
       {/* Main Content */}
       <div className="flex-1 flex overflow-hidden relative">
-        {/* Mobile scrim: phones & narrow tablets only; desktop never renders it visible. */}
+        {/* Mobile scrim: scoped below TopBar so TopBar stays crisp and clickable,
+            while sitting above mobile document chrome (z-40) and below the sidebar sheet (z-50). */}
         {isSidebarOpen && !hideAppChrome && (
           <button
             type="button"
             onClick={() => useUIStore.getState().toggleSidebar()}
             aria-label="Close library sidebar"
-            className="fixed inset-0 z-30 bg-black/25 backdrop-blur-[1px] hidden max-[819px]:block"
+            className="absolute inset-0 z-[45] bg-black/25 backdrop-blur-[1px] hidden max-[819px]:block"
           />
         )}
         {/* Main Sidebar. Draggable/resizable on desktop/tablet; overlays content as a drawer on <820px. */}
         <div
           ref={sidebarHostRef}
           data-resizing={isSidebarResizing ? 'true' : 'false'}
-          className={(hideAppChrome || !isSidebarOpen) ? 'hidden' : 'panvas-sidebar-host relative h-full flex-shrink-0 overflow-visible max-[1023px]:max-w-[14rem] max-[599px]:absolute max-[819px]:absolute max-[819px]:inset-y-0 max-[819px]:left-0 max-[819px]:z-40 max-[819px]:h-full max-[819px]:max-w-[min(20rem,86vw)] max-[819px]:shadow-2xl'}
+          className={(hideAppChrome || !isSidebarOpen) ? 'hidden' : 'panvas-sidebar-host relative h-full flex-shrink-0 overflow-visible max-[1023px]:max-w-[14rem] max-[599px]:absolute max-[819px]:absolute max-[819px]:inset-y-0 max-[819px]:left-0 max-[819px]:z-50 max-[819px]:h-full max-[819px]:max-w-[min(20rem,86vw)] max-[819px]:shadow-2xl'}
           style={{ width: useLibraryDrawer ? Math.min(effectiveSidebarWidth, 300) : effectiveSidebarWidth }}
         >
           <Sidebar />

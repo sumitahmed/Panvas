@@ -1049,6 +1049,8 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
       const prefetchedBrowserToken = isManualSync && !isElectronAtTrigger && !hasBrowserGoogleToken()
         ? refreshBrowserGoogleToken({ propagateErrors: true })
         : null;
+      // Prevent unhandled rejection warnings if GIS fails before v2SyncRunner enters its try block.
+      prefetchedBrowserToken?.catch(() => {});
       await v2SyncRunner.request(async () => {
       const connection = get().connectionByProvider.googledrive;
       if (!connection || get().statusByProvider.googledrive === 'connecting') {

@@ -239,10 +239,53 @@ test('presentCloudError returns actionable message for popup_failed_to_open', ()
   assert.equal(candidatePresentation.message, 'The sign-in popup was blocked by an ad blocker or browser extension. Please pause AdBlock or allow popups for Panvas and try again.');
 });
 
-test('presentCloudError returns clear message for popup_closed_by_user', () => {
+test('presentCloudError returns clear message for popup_closed_by_user and GIS popup_closed', () => {
   const err = new CloudOperationError('connection', { stage: 'gis_token', reason: 'popup_closed_by_user' });
   const presentation = presentCloudError(err);
   assert.equal(presentation.message, 'Sign-in was cancelled because the popup was closed. Please try again.');
+
+  const gisClosed = presentCloudError(new CloudOperationError('connection', { stage: 'gis_popup', reason: 'popup_closed' }));
+  assert.equal(gisClosed.message, 'Sign-in was cancelled because the popup was closed. Please try again.');
+
+  const blockedScript = presentCloudError(new CloudOperationError('connection', { stage: 'gis_load', reason: 'script_unavailable' }));
+  assert.match(blockedScript.message, /Brave Shields|ad blocker/i);
+
+  const timeoutScript = presentCloudError(new CloudOperationError('connection', { stage: 'gis_load', reason: 'gis_load_timeout' }));
+  assert.match(timeoutScript.message, /Brave Shields|ad blocker/i);
+
+  const bravePopupUnknown = presentCloudError(new CloudOperationError('connection', { stage: 'gis_popup', reason: 'unknown' }));
+  assert.match(bravePopupUnknown.message, /Brave|Shields|third-party/i);
+
+  const mismatch = presentCloudError(new CloudOperationError('auth-expired', { stage: 'gis_token', reason: 'account_mismatch' }));
+  assert.match(mismatch.message, /different Google account/i);
+});
+
+test('requestBrowserGoogleAccessToken forwards account hint and AppShell mobile drawer sits above mobile document header', async () => {
+  let receivedConfig: any = null;
+  const mockOauth2 = {
+    initTokenClient: (config: any) => {
+      receivedConfig = config;
+      return {
+        requestAccessToken: () => {
+          config.callback({ access_token: 'tok-1', expires_in: '3600' });
+        },
+      };
+    },
+  };
+  await requestBrowserGoogleAccessToken('test-client-id', mockOauth2, { hint: 'student@example.com' });
+  assert.equal(receivedConfig?.hint, 'student@example.com');
+
+  const [authSrc, appShellSrc, syncIndicatorSrc] = await Promise.all([
+    fs.readFile('src/services/cloudsync/browserGoogleAuth.ts', 'utf8'),
+    fs.readFile('src/components/layout/AppShell.tsx', 'utf8'),
+    fs.readFile('src/components/ui/SyncIndicator.tsx', 'utf8'),
+  ]);
+  assert.match(authSrc, /script\.remove\(\)/);
+  assert.match(authSrc, /gis_load_timeout/);
+  assert.match(authSrc, /hint:\s*previous\.email/);
+  assert.match(syncIndicatorSrc, /showToast\(latest\.lastError,\s*'error'\)/);
+  assert.match(appShellSrc, /absolute inset-0 z-\[45\]/);
+  assert.match(appShellSrc, /max-\[819px\]:z-50/);
 });
 
 

@@ -86,7 +86,7 @@ export interface PanvasDomainAPI {
     delete: (wsId: string, fileName: string) => Promise<boolean>;
   };
   notebook: {
-    create: (wsId: string, name: string, folderId: string | null) => Promise<Notebook>;
+    create: (wsId: string, name: string, folderId: string | null, cover?: unknown, parentNotebookId?: string | null) => Promise<Notebook>;
     update: (wsId: string, notebookId: string, updates: Partial<Notebook>) => Promise<Notebook>;
     delete: (wsId: string, notebookId: string) => Promise<boolean>;
     getAll: (wsId: string) => Promise<Notebook[]>;
@@ -100,7 +100,7 @@ export interface PanvasDomainAPI {
     restorePageDefaults: (wsId: string, snapshot: NotebookPropertyBatchSnapshot) => Promise<boolean>;
   };
   notebookSection: {
-    create: (wsId: string, notebookId: string, name: string) => Promise<NotebookSection>;
+    create: (wsId: string, notebookId: string, name: string, parentSectionId?: string | null) => Promise<NotebookSection>;
     update: (wsId: string, sectionId: string, updates: Partial<NotebookSection>) => Promise<NotebookSection>;
     delete: (wsId: string, sectionId: string) => Promise<boolean>;
     getAll: (wsId: string) => Promise<NotebookSection[]>;

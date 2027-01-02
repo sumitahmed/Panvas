@@ -118,16 +118,55 @@ export function preloadGis(): Promise<void> {
     const existing = document.querySelector<HTMLScriptElement>(`script[src="${GIS_SRC}"]`);
     if (existing) {
       if ((globalThis as any).google?.accounts?.oauth2) { resolve(); return; }
-      existing.addEventListener('load', () => resolve(), { once: true });
-      existing.addEventListener('error', () => { scriptPromise = null; reject(new CloudOperationError('connection', { stage: 'gis_load', reason: 'script_unavailable', retryable: true })); }, { once: true });
-      return;
+      const state = existing.dataset.gisState;
+      // Never attach listeners to a previously failed or stale script tag (would deadlock retries).
+      if (state === 'error' || state === 'loaded') {
+        existing.remove();
+      } else {
+        const timeoutId = setTimeout(() => {
+          existing.dataset.gisState = 'error';
+          existing.remove();
+          scriptPromise = null;
+          reject(new CloudOperationError('connection', { stage: 'gis_load', reason: 'gis_load_timeout', retryable: true }));
+        }, 12_000);
+        existing.addEventListener('load', () => {
+          clearTimeout(timeoutId);
+          existing.dataset.gisState = 'loaded';
+          resolve();
+        }, { once: true });
+        existing.addEventListener('error', () => {
+          clearTimeout(timeoutId);
+          existing.dataset.gisState = 'error';
+          existing.remove();
+          scriptPromise = null;
+          reject(new CloudOperationError('connection', { stage: 'gis_load', reason: 'script_unavailable', retryable: true }));
+        }, { once: true });
+        return;
+      }
     }
     const script = document.createElement('script');
     script.src = GIS_SRC;
     script.async = true;
     script.defer = true;
-    script.addEventListener('load', () => resolve(), { once: true });
-    script.addEventListener('error', () => { scriptPromise = null; reject(new CloudOperationError('connection', { stage: 'gis_load', reason: 'script_unavailable', retryable: true })); }, { once: true });
+    script.dataset.gisState = 'loading';
+    const timeoutId = setTimeout(() => {
+      script.dataset.gisState = 'error';
+      script.remove();
+      scriptPromise = null;
+      reject(new CloudOperationError('connection', { stage: 'gis_load', reason: 'gis_load_timeout', retryable: true }));
+    }, 12_000);
+    script.addEventListener('load', () => {
+      clearTimeout(timeoutId);
+      script.dataset.gisState = 'loaded';
+      resolve();
+    }, { once: true });
+    script.addEventListener('error', () => {
+      clearTimeout(timeoutId);
+      script.dataset.gisState = 'error';
+      script.remove();
+      scriptPromise = null;
+      reject(new CloudOperationError('connection', { stage: 'gis_load', reason: 'script_unavailable', retryable: true }));
+    }, { once: true });
     document.head.appendChild(script);
   });
   return scriptPromise;
@@ -173,7 +212,7 @@ export async function fetchAccount(
 export function requestBrowserGoogleAccessToken(
   clientId: string,
   oauth2: any = (globalThis as any).google?.accounts?.oauth2,
-  options?: { prompt?: string },
+  options?: { prompt?: string; hint?: string },
 ): Promise<any> {
   if (!oauth2?.initTokenClient) {
     return Promise.reject(new CloudOperationError('connection', { stage: 'gis_load', reason: 'oauth2_unavailable', retryable: true }));
@@ -183,6 +222,7 @@ export function requestBrowserGoogleAccessToken(
       const tokenClient = oauth2.initTokenClient({
         client_id: clientId,
         scope: DRIVE_SCOPE,
+        ...(options?.hint ? { hint: options.hint } : {}),
         callback: (response: any) => {
           if (response?.access_token) {
             resolve(response);
@@ -292,12 +332,13 @@ export function refreshBrowserGoogleToken(options?: { propagateErrors?: boolean 
   const previous = getBrowserGoogleConnection();
   const clientId = webClientId();
   if (!previous || !clientId) return Promise.resolve(null);
-  // Initiate GIS synchronously when already loaded so manual Sync now keeps
-  // browser transient user activation and avoids popup blocking.
+  // Initiate GIS synchronously when already loaded so manual Sync now / Resume Sync
+  // keeps browser transient user activation and avoids popup blocking.
   const oauth2 = (globalThis as any).google?.accounts?.oauth2;
+  const tokenOptions = previous.email ? { hint: previous.email } : undefined;
   const tokenPromise = oauth2
-    ? requestBrowserGoogleAccessToken(clientId, oauth2)
-    : preloadGis().then(() => requestBrowserGoogleAccessToken(clientId));
+    ? requestBrowserGoogleAccessToken(clientId, oauth2, tokenOptions)
+    : preloadGis().then(() => requestBrowserGoogleAccessToken(clientId, undefined, tokenOptions));
   return tokenPromise.then(async tokenResponse => {
     const account = await fetchAccount(tokenResponse.access_token);
     const sameAccount = account.id === previous.accountIdentifier

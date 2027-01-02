@@ -100,16 +100,35 @@ export interface CloudErrorPresentation {
 
 export function publicCloudMessage(code: CloudErrorCode): string { return PUBLIC_MESSAGES[code]; }
 
+function resolveSpecificCloudMessage(
+  code: CloudErrorCode,
+  diagnostic: Pick<SafeCloudDiagnostic, 'stage' | 'reason'>,
+): string {
+  const reason = diagnostic.reason;
+  if (reason === 'popup_failed_to_open') {
+    return 'The sign-in popup was blocked by an ad blocker or browser extension. Please pause AdBlock or allow popups for Panvas and try again.';
+  }
+  if (reason === 'popup_closed_by_user' || reason === 'popup_closed') {
+    return 'Sign-in was cancelled because the popup was closed. Please try again.';
+  }
+  if (reason === 'script_unavailable' || reason === 'oauth2_unavailable' || reason === 'gis_load_timeout') {
+    return 'Google Sign-In could not load (often blocked by Brave Shields, an ad blocker, or a privacy extension). Allow Google sign-in for Panvas and try again.';
+  }
+  if (reason === 'account_mismatch') {
+    return 'Signed in with a different Google account. Select the connected account, or disconnect and reconnect.';
+  }
+  if (diagnostic.stage === 'gis_popup') {
+    return 'Google Sign-In popup could not finish in this browser. In Brave or privacy browsers, lower Shields for Panvas or enable Google login buttons on third-party sites, then try again.';
+  }
+  if (/storageQuotaExceeded/i.test(reason)) {
+    return 'Your Google Drive storage is full. Free up space in Google Drive and try again.';
+  }
+  return PUBLIC_MESSAGES[code];
+}
+
 export function presentCloudError(error: unknown, fallbackStage = 'sync'): CloudErrorPresentation {
   if (error instanceof CloudOperationError) {
-    let message = PUBLIC_MESSAGES[error.code];
-    if (error.diagnostic.reason === 'popup_failed_to_open') {
-      message = 'The sign-in popup was blocked by an ad blocker or browser extension. Please pause AdBlock or allow popups for Panvas and try again.';
-    } else if (error.diagnostic.reason === 'popup_closed_by_user') {
-      message = 'Sign-in was cancelled because the popup was closed. Please try again.';
-    } else if (/storageQuotaExceeded/i.test(error.diagnostic.reason)) {
-      message = 'Your Google Drive storage is full. Free up space in Google Drive and try again.';
-    }
+    const message = resolveSpecificCloudMessage(error.code, error.diagnostic);
     return { code: error.code, message, status: statusFor(error.code), diagnostic: error.diagnostic };
   }
   const candidate = error as { name?: string; status?: number; reason?: string; stage?: string; message?: string; workspaceId?: string; entityKind?: SyncEntityKind; entityType?: SyncEntityKind; entityId?: string; operation?: string; schemaVersion?: string | number; parentId?: string | null; errorClass?: string; throwingFunction?: string; errorMessage?: string };
@@ -143,14 +162,7 @@ export function presentCloudError(error: unknown, fallbackStage = 'sync'): Cloud
     ...(candidate?.throwingFunction ? { throwingFunction: safeAtom(candidate.throwingFunction, 'unknown') } : {}),
     ...(sanitizedErrorMessage ? { errorMessage: sanitizedErrorMessage } : {}),
   };
-  let message = PUBLIC_MESSAGES[code];
-  if (diagnostic.reason === 'popup_failed_to_open') {
-    message = 'The sign-in popup was blocked by an ad blocker or browser extension. Please pause AdBlock or allow popups for Panvas and try again.';
-  } else if (diagnostic.reason === 'popup_closed_by_user') {
-    message = 'Sign-in was cancelled because the popup was closed. Please try again.';
-  } else if (/storageQuotaExceeded/i.test(diagnostic.reason)) {
-    message = 'Your Google Drive storage is full. Free up space in Google Drive and try again.';
-  }
+  const message = resolveSpecificCloudMessage(code, diagnostic);
   return { code, message, status: statusFor(code), diagnostic };
 }
 

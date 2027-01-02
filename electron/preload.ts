@@ -51,7 +51,12 @@ contextBridge.exposeInMainWorld('panvas', {
     delete: (wsId: string, fileName: string) => ipcRenderer.invoke('library:delete', wsId, fileName),
   },
   notebook: {
-    create: (wsId: string, name: string, folderId: string | null) => ipcRenderer.invoke('notebook:create', wsId, name, folderId),
+    create: (wsId: string, name: string, folderId: string | null, cover?: unknown, parentNotebookId?: string | null) =>
+      parentNotebookId !== undefined
+        ? ipcRenderer.invoke('notebook:create', wsId, name, folderId, cover ?? null, parentNotebookId)
+        : cover !== undefined
+          ? ipcRenderer.invoke('notebook:create', wsId, name, folderId, cover)
+          : ipcRenderer.invoke('notebook:create', wsId, name, folderId),
     update: (wsId: string, notebookId: string, updates: any) => ipcRenderer.invoke('notebook:update', wsId, notebookId, updates),
     delete: (wsId: string, notebookId: string) => ipcRenderer.invoke('notebook:delete', wsId, notebookId),
     getAll: (wsId: string) => ipcRenderer.invoke('notebook:getAll', wsId),
@@ -65,7 +70,10 @@ contextBridge.exposeInMainWorld('panvas', {
     restorePageDefaults: (wsId: string, snapshot: import('../src/types/notebook').NotebookPropertyBatchSnapshot) => ipcRenderer.invoke('notebook:restorePageDefaults', wsId, snapshot),
   },
   notebookSection: {
-    create: (wsId: string, notebookId: string, name: string) => ipcRenderer.invoke('notebookSection:create', wsId, notebookId, name),
+    create: (wsId: string, notebookId: string, name: string, parentSectionId?: string | null) =>
+      parentSectionId !== undefined
+        ? ipcRenderer.invoke('notebookSection:create', wsId, notebookId, name, parentSectionId)
+        : ipcRenderer.invoke('notebookSection:create', wsId, notebookId, name),
     update: (wsId: string, sectionId: string, updates: any) => ipcRenderer.invoke('notebookSection:update', wsId, sectionId, updates),
     delete: (wsId: string, sectionId: string) => ipcRenderer.invoke('notebookSection:delete', wsId, sectionId),
     getAll: (wsId: string) => ipcRenderer.invoke('notebookSection:getAll', wsId),

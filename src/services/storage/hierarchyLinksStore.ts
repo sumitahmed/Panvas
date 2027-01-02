@@ -142,4 +142,97 @@ export async function hydrateSectionParents(sections: NotebookSection[]): Promis
 
 export function resetMemoryHierarchyLinks(): void {
   memoryLinks.clear();
+  backfilledHierarchyKeys.clear();
+}
+
+const backfilledHierarchyKeys = new Set<string>();
+
+export interface HierarchyBackfillApi {
+  notebook: {
+    update: (workspaceId: string, notebookId: string, updates: { parentNotebookId: string | null }) => Promise<unknown>;
+  };
+  notebookSection: {
+    update: (workspaceId: string, sectionId: string, updates: { parentSectionId: string | null }) => Promise<unknown>;
+  };
+}
+
+export interface HierarchyBackfillChange {
+  entityType: 'notebook' | 'notebookSection';
+  entityId: string;
+  workspaceId: string;
+  parentId: string;
+}
+
+/**
+ * One-time idempotent backfill for legacy Desktop profiles whose nested
+ * sub-notebook / sub-section links were stored only in local
+ * `panvas-hierarchy-links` IndexedDB and omitted from `.panvas/workspace.json`.
+ * Persisting them to disk ensures Cloud Sync uploads the exact nested tree.
+ */
+export async function backfillLegacyHierarchyLinksToDisk(
+  rawNotebooks: readonly Notebook[],
+  rawSections: readonly NotebookSection[],
+  options: {
+    api: HierarchyBackfillApi;
+    sectionWorkspaceIds?: ReadonlyMap<string, string>;
+    onBackfilled?: (change: HierarchyBackfillChange) => void;
+  },
+): Promise<{ notebooksBackfilled: number; sectionsBackfilled: number }> {
+  const { notebookParents, sectionParents } = await getAllHierarchyLinks();
+  if (notebookParents.size === 0 && sectionParents.size === 0) {
+    return { notebooksBackfilled: 0, sectionsBackfilled: 0 };
+  }
+
+  let notebooksBackfilled = 0;
+  let sectionsBackfilled = 0;
+  const notebookWorkspaceById = new Map<string, string>();
+  for (const nb of rawNotebooks) {
+    if (nb.workspaceId) notebookWorkspaceById.set(nb.id, nb.workspaceId);
+  }
+
+  for (const nb of rawNotebooks) {
+    if (nb.deletedAt || nb.parentNotebookId !== undefined) continue;
+    const linkedParentId = notebookParents.get(nb.id);
+    if (!linkedParentId) continue;
+    const key = `notebook:${nb.id}`;
+    if (backfilledHierarchyKeys.has(key)) continue;
+    backfilledHierarchyKeys.add(key);
+    try {
+      await options.api.notebook.update(nb.workspaceId, nb.id, { parentNotebookId: linkedParentId });
+      options.onBackfilled?.({
+        entityType: 'notebook',
+        entityId: nb.id,
+        workspaceId: nb.workspaceId,
+        parentId: linkedParentId,
+      });
+      notebooksBackfilled += 1;
+    } catch {
+      backfilledHierarchyKeys.delete(key);
+    }
+  }
+
+  for (const sec of rawSections) {
+    if (sec.deletedAt || sec.parentSectionId !== undefined) continue;
+    const linkedParentId = sectionParents.get(sec.id);
+    if (!linkedParentId) continue;
+    const workspaceId = options.sectionWorkspaceIds?.get(sec.id) ?? notebookWorkspaceById.get(sec.notebookId);
+    if (!workspaceId) continue;
+    const key = `section:${sec.id}`;
+    if (backfilledHierarchyKeys.has(key)) continue;
+    backfilledHierarchyKeys.add(key);
+    try {
+      await options.api.notebookSection.update(workspaceId, sec.id, { parentSectionId: linkedParentId });
+      options.onBackfilled?.({
+        entityType: 'notebookSection',
+        entityId: sec.id,
+        workspaceId,
+        parentId: linkedParentId,
+      });
+      sectionsBackfilled += 1;
+    } catch {
+      backfilledHierarchyKeys.delete(key);
+    }
+  }
+
+  return { notebooksBackfilled, sectionsBackfilled };
 }

@@ -6,6 +6,7 @@
 import React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useCloudSyncStore } from '@/stores/cloudSyncStore';
+import { useUIStore } from '@/stores/uiStore';
 import { Cloud, CloudOff, RefreshCw, AlertCircle } from 'lucide-react';
 import { CLOUD_SYNC_ENABLED, CLOUD_SYNC_V2_ENABLED } from '@/config/features';
 import { getCloudSyncPresentation } from '@/services/cloudsync/presentation';
@@ -74,7 +75,18 @@ export function SyncIndicator({ onOpenCloudSync }: { onOpenCloudSync?: () => voi
   const handleClick = () => {
     if (showResumeSync) {
       // Preserve synchronous user gesture for GIS token re-authorization.
-      void triggerSync(undefined, { manual: true });
+      void triggerSync(undefined, { manual: true }).then(() => {
+        const latest = useCloudSyncStore.getState();
+        const finalStatus = latest.statusByProvider.googledrive;
+        if (finalStatus === 'synced') {
+          useUIStore.getState().showToast('Up to date', 'success');
+        } else if (finalStatus === 'error' || finalStatus === 'auth-expired' || finalStatus === 'offline' || finalStatus === 'rate-limited') {
+          if (latest.lastError) {
+            useUIStore.getState().showToast(latest.lastError, 'error');
+          }
+          onOpenCloudSync?.();
+        }
+      });
       return;
     }
     if (onOpenCloudSync) onOpenCloudSync();
